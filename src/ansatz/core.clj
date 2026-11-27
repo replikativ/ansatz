@@ -3616,6 +3616,12 @@
                       (if (and (< i n-params) (e/forall? t))
                         (recur (e/forall-body t) (inc i) (conj acc (e/forall-type t)))
                         acc))
+        ;; the parameters' binder kinds (an instance parameter stays instance-implicit)
+        param-infos (loop [t ind-type i 0 acc []]
+                      (if (and (< i n-params) (e/forall? t))
+                        (recur (e/forall-body t) (inc i)
+                               (conj acc (if (= :default (e/forall-info t)) :implicit (e/forall-info t))))
+                        acc))
         ;; Self's type: CHILD p…, at depth n-params (self not yet bound) → param i = bvar(n-params-i-1)
         ind-applied (reduce (fn [a i] (e/app a (e/bvar (- n-params i 1))))
                             (e/const' child-name lvl-levels) (range n-params))
@@ -3642,7 +3648,7 @@
             body (e/app parent-f to-app)
             val  (e/lam "self" ind-applied body :default)
             val  (loop [i (dec n-params) b val]
-                   (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b :implicit))))
+                   (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b (nth param-infos i)))))
             ty   (tc/infer-type (tc/mk-tc-state (env)) val)
             cidef (env/mk-def child-f lvl-params ty val :hints :abbrev)]
         (reset! @(requiring-resolve 'ansatz.core/ansatz-env)
