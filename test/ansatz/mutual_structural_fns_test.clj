@@ -125,3 +125,23 @@
     (is (thrown? Exception
                  (macroexpand '(ansatz.core/mutual
                                 (ansatz.core/defn ms-bad [t :- MsTree] Nat 0 1)))))))
+
+(deftest verification-cases
+  (testing "positional typed binders [t MsTree] are accepted"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-pos-t [t MsTree] Nat (match t (MsTree.leaf) 1 (MsTree.node u f) (ms-pos-f f)))
+           (ansatz.core/defn ms-pos-f [f MsForest] Nat (match f (MsForest.nil) 0 (MsForest.cons t g) (ms-pos-t t)))))
+    (is (some? (ci "ms-pos-t"))))
+  (testing "duplicate runtime symbols are refused before anything is installed"
+    (let [before (a/env)]
+      (is (thrown-with-msg? Exception #"share a runtime symbol"
+                            (a/define-mutual-verified
+                              [{:name 'ms-d1 :params '[t :- MsTree] :ret 'Nat :body '0 :sym 'ansatz.mutual-structural-fns-test/ms-dup}
+                               {:name 'ms-d2 :params '[f :- MsForest] :ret 'Nat :body '0 :sym 'ansatz.mutual-structural-fns-test/ms-dup}])))
+      (is (identical? before (a/env)))
+      (is (nil? (resolve 'ansatz.mutual-structural-fns-test/ms-dup)))))
+  (testing "a private member's Var is private"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ^:private ms-priv-t [t :- MsTree] Nat (match t (MsTree.leaf) 1 (MsTree.node u f) (ms-priv-f f)))
+           (ansatz.core/defn ms-priv-f [f :- MsForest] Nat (match f (MsForest.nil) 0 (MsForest.cons t g) (ms-priv-t t)))))
+    (is (:private (meta (resolve 'ansatz.mutual-structural-fns-test/ms-priv-t))))))
