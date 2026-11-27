@@ -3766,11 +3766,16 @@
    Single inheritance only for now — multiple `:extends` parents are rejected."
   [type-name params & fields]
   (let [runtime-name (decl/runtime-name type-name)
-        ;; Consume leading option pairs (:in, :extends) in any order
+        ;; Consume leading option pairs (:in, :extends, :class, :deriving) in any order
         [opts fields] (loop [o {} fs fields]
-                        (if (and (keyword? (first fs)) (#{:in :extends :class} (first fs)))
+                        (if (and (keyword? (first fs)) (#{:in :extends :class :deriving} (first fs)))
                           (recur (assoc o (first fs) (second fs)) (drop 2 fs))
                           [o fs]))
+        ;; a trailing `:deriving [C …]`, as a/inductive (and Lean) write it
+        [opts fields] (let [fs (vec fields) n (count fs)]
+                        (if (and (>= n 2) (= :deriving (nth fs (- n 2))))
+                          [(assoc opts :deriving (nth fs (dec n))) (subvec fs 0 (- n 2))]
+                          [opts fields]))
         extends-form (:extends opts)
         _ (when (and extends-form (not (and (sequential? extends-form) (symbol? (first extends-form)))))
             (throw (ex-info "structure :extends expects a single (Parent carrier…) form; multiple inheritance not yet implemented"
@@ -3834,6 +3839,11 @@
 
        ;; Lean generates SizeOf for structures too (not for classes).
          ~@(when-not (:class opts) [`(wf-derive-sizeof! ~(str type-name))])
+
+       ;; `deriving` on a structure (Lean runs the handlers after the structure's declarations)
+         ~@(when-let [classes (:deriving opts)]
+             [`(reset! ansatz-env ((requiring-resolve 'ansatz.deriving/run-deriving!)
+                                   @ansatz-env ~(str type-name) [] '~classes))])
 
        ;; Lean's class extension is environment-local; ordinary structures are excluded.
          ~@(when (:class opts)
