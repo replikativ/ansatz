@@ -2159,7 +2159,7 @@
     (let [nm (name/->string (e/const-name head))
           ^ConstantInfo ci (env/lookup env (e/const-name head))]
       (or (= nm "WellFounded.fix")
-          (.endsWith ^String nm ".brecOn")
+          (re-find #"\.brecOn(_\d+)?$" nm)
           (and ci (= :recursor (env/ci-tag ci))
                (some (fn [rule]
                        (let [^ConstantInfo ctor (env/lookup! env (.ctor ^ansatz.kernel.ConstantInfo$RecursorRule rule))
@@ -3279,78 +3279,115 @@
    each function recurses on one argument whose type belongs to one inductive group (a mutual
    block, or a nested type and its auxiliaries), and becomes that type's `brecOn` with the
    block's motives and functionals (ansatz.elab.structural/compile-mutual-recursive-match).
-   `fns` is a vector of [fn-name params ret-type-form body-form]. Returns the compiled
-   Clojure fns, in order."
+   `fns` is a vector of [fn-name params ret-type-form body-form] or {:name :params :ret :body
+   :clj-surface :sym} (`:sym` the qualified runtime symbol, default `*ns*`/runtime-name; its
+   Var is interned before emission so siblings can call it, and removed again on failure).
+   Returns the compiled Clojure fns, in order."
   [fns]
-  (atomic-definition
-   (fn []
-     (let [env0 (env)
-           specs (mapv (fn [k [fn-name params ret-type-form body-form]]
-                         (let [pairs (parse-params params)
-                               {type-ansatz :type-ansatz} (elab-signature env0 pairs ret-type-form)]
-                           {:fn-name fn-name :pairs pairs :n (count pairs) :ret ret-type-form :body body-form
-                            :cname (name/from-string (str fn-name)) :type type-ansatz
-                            :self-id (+ 900001 k)}))
-                       (range) fns)
-           selves (mapv (fn [{:keys [self-id fn-name type]}] [self-id fn-name type]) specs)
-           ;; each body sees every function of the block as a local
-           [env specs]
-           (reduce (fn [[env acc] {:keys [fn-name pairs ret body] :as spec}]
-                     (let [r (build-telescope-fvar env pairs ret body
-                                                   {:lean-matchers? true :matcher-prefix (str fn-name)
-                                                    :selves selves})]
-                       [(:env r) (conj acc (assoc spec :source (:expr r)))]))
-                   [env0 []] specs)
-           ;; the recursion argument: the discriminant of a leading match, else the first
-           ;; parameter whose type is an inductive of the group (Lean FindRecArg tries each)
-           rec-pos (fn [{:keys [pairs body]}]
-                     (let [names (mapv first pairs)
-                           discr (when (and (seq? body) (#{'match 'match-as} (first body))) (second body))
-                           i (if discr (.indexOf ^java.util.List names discr) -1)]
-                       (if (neg? i) 0 i)))
-           values (structural/compile-mutual-recursive-match
-                   env (mapv (fn [{:keys [source type self-id n] :as spec}]
-                               {:source source :self-type type :self-id self-id
-                                :rec-pos (rec-pos spec) :arity n})
-                             specs))
-           env (reduce (fn [env [{:keys [cname type]} value]]
-                         (env/check-constant env (env/mk-def cname [] type value)))
-                       env (map vector specs values))
-           _ (reset! ansatz-env env)
-           _ (doseq [{:keys [cname]} specs] (swap! ansatz-env rec-ext/mark-as-recursive cname))
-           ;; the source with every OTHER function of the block as its constant
-           direct-source (fn [{:keys [source self-id]} keep-self?]
-                           (reduce (fn [x {:keys [self-id cname] :as other}]
-                                     (if (and keep-self? (= self-id (:self-id other))) x
-                                         (e/instantiate1 (e/abstract1 x self-id) (e/const' cname []))))
-                                   source specs))
-           ;; Lean Structural/Eqns: constructor equations for every function of the block
-           _ (doseq [{:keys [fn-name cname self-id n] :as spec} specs]
-               (let [errors (atom [])]
-                 (try
-                   (let [own-source (reduce (fn [x {other-id :self-id ocname :cname}]
-                                              (if (= other-id self-id) x
-                                                  (e/instantiate1 (e/abstract1 x other-id) (e/const' ocname []))))
-                                            (:source spec) specs)
-                         {:keys [env names] errs :errors}
-                         (structural-eqns/constructor-equations @ansatz-env fn-name own-source self-id
-                                                                (rec-pos spec) n)]
-                     (reset! ansatz-env env)
-                     (doseq [[eqn ex] errs] (report-equation-error! errors eqn ex))
-                     (swap! ansatz-env eqns/register-eqn-thms cname (vec names) @errors))
-                   (catch Exception ex
-                     (report-equation-error! errors (str fn-name ".eq_1") ex)
-                     (swap! ansatz-env eqns/register-eqn-thms cname [] @errors)))))
-           _ (doseq [{:keys [fn-name type n]} specs] (decl/plan! env0 (str fn-name) type n))]
-       ;; Lean compiles the predefinitions (direct mutual recursion), never the brecOn encoding
-       (mapv (fn [{:keys [fn-name n] :as spec}]
-               (let [direct (direct-source spec false)
-                     {:keys [arity erased]} (get @arity-registry (str fn-name))
-                     emit (requiring-resolve 'ansatz.codegen.storedef/emit-direct-recursion!)
-                     emitted (emit @ansatz-env (str fn-name) direct {:erased (or erased 0) :arity (or arity n)})]
-                 (decl/register! (str fn-name) (update emitted :convention assoc :provenance :surface))
-                 (:fn emitted)))
-             specs)))))
+  (let [fns (mapv (fn [f] (if (map? f) f (zipmap [:name :params :ret :body] f))) fns)
+        syms (mapv (fn [{:keys [name sym]}]
+                     (or sym (symbol (str (ns-name *ns*)) (str (decl/runtime-name name)))))
+                   fns)
+        ;; the Vars siblings call: interned up front, removed again if the block fails
+        fresh (vec (remove #(resolve %) syms))
+        _ (doseq [sym syms] (intern (the-ns (symbol (namespace sym))) (symbol (name sym))))]
+    (try
+      (atomic-definition
+       (fn []
+         (let [env0 (env)
+               specs (mapv (fn [k {fn-name :name :keys [params ret body clj-surface]} sym]
+                             (binding [config/*clj-surface* (if (some? clj-surface) clj-surface config/*clj-surface*)]
+                               (let [pairs (parse-params params)
+                                     {type-ansatz :type-ansatz} (elab-signature env0 pairs ret)]
+                                 {:fn-name fn-name :pairs pairs :n (count pairs) :ret ret :body body
+                                  :clj-surface clj-surface :sym sym
+                                  :cname (name/from-string (str fn-name)) :type type-ansatz
+                                  :self-id (+ 900001 k)})))
+                           (range) fns syms)
+               all-names (mapv :cname specs)
+               ;; each body sees the block's functions as locals, unless a parameter shadows one
+               [env specs]
+               (reduce (fn [[env acc] {:keys [fn-name pairs ret body clj-surface] :as spec}]
+                         (let [shadowed (set (map (comp str first) pairs))
+                               selves (vec (keep (fn [{:keys [self-id fn-name type]}]
+                                                   (when-not (shadowed (str fn-name)) [self-id fn-name type]))
+                                                 specs))
+                               r (binding [config/*clj-surface* (if (some? clj-surface) clj-surface config/*clj-surface*)]
+                                   (build-telescope-fvar env pairs ret body
+                                                         {:lean-matchers? true :matcher-prefix (str fn-name)
+                                                          :selves selves}))]
+                           [(:env r) (conj acc (assoc spec :source (:expr r)))]))
+                       [env0 []] specs)
+               ;; the recursion argument: the discriminant of a leading match, else the first
+               ;; parameter (Lean FindRecArg tries each)
+               rec-pos (fn [{:keys [pairs body]}]
+                         (let [names (mapv first pairs)
+                               discr (when (and (seq? body) (#{'match 'match-as} (first body))) (second body))
+                               i (if discr (.indexOf ^java.util.List names discr) -1)]
+                           (if (neg? i) 0 i)))
+               values (structural/compile-mutual-recursive-match
+                       env (mapv (fn [{:keys [source type self-id n] :as spec}]
+                                   {:source source :self-type type :self-id self-id
+                                    :rec-pos (rec-pos spec) :arity n})
+                                 specs))
+               ;; Lean Structural/Main.lean: every member records the whole block in `all`
+               env (reduce (fn [env [{:keys [cname type]} value]]
+                             (env/check-constant env (env/mk-def cname [] type value :all all-names)))
+                           env (map vector specs values))
+               _ (reset! ansatz-env env)
+               _ (doseq [{:keys [fn-name cname type]} specs value values]
+                   (swap! ansatz-env rec-ext/mark-as-recursive cname)
+                   (warn-if-uses-sorry! fn-name type value))
+               ;; the source with the block's functions as constants (but `keep`)
+               as-constants (fn [source keep]
+                              (reduce (fn [x {:keys [self-id cname]}]
+                                        (if (= self-id keep) x
+                                            (e/instantiate1 (e/abstract1 x self-id) (e/const' cname []))))
+                                      source specs))
+               ;; Lean Structural/Eqns: constructor equations for every function of the block
+               _ (doseq [{:keys [fn-name cname self-id n source] :as spec} specs]
+                   (let [errors (atom [])]
+                     (try
+                       (let [{:keys [env names] errs :errors}
+                             (structural-eqns/constructor-equations @ansatz-env fn-name (as-constants source self-id)
+                                                                    self-id (rec-pos spec) n)]
+                         (reset! ansatz-env env)
+                         (doseq [[eqn ex] errs] (report-equation-error! errors eqn ex))
+                         (swap! ansatz-env eqns/register-eqn-thms cname (vec names) @errors))
+                       (catch Exception ex
+                         (report-equation-error! errors (str fn-name ".eq_1") ex)
+                         (swap! ansatz-env eqns/register-eqn-thms cname [] @errors)))))
+               emit (requiring-resolve 'ansatz.codegen.storedef/emit-direct-recursion!)
+               conventions (fn [] (mapv #(select-keys (get @arity-registry (str (:fn-name %))) [:arity :erased :value?])
+                                        specs))]
+           ;; Lean compiles the predefinitions (direct mutual recursion), never the brecOn
+           ;; encoding. A member's convention (which leading arguments it erases) is only known
+           ;; once it is emitted, and a sibling's call is compiled against it: emit until the
+           ;; conventions the calls were compiled against are the emitted ones.
+           (doseq [{:keys [fn-name type n sym]} specs]
+             (decl/plan! env0 (str fn-name) type n)
+             (swap! arity-registry update (str fn-name) assoc :sym sym))
+           (loop [round 0]
+             (let [planned (conventions)
+                   emitted (mapv (fn [{:keys [fn-name n source sym]}]
+                                   (let [{:keys [arity erased]} (get @arity-registry (str fn-name))]
+                                     (emit @ansatz-env (str fn-name) (as-constants source nil)
+                                           {:erased (or erased 0) :arity (or arity n)})))
+                                 specs)]
+               (doseq [[{:keys [fn-name sym]} e] (map vector specs emitted)]
+                 (decl/register! (str fn-name) (update e :convention assoc :provenance :surface :sym sym)))
+               (cond
+                 (= planned (conventions))
+                 (mapv (fn [{:keys [sym]} e]
+                         (intern (the-ns (symbol (namespace sym))) (symbol (name sym)) (:fn e))
+                         (:fn e))
+                       specs emitted)
+                 (< round 4) (recur (inc round))
+                 :else (throw (ex-info "a/mutual: the members' runtime conventions do not settle"
+                                       {:kind :codegen-error}))))))))
+      (catch Throwable t
+        (doseq [sym fresh] (ns-unmap (the-ns (symbol (namespace sym))) (symbol (name sym))))
+        (throw t)))))
 
 (defmacro mutual
   "Lean `mutual … end` for structurally recursive functions: a block of a/defn forms (legacy
@@ -3358,26 +3395,45 @@
    inductive group, e.g. a mutual block or a nested type with its auxiliaries:
      (a/mutual
        (a/defn tree-size [t :- Tree] Nat (match t (leaf) 1 (node t f) (+ (tree-size t) (forest-size f) 1)))
-       (a/defn forest-size [f :- Forest] Nat (match f (nil) 0 (cons t f) (+ (tree-size t) (forest-size f)))))"
+       (a/defn forest-size [f :- Forest] Nat (match f (nil) 0 (cons t f) (+ (tree-size t) (forest-size f)))))
+   A member is an a/defn with one body form; `^:lean` / `{:lean false}` on its name and the
+   namespace's `:ansatz/lean` choose its surface mode as for a/defn. Not supported in a block:
+   :termination-by, ^:partial, ^:check, untyped (Malli-signature) parameters."
   [& defns]
-  (let [parsed (mapv (fn [[_ fn-name params & more]]
-                       (let [meta? (metadata-params? params)
-                             ret (if meta? (binder-type fn-name) (first more))
-                             body (if meta? (first more) (second more))
-                             nm (vary-meta fn-name dissoc :- :tag)]
-                         [nm params ret body]))
-                     defns)
-        names (mapv first parsed)
-        runtime (mapv #(decl/runtime-name %) names)
+  (let [parsed
+        (mapv (fn [form]
+                (let [[head fn-name params & more] form
+                      _ (when-not (and (seq? form) ('#{defn a/defn ansatz.core/defn} head) (symbol? fn-name) (vector? params))
+                          (throw (ex-info (str "a/mutual expects a/defn forms, got " (pr-str (take 3 form)))
+                                          {:kind :clj/refused :form form})))
+                      meta? (metadata-params? params)
+                      _ (when (and (seq params) (every? symbol? params) (not meta?) (nil? (binder-type fn-name)))
+                          (throw (ex-info (str "a/mutual: " fn-name " needs typed parameters") {:kind :clj/refused :fn fn-name})))
+                      ret (if meta? (binder-type fn-name) (first more))
+                      body-forms (if meta? more (rest more))
+                      _ (when (some #{:termination-by} body-forms)
+                          (throw (ex-info (str "a/mutual: :termination-by is not supported in a block (" fn-name ")")
+                                          {:kind :clj/refused :fn fn-name})))
+                      _ (when-not (= 1 (count body-forms))
+                          (throw (ex-info (str "Refused a/mutual member " fn-name ": a body with several forms")
+                                          {:kind :clj/refused :reason :multi-form-body :fn fn-name})))
+                      _ (when (some #(get (meta fn-name) %) [:partial :check])
+                          (throw (ex-info (str "a/mutual: ^:partial / ^:check are not supported in a block (" fn-name ")")
+                                          {:kind :clj/refused :fn fn-name})))
+                      clj-surface (cond (contains? (meta fn-name) :lean) (not (:lean (meta fn-name)))
+                                        (config/lean-namespace? *ns*) false
+                                        :else nil)
+                      nm (vary-meta fn-name dissoc :- :tag :lean)]
+                  {:name nm :params params :ret ret :body (first body-forms) :clj-surface clj-surface
+                   :sym (symbol (str (ns-name *ns*)) (str (decl/runtime-name nm)))}))
+              defns)
         fns (gensym "fns")]
-    `(do (declare ~@runtime)
-         (let [~fns (define-mutual-verified '~parsed)]
-           ~@(map-indexed (fn [i [nm]]
-                            `(def ~(nth runtime i)
-                               (tag-kernel-name (nth ~fns ~i) '~nm
-                                                '~(symbol (str (ns-name *ns*)) (str (nth runtime i))))))
-                          parsed))
-         ~(mapv (fn [r] `(var ~r)) runtime))))
+    ;; (the Vars are interned at run time, so a block that fails leaves none behind)
+    `(let [~fns (define-mutual-verified '~parsed)]
+       ~(vec (map-indexed (fn [i {:keys [name sym]}]
+                            `(intern (the-ns '~(symbol (namespace sym))) '~(symbol (clojure.core/name sym))
+                                     (tag-kernel-name (nth ~fns ~i) '~name '~sym)))
+                          parsed)))))
 
 (defmacro defn
   "Define a verified function. Types are METADATA on the binders and the name — the binding vector

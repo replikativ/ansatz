@@ -38,8 +38,13 @@
     (run '(ansatz.core/theorem ms-tsize-3 []
                                (= Nat (ms-tsize (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3) (rfl)))
     (is (some? (ci "ms-tsize-3"))))
-  (testing "constructor equations for both functions"
-    (is (some? (ci "ms-fsize.eq_2"))))
+  (testing "constructor equations for both functions, the sibling a constant on the right"
+    (doseq [n ["ms-tsize.eq_1" "ms-tsize.eq_2" "ms-fsize.eq_1" "ms-fsize.eq_2"]]
+      (is (some? (ci n)) n))
+    (is (re-find #"ms-tsize" (e/->string (.type (ci "ms-fsize.eq_2"))))))
+  (testing "both members record the block (Lean: all = [Tree.size, Forest.size])"
+    (is (= ["ms-tsize" "ms-fsize"] (mapv str (.all (ci "ms-tsize")))))
+    (is (= ["ms-tsize" "ms-fsize"] (mapv str (.all (ci "ms-fsize"))))))
   (testing "the runtime is direct mutual recursion"
     (run '(ansatz.core/defn ms-ex [u :- Nat] MsTree
             (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))))
@@ -80,3 +85,43 @@
                  (catch Throwable ex (ex-message (last (take-while some? (iterate ex-cause ex))))))]
     (is (re-find #"below dictionary" (str msg)))
     (is (identical? before (a/env)) "nothing of the block is published")))
+
+(deftest review-cases
+  (testing "a result that is itself a product is not a dictionary"
+    (let [before (a/env)
+          msg (try (run '(ansatz.core/mutual
+                          (ansatz.core/defn ms-pt [t :- MsTree] (Prod Nat Nat)
+                            (match t (MsTree.leaf) (Prod.mk 0 0)
+                                   (MsTree.node u f) (Prod.mk (ms-pf MsForest.nil) 0)))
+                          (ansatz.core/defn ms-pf [f :- MsForest] Nat
+                            (match f (MsForest.nil) 1 (MsForest.cons t g) (ms-pf g)))))
+                   nil
+                   (catch Throwable ex (ex-message (last (take-while some? (iterate ex-cause ex))))))]
+      (is (re-find #"below dictionary|structural|terminat" (str msg)))
+      (is (identical? before (a/env)))
+      (is (nil? (resolve 'ansatz.mutual-structural-fns-test/ms-pt)) "no Var is left behind")))
+  (testing "an implicit argument passed through a sibling keeps one runtime convention"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-ot [t :- MsTree o :- Nat] Nat
+             (match t (MsTree.leaf) o (MsTree.node u f) (ms-of f o)))
+           (ansatz.core/defn ms-of [f :- MsForest o :- Nat] Nat
+             (match f (MsForest.nil) o (MsForest.cons t g) (+ (ms-ot t o) (ms-of g o))))))
+    (run '(ansatz.core/theorem ms-ot-4 []
+                               (= Nat (ms-ot (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil)) 2) 4) (rfl)))
+    (is (some? (ci "ms-ot-4")))
+    (run '(ansatz.core/defn ms-ex2 [u :- Nat] MsTree
+            (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))))
+    (is (= 4 ((resolve 'ansatz.mutual-structural-fns-test/ms-ot)
+              ((resolve 'ansatz.mutual-structural-fns-test/ms-ex2) 0) 2))))
+  (testing "dotted names: the sibling is called through its escaped Var"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn MsTree.cnt [t :- MsTree] Nat
+             (match t (MsTree.leaf) 1 (MsTree.node u f) (+ (MsTree.cnt u) (MsForest.cnt f))))
+           (ansatz.core/defn MsForest.cnt [f :- MsForest] Nat
+             (match f (MsForest.nil) 0 (MsForest.cons t g) (+ (MsTree.cnt t) (MsForest.cnt g))))))
+    (is (= 2 ((resolve 'ansatz.mutual-structural-fns-test/MsTree$dot$cnt)
+              ((resolve 'ansatz.mutual-structural-fns-test/ms-ex2) 0)))))
+  (testing "a member with several body forms is refused"
+    (is (thrown? Exception
+                 (macroexpand '(ansatz.core/mutual
+                                (ansatz.core/defn ms-bad [t :- MsTree] Nat 0 1)))))))
