@@ -186,7 +186,11 @@
   [discr-type ctor-short fields]
   (let [[thead & targs] (if (seq? discr-type) discr-type [discr-type])
         ;; (a pattern may already name the constructor qualified)
-        ctor-full (if (.contains (str ctor-short) ".") ctor-short (symbol (str thead "." ctor-short)))]
+        ctor-full (if (.contains (str ctor-short) ".") ctor-short (symbol (str thead "." ctor-short)))
+        ;; the constructor takes the family's PARAMETERS (after index promotion, a prefix that
+        ;; may include promoted indices), never its remaining indices
+        np (some-> @ansatz-env (env/lookup (name/from-string (str ctor-full))) (.numParams))
+        targs (if np (take np targs) targs)]
     (if (and (empty? targs) (empty? fields))
       ctor-full
       (cons ctor-full (concat targs fields)))))
@@ -196,8 +200,9 @@
    its fields (a promoted index; surface-match/explicit-param-count); 0 when unknown."
   [discr-type ctor-short]
   (let [thead (if (seq? discr-type) (first discr-type) discr-type)
-        ctor (if (.contains (str ctor-short) ".") ctor-short (symbol (str thead "." ctor-short)))]
-    (if (and (symbol? thead) @ansatz-env)
+        qualified? (.contains (str ctor-short) ".")
+        ctor (if qualified? ctor-short (symbol (str thead "." ctor-short)))]
+    (if (and (or qualified? (symbol? thead)) @ansatz-env)
       (surface-match/explicit-param-count @ansatz-env ctor)
       0)))
 

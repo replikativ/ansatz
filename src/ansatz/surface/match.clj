@@ -176,7 +176,11 @@
                                    (e/lit-nat f)
                                    (cases/tactic-error! "match: a numeral parameter pattern is supported at Nat only"
                                                         {:pattern form}))
-                                 (symbol? f) (or (when-let [entry (get (::scope @ctx) f)]
+                                 (symbol? f) (or (when-let [{:keys [fvar-id]} (get (::row-bindings @ctx) f)]
+                                                   ;; a variable bound by an earlier pattern of this
+                                                   ;; alternative (Lean: the alternative's pattern vars)
+                                                   (subst/apply (::row-subst @ctx {}) (e/fvar fvar-id)))
+                                                 (when-let [entry (get (::scope @ctx) f)]
                                                    (or (:as-term entry) (e/fvar (:fvar-id entry))))
                                                  (cases/tactic-error! (str "match: unknown identifier `" f
                                                                            "` (a parameter position is a term, not a binder)")
@@ -230,6 +234,25 @@
       0)
     0))
 
+(defn written-field-names
+  "For a constructor pattern's written arguments `forms`: {field-binder-name form} for the
+   fields they spell, by the matcher's rules (the explicit parameter positions first, then an
+   implicit field only when as many forms remain as fields)."
+  [environment ctor-name forms]
+  (if-let [^ConstantInfo c (env/lookup environment (name/from-string (str ctor-name)))]
+    (let [binders (loop [t (.type c) acc []]
+                    (if (e/forall? t) (recur (e/forall-body t) (conj acc [(str (e/forall-name t)) (e/forall-info t)])) acc))
+          fields (subvec binders (.numParams c))
+          nf (count fields)]
+      (loop [i 0 forms (vec (drop (explicit-param-count environment ctor-name) forms)) acc {}]
+        (if (or (= i nf) (empty? forms))
+          acc
+          (let [[nm info] (nth fields i)]
+            (if (and (not= :default info) (< (count forms) (- nf i)))
+              (recur (inc i) forms acc)
+              (recur (inc i) (subvec forms 1) (assoc acc nm (first forms))))))))
+    {}))
+
 (defn flat-arms
   "Read alternating pattern and result forms without dropping a trailing pattern."
   [forms]
@@ -261,7 +284,8 @@
       {:patterns (mapv #(basic/pattern-apply-fvar-subst s %) pats)
        :locals (mapv #(subst/apply-local-decl s %) (remove #(contains? s (:id %)) locals))
        :bindings bindings :subst s}
-      (let [result (lean-pattern ctx (subst/apply s (nth types i)) (nth forms i))
+      (let [_ (swap! ctx assoc ::row-bindings bindings ::row-subst s)
+            result (lean-pattern ctx (subst/apply s (nth types i)) (nth forms i))
             s (subst/append s (:subst result))
             discr (nth discrs i)
             s (if (e/fvar? discr)

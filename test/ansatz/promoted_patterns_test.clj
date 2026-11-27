@@ -18,6 +18,7 @@
     (eval '(ansatz.core/inductive PpBox [α Type] (mk [a α])))
     (eval '(ansatz.core/inductive PpLR [] :indices [k Nat]
                                   (left [n Nat p Nat] :where [n]) (right [n Nat p Nat] :where [n])))
+    (eval '(ansatz.core/inductive PpPart [] :indices [a Nat b Nat] (mk [n Nat p Nat] :where [n 0])))
     (eval '(ansatz.core/inductive PpL [] :indices [k Nat]
                                   (base [n Nat] :where [n]) (step [n Nat tail (PpL n)] :where [n])))
     (f)))
@@ -78,4 +79,20 @@
                   '(match t (PpTag.mk _ p) (pp-wf k t fuel)) 'pp-wf 3
                   '[[k Nat] [t (PpTag k)] [fuel Nat]])]
       (is (= '[(= (PpTag k) t (PpTag.mk k p))] (:guards call)))
+      (is (= '[[p Nat]] (:field-binders call)))))
+  (testing "a parameter position may name a variable bound by an earlier pattern of the alternative"
+    (is (true? (defines '[k :- Nat t :- (PpTag k)] '(match [k t] [j (PpTag.mk j p)] p)))))
+  (testing "match-as with a qualified constructor: ih_tail still names the tail"
+    (binding [a/*verbose* false *ns* (the-ns 'ansatz.promoted-patterns-test)]
+      (eval '(ansatz.core/defn pp-len [k :- Nat t :- (PpL k)] Nat
+               (match-as t (PpL k) Nat (PpL.base [_] 0) (PpL.step [_ tl] (+ ih_tail 1)))))
+      (eval '(ansatz.core/theorem pp-len-1 [] (= Nat (pp-len 2 (PpL.step 2 (PpL.base 2))) 1) (rfl))))
+    (is (some? (ci "pp-len-1"))))
+  (testing "after partial promotion the guard applies the constructor to its parameters only"
+    (let [[call] (#'ansatz.wf/collect-rec-calls-with-guards
+                  '(match t (PpPart.mk _ p) (f t fuel)) 'f 2 '[[t (PpPart 3 0)] [fuel Nat]])]
+      (is (= '[(= (PpPart 3 0) t (PpPart.mk 3 p))] (:guards call)))))
+  (testing "a computed discriminant: the written parameter is not a field binder"
+    (let [[call] (#'ansatz.wf/collect-rec-calls-with-guards
+                  '(match (PpTag.mk k 7) (PpTag.mk k p) (f k fuel)) 'f 2 '[[k Nat] [fuel Nat]])]
       (is (= '[[p Nat]] (:field-binders call))))))

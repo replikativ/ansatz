@@ -2094,24 +2094,18 @@
                         ind-name (str (if (seq? type-form) (first type-form) type-form))
                         alts (map (fn [alt]
                                     (let [[ctor fields body] (surface-match/explicit-arm alt)
-                                          ctor-name (name/from-string (str ind-name "." (or ctor 'nil)))
+                                          ctor-name (name/from-string
+                                                     (let [c (str (or ctor 'nil))]
+                                                       (if (.startsWith c (str ind-name ".")) c (str ind-name "." c))))
                                           ci (env/lookup environment ctor-name)
+                                          ;; the matcher's own field-consumption rules decide
+                                          ;; which written name is which field
                                           ih-fields
                                           (when (and ci fields)
-                                            (loop [type (.type ^ConstantInfo ci)
-                                                   i 0 names []]
-                                              (if (= i (+ (.numParams ^ConstantInfo ci)
-                                                          (.numFields ^ConstantInfo ci)))
-                                                (into {} (map (fn [field-name binder]
-                                                                [(symbol (str "ih_" field-name)) binder])
-                                                              (drop (.numParams ^ConstantInfo ci) names)
-                                                              ;; (written explicit parameter positions
-                                                              ;; come first: they are not fields)
-                                                              (drop (surface-match/explicit-param-count
-                                                                     environment ctor-name)
-                                                                    fields)))
-                                                (recur (e/forall-body type) (inc i)
-                                                       (conj names (str (e/forall-name type)))))))]
+                                            (into {} (map (fn [[field-name binder]]
+                                                            [(symbol (str "ih_" field-name)) binder])
+                                                          (surface-match/written-field-names
+                                                           environment ctor-name fields))))]
                                       (apply list (concat (butlast alt)
                                                           [(rewrite-rhs body ih-fields rec-pos
                                                                         (binder-symbols fields))]))))
