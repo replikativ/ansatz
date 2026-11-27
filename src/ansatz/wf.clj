@@ -686,7 +686,9 @@
    `_sizeOf_inst` makes the type ineligible); Malli-generated types do not call this hook."
   [ind-name-str]
   (try
-    (when (size-of/shape-eligible? @ansatz-env ind-name-str)
+    ;; (an unsupported block is rejected before the prelude is loaded: the env stays unchanged)
+    (when (and (size-of/shape-eligible? @ansatz-env ind-name-str)
+               (size-of/block-supported? @ansatz-env ind-name-str))
       (wf-fix-ensure-sizeof-prelude!)
       (swap! ansatz-env
              (fn [env]

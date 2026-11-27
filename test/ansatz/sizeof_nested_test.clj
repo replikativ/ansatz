@@ -22,6 +22,12 @@
     (eval '(ansatz.core/inductive SzThunk [] (leaf) (node [f (=> Unit (List SzThunk))])))
     (eval '(ansatz.core/inductive SzFn [] (leaf) (node [f (=> Nat (List SzFn))])))
     (eval '(ansatz.core/inductive SzVecUse [] (node [v (Fin 2) xs (List SzVecUse)])))
+    ;; a container whose own constructor has a function field and a field after it
+    (eval '(ansatz.core/inductive SzBox [α Type] (mk [f (=> Nat Nat) n Nat v α])))
+    (eval '(ansatz.core/inductive SzUseBox [] (leaf) (node [b (SzBox SzUseBox)])))
+    ;; a universe-polymorphic container nesting a List at its own level
+    (eval '(ansatz.core/inductive SzWrapU [α (Type u)] (mk [xs (List α)])))
+    (eval '(ansatz.core/inductive SzUseWrap [] (leaf) (node [w (SzWrapU SzUseWrap)])))
     (f)))
 
 (use-fixtures :once fixtures/isolated-session with-env)
@@ -88,3 +94,18 @@
     (let [simp (env/get-extension (a/env) :simp-lemmas #{})]
       (is (contains? simp "SzTree.node.sizeOf_spec"))
       (is (contains? simp "SzForest.cons.sizeOf_spec")))))
+
+(deftest verification-cases
+  (testing "a container's own fields (a function field, then data): positional IHs"
+    (is (some? (ci "SzUseBox._sizeOf_2_eq")))
+    (is (some? (ci "SzUseBox.node.sizeOf_spec"))))
+  (testing "a polymorphic container's List at the instantiated universe: both lemmas and the spec"
+    (doseq [n ["SzUseWrap._sizeOf_2_eq" "SzUseWrap._sizeOf_3_eq" "SzUseWrap.node.sizeOf_spec"]]
+      (is (some? (ci n)) n)))
+  (testing "an unsupported (indexed) container leaves the environment unchanged"
+    (binding [a/*verbose* false *ns* (the-ns 'ansatz.sizeof-nested-test)]
+      (eval '(ansatz.core/inductive SzVec [α Type] :indices [n Nat] :promote-indices? false
+                                    (vnil [] :where [0]) (vcons [k Nat a α tl (SzVec α k)] :where [(Nat.succ k)])))
+      (eval '(ansatz.core/inductive SzUseVec [] (leaf) (node [v (SzVec SzUseVec 2)]))))
+    (is (nil? (ci "SzUseVec._sizeOf_inst")))
+    (is (some? (ci "SzUseVec.rec")))))

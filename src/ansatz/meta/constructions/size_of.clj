@@ -1,7 +1,9 @@
 (ns ansatz.meta.constructions.size-of
-  "Lean v4.36.0 Meta/SizeOf.lean for one non-nested inductive: `mkSizeOfFn` (`T._sizeOf_1`),
-   `mkSizeOfInstances` (`T._sizeOf_inst`, registered as an instance) and `mkSizeOfSpecTheorem`
-   (`C.sizeOf_spec`, proved by `Eq.refl`).
+  "Lean v4.36.0 Meta/SizeOf.lean: `mkSizeOfFn` (`T._sizeOf_1`; for a mutual or nested block one
+   `root._sizeOf_i` per motive), `mkSizeOfInstances` (`T._sizeOf_inst` for each type of the block,
+   registered as an instance) and `mkSizeOfSpecTheorem` (`C.sizeOf_spec`, by `Eq.refl`, or for a
+   nested field through the auxiliary lemma `root._sizeOf_k_eq`). Nested containers supported:
+   single, unindexed, non-reflexive (block-supported!).
 
    A field contributes `sizeOf field` through instance synthesis, with a local `[SizeOf p]`
    dictionary for every parameter `p` that is a type (mkLocalInstances); a recursive field
@@ -257,9 +259,12 @@
                          ms)))))
 
 (defn- aux-index
-  "The nested auxiliary motive (index >= |all|) whose major type is `t`, or nil."
+  "The nested auxiliary motive (index >= |all|) whose major type is `t`, or nil: the
+   structurally equal one first (the kernel allocates one auxiliary per syntactic nested
+   occurrence, ElimNested), else a definitionally equal one."
   [ctx majors n-all t]
-  (first (keep-indexed (fn [i m] (when (and (>= i n-all) (tc/is-def-eq @ctx m t)) i)) majors)))
+  (or (first (keep-indexed (fn [i m] (when (and (>= i n-all) (= m t)) i)) majors))
+      (first (keep-indexed (fn [i m] (when (and (>= i n-all) (tc/is-def-eq @ctx m t)) i)) majors))))
 
 (defn- rewrite-sum
   "A proof of `1 + t₁ + … = 1 + t₁' + …` (left-nested, as mk-size-of-fn builds the sum) from
@@ -418,6 +423,15 @@
                                " is indexed, mutual or reflexive (not supported)")
                           {:kind :size-of :container (str (e/const-name h))})))))))
 
+(defn block-supported?
+  "Whether `n`'s block can be derived here (single types always; a mutual/nested block when
+   block-supported! accepts its containers)."
+  [env n]
+  (let [info (env/lookup! env (name/from-string (str n)))]
+    (or (and (= 1 (count (.all info))) (zero? (.numNested info)))
+        (try (block-supported! env (str (first (.all info)))) true
+             (catch clojure.lang.ExceptionInfo _ false)))))
+
 (defn- block-aux-graph
   "{:spec-auxes #{k …} :deps {k #{k' …}}}: the auxiliaries the block's constructors use, and
    those each auxiliary's container constructors use."
@@ -427,15 +441,19 @@
         n-all (count (.all info))
         [params _] (u/forall-telescope ctx (.type info) (.numParams info))
         majors (block-majors ctx env root params)
-        ctor-fields (fn [ctor args]
+        ;; (the constructor at the container's universe instantiation, as ElimNested does)
+        ctor-fields (fn [ctor levels args]
                       (scoped ctx #(let [c (env/lookup! env ctor)
-                                         t (u/instantiate-forall ctx (.type c) (subvec (vec args) 0 (.numParams c)))
+                                         ct (e/instantiate-level-params (.type c) (zipmap (.levelParams c) levels))
+                                         t (u/instantiate-forall ctx ct (subvec (vec args) 0 (.numParams c)))
                                          [fs _] (u/forall-telescope ctx t (.numFields c))]
                                      (field-auxes ctx majors n-all fs))))]
-    {:spec-auxes (set (mapcat (fn [t] (mapcat #(ctor-fields % params) (.ctors (env/lookup! env (name/from-string t)))))
+    {:spec-auxes (set (mapcat (fn [t] (mapcat #(ctor-fields % (map lvl/param (.levelParams info)) params)
+                                              (.ctors (env/lookup! env (name/from-string t)))))
                               (map str (.all info))))
      :deps (into {} (map (fn [k] (let [[h args] (e/get-app-fn-args (nth majors k))]
-                                   [k (set (mapcat #(ctor-fields % args) (.ctors (env/lookup! env (e/const-name h)))))]))
+                                   [k (set (mapcat #(ctor-fields % (e/const-levels h) args)
+                                                   (.ctors (env/lookup! env (e/const-name h)))))]))
                          (range n-all (count majors))))}))
 
 (defn- mk-size-of-block
