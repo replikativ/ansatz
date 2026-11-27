@@ -1918,6 +1918,9 @@
                 (assoc lctx self-id {:name (str (:self-name opts))
                                      :type (:self-type opts) :tag :local})
                 lctx)
+         ;; a mutual block: every function of the block is a local ([id name type])
+         lctx (reduce (fn [lctx [id nm t]] (assoc lctx id {:name (str nm) :type t :tag :local}))
+                      lctx (:selves opts))
          expected (when (and opts ret-type-form (not= '_ ret-type-form))
                     (elab/elaborate-in-context env lctx ret-type-form nil {:type-position true}))
          ;; a/defn bodies are Clojure (ansatz.config/*clj-surface*, off under ^:lean or :ansatz/lean ns)
@@ -1933,7 +1936,8 @@
          ;; later consumer sees the term it always saw.
          body-expr (if (and config/*clj-surface* (obligations/has-obligations? (:expr body-result)))
                      (obligations/discharge (:env body-result) (:expr body-result)
-                                            (cond-> (mapv (fn [fid pt] [fid pt]) fids ptypes)
+                                            (cond-> (into (mapv (fn [fid pt] [fid pt]) fids ptypes)
+                                                          (map (fn [[id _ t]] [id t]) (:selves opts)))
                                               self-id (conj [self-id (:self-type opts)])))
                      (:expr body-result))
         ;; abstract-many maps V[k] → bvar (len-1-k) (last → bvar 0), so pass fids in
@@ -3269,6 +3273,111 @@
       (swap! ansatz-env env/update-extension :csimp {} assoc f g)
       (when *verbose* (println "✓ csimp:" f "→" g "(verified replacement)")))
     [f g]))
+
+(clojure.core/defn define-mutual-verified
+  "Lean `mutual … end` for structurally recursive functions (Elab/PreDefinition/Structural):
+   each function recurses on one argument whose type belongs to one inductive group (a mutual
+   block, or a nested type and its auxiliaries), and becomes that type's `brecOn` with the
+   block's motives and functionals (ansatz.elab.structural/compile-mutual-recursive-match).
+   `fns` is a vector of [fn-name params ret-type-form body-form]. Returns the compiled
+   Clojure fns, in order."
+  [fns]
+  (atomic-definition
+   (fn []
+     (let [env0 (env)
+           specs (mapv (fn [k [fn-name params ret-type-form body-form]]
+                         (let [pairs (parse-params params)
+                               {type-ansatz :type-ansatz} (elab-signature env0 pairs ret-type-form)]
+                           {:fn-name fn-name :pairs pairs :n (count pairs) :ret ret-type-form :body body-form
+                            :cname (name/from-string (str fn-name)) :type type-ansatz
+                            :self-id (+ 900001 k)}))
+                       (range) fns)
+           selves (mapv (fn [{:keys [self-id fn-name type]}] [self-id fn-name type]) specs)
+           ;; each body sees every function of the block as a local
+           [env specs]
+           (reduce (fn [[env acc] {:keys [fn-name pairs ret body] :as spec}]
+                     (let [r (build-telescope-fvar env pairs ret body
+                                                   {:lean-matchers? true :matcher-prefix (str fn-name)
+                                                    :selves selves})]
+                       [(:env r) (conj acc (assoc spec :source (:expr r)))]))
+                   [env0 []] specs)
+           ;; the recursion argument: the discriminant of a leading match, else the first
+           ;; parameter whose type is an inductive of the group (Lean FindRecArg tries each)
+           rec-pos (fn [{:keys [pairs body]}]
+                     (let [names (mapv first pairs)
+                           discr (when (and (seq? body) (#{'match 'match-as} (first body))) (second body))
+                           i (if discr (.indexOf ^java.util.List names discr) -1)]
+                       (if (neg? i) 0 i)))
+           values (structural/compile-mutual-recursive-match
+                   env (mapv (fn [{:keys [source type self-id n] :as spec}]
+                               {:source source :self-type type :self-id self-id
+                                :rec-pos (rec-pos spec) :arity n})
+                             specs))
+           env (reduce (fn [env [{:keys [cname type]} value]]
+                         (env/check-constant env (env/mk-def cname [] type value)))
+                       env (map vector specs values))
+           _ (reset! ansatz-env env)
+           _ (doseq [{:keys [cname]} specs] (swap! ansatz-env rec-ext/mark-as-recursive cname))
+           ;; the source with every OTHER function of the block as its constant
+           direct-source (fn [{:keys [source self-id]} keep-self?]
+                           (reduce (fn [x {:keys [self-id cname] :as other}]
+                                     (if (and keep-self? (= self-id (:self-id other))) x
+                                         (e/instantiate1 (e/abstract1 x self-id) (e/const' cname []))))
+                                   source specs))
+           ;; Lean Structural/Eqns: constructor equations for every function of the block
+           _ (doseq [{:keys [fn-name cname self-id n] :as spec} specs]
+               (let [errors (atom [])]
+                 (try
+                   (let [own-source (reduce (fn [x {other-id :self-id ocname :cname}]
+                                              (if (= other-id self-id) x
+                                                  (e/instantiate1 (e/abstract1 x other-id) (e/const' ocname []))))
+                                            (:source spec) specs)
+                         {:keys [env names] errs :errors}
+                         (structural-eqns/constructor-equations @ansatz-env fn-name own-source self-id
+                                                                (rec-pos spec) n)]
+                     (reset! ansatz-env env)
+                     (doseq [[eqn ex] errs] (report-equation-error! errors eqn ex))
+                     (swap! ansatz-env eqns/register-eqn-thms cname (vec names) @errors))
+                   (catch Exception ex
+                     (report-equation-error! errors (str fn-name ".eq_1") ex)
+                     (swap! ansatz-env eqns/register-eqn-thms cname [] @errors)))))
+           _ (doseq [{:keys [fn-name type n]} specs] (decl/plan! env0 (str fn-name) type n))]
+       ;; Lean compiles the predefinitions (direct mutual recursion), never the brecOn encoding
+       (mapv (fn [{:keys [fn-name n] :as spec}]
+               (let [direct (direct-source spec false)
+                     {:keys [arity erased]} (get @arity-registry (str fn-name))
+                     emit (requiring-resolve 'ansatz.codegen.storedef/emit-direct-recursion!)
+                     emitted (emit @ansatz-env (str fn-name) direct {:erased (or erased 0) :arity (or arity n)})]
+                 (decl/register! (str fn-name) (update emitted :convention assoc :provenance :surface))
+                 (:fn emitted)))
+             specs)))))
+
+(defmacro mutual
+  "Lean `mutual … end` for structurally recursive functions: a block of a/defn forms (legacy
+   `[x :- T] Ret body` or metadata binders) whose recursion is structural over the types of one
+   inductive group, e.g. a mutual block or a nested type with its auxiliaries:
+     (a/mutual
+       (a/defn tree-size [t :- Tree] Nat (match t (leaf) 1 (node t f) (+ (tree-size t) (forest-size f) 1)))
+       (a/defn forest-size [f :- Forest] Nat (match f (nil) 0 (cons t f) (+ (tree-size t) (forest-size f)))))"
+  [& defns]
+  (let [parsed (mapv (fn [[_ fn-name params & more]]
+                       (let [meta? (metadata-params? params)
+                             ret (if meta? (binder-type fn-name) (first more))
+                             body (if meta? (first more) (second more))
+                             nm (vary-meta fn-name dissoc :- :tag)]
+                         [nm params ret body]))
+                     defns)
+        names (mapv first parsed)
+        runtime (mapv #(decl/runtime-name %) names)
+        fns (gensym "fns")]
+    `(do (declare ~@runtime)
+         (let [~fns (define-mutual-verified '~parsed)]
+           ~@(map-indexed (fn [i [nm]]
+                            `(def ~(nth runtime i)
+                               (tag-kernel-name (nth ~fns ~i) '~nm
+                                                '~(symbol (str (ns-name *ns*)) (str (nth runtime i))))))
+                          parsed))
+         ~(mapv (fn [r] `(var ~r)) runtime))))
 
 (defmacro defn
   "Define a verified function. Types are METADATA on the binders and the name — the binding vector
