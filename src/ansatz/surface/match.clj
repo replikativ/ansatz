@@ -150,8 +150,36 @@
       ctor
       (let [us (e/const-levels type-head) np (.numParams ctor)
             params (subvec type-args 0 np)
-            head (u/app (e/const' (.name ctor) us) params)]
-        (loop [type (u/infer-type ctx head) i 0 forms (vec (when (seq? form) (rest form)))
+            head (u/app (e/const' (.name ctor) us) params)
+            forms (vec (when (seq? form) (rest form)))
+            ;; Lean Match.lean: a constructor pattern spells every EXPLICIT argument. A
+            ;; parameter is explicit only when the user wrote it so (a promoted index keeps
+            ;; its binder); its position is an inaccessible term, never a binder.
+            [param-infos field-infos]
+            (let [infos (loop [t (.type ctor) acc []]
+                          (if (e/forall? t) (recur (e/forall-body t) (conj acc (e/forall-info t))) acc))]
+              [(subvec infos 0 np) (subvec infos np)])
+            explicit-params (keep-indexed (fn [i b] (when (= :default b) i)) param-infos)
+            needed (+ (count explicit-params) (count (filter #{:default} field-infos)))
+            _ (when (and (seq explicit-params) (< (count forms) needed))
+                (cases/tactic-error! (str "match: not enough arguments to `" (.name ctor) "`; expected "
+                                          needed " explicit arguments (a parameter position takes `_`)")
+                                     {:pattern form}))
+            _ (doseq [[i f] (map vector explicit-params forms)]
+                (let [param (nth params i)
+                      term (cond (= '_ f) nil
+                                 (and (integer? f) (not (neg? f))) (e/lit-nat f)
+                                 (symbol? f) (or (some->> (:lctx @ctx)
+                                                          (keep (fn [[id d]] (when (= (str f) (str (:name d))) id)))
+                                                          seq (apply max) e/fvar)
+                                                 (cases/tactic-error! (str "match: unknown identifier `" f
+                                                                           "` (a parameter position is a term, not a binder)")
+                                                                      {:pattern form}))
+                                 :else (cases/tactic-error! "match: unsupported parameter pattern" {:pattern form}))]
+                  (when (and term (not (tc/is-def-eq @ctx term param)))
+                    (cases/tactic-error! "match: parameter pattern does not match the scrutinee's type"
+                                         {:pattern form :expected param}))))]
+        (loop [type (u/infer-type ctx head) i 0 forms (subvec forms (count explicit-params))
                fields [] locals [] bindings {} s {}]
           (if (= i (.numFields ctor))
             (do
