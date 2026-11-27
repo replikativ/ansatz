@@ -55,13 +55,15 @@ public final class Level {
     }
 
     /** Raw max constructor — no simplification. Use max() for Lean mk_max. */
-    private static Level maxRaw(Level l1, Level l2) {
+    /** Raw max constructor — no normalization (Lean.Level.max as imported). */
+    public static Level maxRaw(Level l1, Level l2) {
         int h = (l1.hash * 31 + l2.hash) * 31 + MAX;
         return new Level(MAX, h, l1, l2);
     }
 
-    /** Raw imax constructor — no normalization. Use imax() for normalized construction. */
-    private static Level imaxRaw(Level l1, Level l2) {
+    /** Raw imax constructor — no normalization (Lean.Level.imax as imported). Use imax() for
+     *  normalized construction. */
+    public static Level imaxRaw(Level l1, Level l2) {
         int h = (l1.hash * 31 + l2.hash) * 31 + IMAX;
         return new Level(IMAX, h, l1, l2);
     }

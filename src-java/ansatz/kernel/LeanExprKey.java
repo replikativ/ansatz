@@ -109,8 +109,9 @@ public final class LeanExprKey {
                 case Expr.FORALL:
                     return apply((Expr) a.o1, (Expr) b.o1, false)
                         && apply((Expr) a.o2, (Expr) b.o2, false);
-                case Expr.LET:
-                    return apply((Expr) a.o1, (Expr) b.o1, false)
+                case Expr.LET:   // expr_eq_fn: let_nondep(a) == let_nondep(b)
+                    return a.longVal == b.longVal
+                        && apply((Expr) a.o1, (Expr) b.o1, false)
                         && apply((Expr) a.o2, (Expr) b.o2, false)
                         && apply((Expr) a.o3, (Expr) b.o3, false);
                 default:

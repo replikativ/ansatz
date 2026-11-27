@@ -66,9 +66,16 @@
   (Expr/forall name binder-type body binder-info))
 
 (defn let'
-  "Let binding with type annotation."
-  [name ^Expr type ^Expr value ^Expr body]
-  (Expr/mkLet name type value body))
+  "Let binding with type annotation (and Lean's `nondep` flag, default false)."
+  ([name ^Expr type ^Expr value ^Expr body]
+   (Expr/mkLet name type value body))
+  ([name ^Expr type ^Expr value ^Expr body nondep]
+   (Expr/mkLet name type value body (boolean nondep))))
+
+(defn let-nondep?
+  "Lean's `nondep` flag of a let."
+  [^Expr e]
+  (.isLetNondep e))
 
 (defn lit-nat
   "Natural number literal."
@@ -296,7 +303,7 @@
                                                    (recur (dec i) (app result (go (.get args i) c)))))))))
                                   :lam (lam (lam-name e) (go (lam-type e) c) (go (lam-body e) (inc c)) (lam-info e))
                                   :forall (forall' (forall-name e) (go (forall-type e) c) (go (forall-body e) (inc c)) (forall-info e))
-                                  :let (let' (let-name e) (go (let-type e) c) (go (let-value e) c) (go (let-body e) (inc c)))
+                                  :let (Expr/updateLet e (go (let-type e) c) (go (let-value e) c) (go (let-body e) (inc c)))
                                   :lit-nat e
                                   :lit-str e
                                   :mdata (mdata (mdata-data e) (go (mdata-expr e) c))
@@ -398,7 +405,7 @@
                                                (recur (dec i) (app result arg'))))))
                                   :lam (lam (lam-name e) (go (lam-type e)) (go (lam-body e)) (lam-info e))
                                   :forall (forall' (forall-name e) (go (forall-type e)) (go (forall-body e)) (forall-info e))
-                                  :let (let' (let-name e) (go (let-type e)) (go (let-value e)) (go (let-body e)))
+                                  :let (Expr/updateLet e (go (let-type e)) (go (let-value e)) (go (let-body e)))
                                   :lit-nat e
                                   :lit-str e
                                   :mdata (mdata (mdata-data e) (go (mdata-expr e)))

@@ -250,7 +250,7 @@ public final class Reducer {
                 Expr newType = liftGo((Expr) e.o1, d, c, caches);
                 Expr newVal = liftGo((Expr) e.o2, d, c, caches);
                 Expr newBody = liftGo((Expr) e.o3, d, c + 1, caches);
-                result = (newType == e.o1 && newVal == e.o2 && newBody == e.o3) ? e : Expr.mkLet(e.o0, newType, newVal, newBody);
+                result = Expr.updateLet(e, newType, newVal, newBody);
                 break;
             }
             case Expr.MDATA: {
@@ -341,8 +341,7 @@ public final class Reducer {
                     Expr type = apply((Expr) e.o1, depth);
                     Expr value = apply((Expr) e.o2, depth);
                     Expr body = apply((Expr) e.o3, depth + 1);
-                    result = type == e.o1 && value == e.o2 && body == e.o3
-                        ? e : Expr.mkLet(e.o0, type, value, body);
+                    result = Expr.updateLet(e, type, value, body);
                     break;
                 }
                 case Expr.MDATA: {
@@ -461,7 +460,7 @@ public final class Reducer {
                 Expr newType = abstract1Go((Expr) e.o1, fvId, depth, caches);
                 Expr newVal = abstract1Go((Expr) e.o2, fvId, depth, caches);
                 Expr newBody = abstract1Go((Expr) e.o3, fvId, depth + 1, caches);
-                result = (newType == e.o1 && newVal == e.o2 && newBody == e.o3) ? e : Expr.mkLet(e.o0, newType, newVal, newBody);
+                result = Expr.updateLet(e, newType, newVal, newBody);
                 break;
             }
             case Expr.MDATA: {
@@ -546,7 +545,7 @@ public final class Reducer {
                 Expr newType = abstractFvarsGo((Expr) e.o1, n, fvarIds, offset, caches);
                 Expr newVal = abstractFvarsGo((Expr) e.o2, n, fvarIds, offset, caches);
                 Expr newBody = abstractFvarsGo((Expr) e.o3, n, fvarIds, offset + 1, caches);
-                result = (newType == e.o1 && newVal == e.o2 && newBody == e.o3) ? e : Expr.mkLet(e.o0, newType, newVal, newBody);
+                result = Expr.updateLet(e, newType, newVal, newBody);
                 break;
             }
             case Expr.MDATA: {
@@ -624,7 +623,7 @@ public final class Reducer {
                 Expr newType = lowerLooseBVarsGo((Expr) e.o1, s, d, offset, caches);
                 Expr newVal = lowerLooseBVarsGo((Expr) e.o2, s, d, offset, caches);
                 Expr newBody = lowerLooseBVarsGo((Expr) e.o3, s, d, offset + 1, caches);
-                result = (newType == e.o1 && newVal == e.o2 && newBody == e.o3) ? e : Expr.mkLet(e.o0, newType, newVal, newBody);
+                result = Expr.updateLet(e, newType, newVal, newBody);
                 break;
             }
             case Expr.MDATA: {
@@ -763,7 +762,7 @@ public final class Reducer {
                 Expr newType = instantiateLPGo((Expr) e.o1, subst, cache);
                 Expr newVal = instantiateLPGo((Expr) e.o2, subst, cache);
                 Expr newBody = instantiateLPGo((Expr) e.o3, subst, cache);
-                result = (newType == e.o1 && newVal == e.o2 && newBody == e.o3) ? e : Expr.mkLet(e.o0, newType, newVal, newBody);
+                result = Expr.updateLet(e, newType, newVal, newBody);
                 break;
             }
             case Expr.MDATA: {

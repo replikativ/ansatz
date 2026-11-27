@@ -957,7 +957,7 @@ public final class AddInductive {
                 }
                 case Expr.LET: {
                     Expr ty = replaceGo((Expr) e.o1, f, cache, poll), val = replaceGo((Expr) e.o2, f, cache, poll), body = replaceGo((Expr) e.o3, f, cache, poll);
-                    r = ty == e.o1 && val == e.o2 && body == e.o3 ? e : Expr.mkLet(e.o0, ty, val, body);
+                    r = Expr.updateLet(e, ty, val, body);
                     break;
                 }
                 case Expr.MDATA: {
