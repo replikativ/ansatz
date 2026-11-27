@@ -1518,6 +1518,29 @@
                                :files (vec parts))))
       (.exists f) (edn/read-string (slurp f)))))
 
+(defn- checkpoint-identity
+  "What a checkpoint's verdicts are about: the branch's content-addressed roots (the stored
+   input, in order) and the kernel's admission rules, besides the slicing."
+  [store-map branch workers total]
+  (let [meta (store-get (:store store-map) [:branches branch])]
+    {:branch branch :workers workers :total total
+     :admission-rules TypeChecker/ADMISSION_RULES
+     :store-roots (mapv #(some-> (get meta %) str) [:env-root :exprs-root :names-root :levels-root])
+     :decl-order-total (:decl-order-total meta)}))
+
+(defn- check-resumable!
+  "A saved checkpoint may be resumed only for the same input and the same admission rules; a
+   checkpoint from other rules (or of another import) is refused, not silently restarted."
+  [saved identity]
+  (when saved
+    (let [k [:admission-rules :store-roots]]
+      (when (not= (select-keys saved k) (select-keys identity k))
+        (throw (ex-info (str "The verification checkpoint was written for "
+                             (pr-str (select-keys saved k)) " and cannot be resumed under "
+                             (pr-str (select-keys identity k))
+                             "; start a fresh run (:resume? false) or remove the checkpoint")
+                        {:saved (select-keys saved k) :current (select-keys identity k)}))))))
+
 (defn- save-checkpoint!
   "Write the checkpoint atomically (tmp + rename) — the file is the run's only durable state."
   [^java.io.File f cp]
@@ -1574,8 +1597,10 @@
         starts (slice-starts decl-order (:resolve-fn (first ctxs)) workers)
         ends (conj (subvec starts 1) total)
         all-slices (mapv (fn [s e] {:start s :end e :idx s :ok 0 :errors 0 :error-names []}) starts ends)
-        fresh {:branch branch :workers workers :total total :done? false :slice slice
-               :slices (if slice [(nth all-slices slice)] all-slices)}
+        identity (checkpoint-identity store-map branch workers total)
+        _ (check-resumable! saved identity)
+        fresh (merge identity {:done? false :slice slice
+                               :slices (if slice [(nth all-slices slice)] all-slices)})
         cp (atom (if (and saved (= (select-keys saved [:branch :workers :total])
                                    (select-keys fresh [:branch :workers :total])))
                    (assoc saved :done? false :slice slice)
@@ -1632,6 +1657,7 @@
   [store-map branch & {:keys [fuel timeout-ms] :or {fuel (* 10 default-fuel) timeout-ms 600000}}]
   (let [f (checkpoint-file store-map branch)
         cp (read-checkpoint store-map branch)
+        _ (check-resumable! cp (checkpoint-identity store-map branch (:workers cp) (:total cp)))
         ctx (prepare-verify store-map branch
                             :log-file (io/file (:path store-map) (str "verify-" branch "-retry.log")))
         ;; A constructor or recursor is only ever checked as part of its inductive's BUNDLE:

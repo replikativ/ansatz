@@ -152,6 +152,19 @@
     (is (.isLetNondep ^Expr (rt lt)))
     (is (= Level/MAX (.tag ^Level (rt raw))) "a raw max decodes raw")))
 
+(deftest checkpoints-are-bound-to-the-input-and-the-admission-rules
+  (with-imported
+    (fn [sm _]
+      (let [r (storage/verify-corpus! sm "lib" :workers 1)
+            f (io/file (:path sm) "verify-lib.edn")
+            cp (clojure.edn/read-string (slurp f))]
+        (is (= TypeChecker/ADMISSION_RULES (:admission-rules cp)))
+        (is (= 1 (:errors r)))
+        (spit f (pr-str (assoc cp :admission-rules "older-rules")))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot be resumed"
+                              (storage/verify-corpus! sm "lib" :workers 1)))
+        (is (= 1 (:errors (storage/verify-corpus! sm "lib" :workers 1 :resume? false))))))))
+
 (deftest kernel-values-keep-what-format-3-stores
   (testing "names that render alike are distinct under the store order"
     (is (pos? (Math/abs (Name/storeCompare one-component-ab two-component-ab))))
