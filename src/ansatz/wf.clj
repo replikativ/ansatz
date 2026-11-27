@@ -676,7 +676,10 @@
   "Lean's mkSizeOfInstances for a DSL inductive or structure (ansatz.meta.constructions.size-of):
    `<T>._sizeOf_1`, the instance `<T>._sizeOf_inst` and the `@[simp]` equations
    `<ctor>.sizeOf_spec` that the sizeOf measure machinery (wf-sizeof-normalize) rewrites with.
-   Installed in one env update, or not at all: an unsupported shape (nested, mutual) is a no-op,
+   For a mutual or nested block (one call, any type of it) also `<root>._sizeOf_i` per motive
+   and the auxiliary lemmas `<root>._sizeOf_k_eq`.
+   Installed in one env update, or not at all: an unsupported shape (an indexed, mutual or
+   reflexive nested container) is a no-op,
    a failure is reported in verbose mode and leaves the env unchanged. Not carried over from
    Lean: the `grind =` attribute on the specs and the instance's `instance_reducible` status.
    Declarations an older Ansatz generated under these names are left as they are (an existing

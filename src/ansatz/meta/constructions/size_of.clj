@@ -280,24 +280,44 @@
                       step)]
           (recur ts' more proof))))))
 
+(defn- unit-thunk-target
+  "A field `f : Unit → … → X` contributes the size of `f () …` (mkSizeOfFn's rec-field-form-ih):
+   [`f () …` X], or [y t] for any other field."
+  [ctx y t]
+  (if (e/forall? (u/whnf ctx t))
+    (loop [y y t (u/whnf ctx t)]
+      (if (and (e/forall? t) (not (e/has-loose-bvars? (e/forall-body t)))
+               (= (e/forall-type t) (u/const' "Unit" [])))
+        (recur (e/app y (u/const' "Unit.unit" [])) (u/whnf ctx (e/forall-body t)))
+        [y t]))
+    [y t]))
+
 (defn- summands
   "The contributions of the fields `ys` (mkSizeOfFn's minor body; ignored fields skipped): for a
-   field of a nested auxiliary's type `k`, [`_sizeOf_k y`, the rewrite to `sizeOf y`]."
+   field of a nested auxiliary's type `k` (possibly under `Unit →`), [`_sizeOf_k y`, the rewrite
+   to `sizeOf y`] by `own` (an induction hypothesis) or the auxiliary lemma."
   [ctx env root majors n-all params insts ys own]
-  (reduce (fn [[terms steps] y]
-            (let [t (u/infer-type ctx y)]
-              (if (ignore-field-type? ctx t)
-                [terms steps]
-                (if-let [k (aux-index ctx majors n-all t)]
-                  (let [fn-k (u/app (u/const' (str root "._sizeOf_" (inc k)) (mapv lvl/param (.levelParams (env/lookup! env (name/from-string (str root))))))
-                                    (concat params insts [y]))
-                        h (or (own k y)
-                              (u/app (u/const' (str root "._sizeOf_" (inc k) "_eq")
-                                               (mapv lvl/param (.levelParams (env/lookup! env (name/from-string (str root))))))
-                                     (concat params insts [y])))]
-                    [(conj terms fn-k) (conj steps [(count terms) [(mk-size-of ctx y) h]])])
-                  [(conj terms (mk-size-of ctx y)) steps]))))
-          [[] []] ys))
+  (let [us (mapv lvl/param (.levelParams (env/lookup! env (name/from-string (str root)))))]
+    (reduce (fn [[terms steps] y]
+              (let [t (u/infer-type ctx y)]
+                (if (ignore-field-type? ctx t)
+                  [terms steps]
+                  (let [[y* t*] (unit-thunk-target ctx y t)]
+                    (if-let [k (aux-index ctx majors n-all t*)]
+                      (let [fn-k (u/app (u/const' (str root "._sizeOf_" (inc k)) us) (concat params insts [y*]))
+                            h (or (own k y)
+                                  (u/app (u/const' (str root "._sizeOf_" (inc k) "_eq") us) (concat params insts [y*])))]
+                        [(conj terms fn-k) (conj steps [(count terms) [(mk-size-of ctx y) h]])])
+                      [(conj terms (mk-size-of ctx y)) steps])))))
+            [[] []] ys)))
+
+(defn- field-auxes
+  "The nested auxiliaries (motive indices) whose sizes the fields `ys` contribute."
+  [ctx majors n-all ys]
+  (set (keep (fn [y] (let [t (u/infer-type ctx y)]
+                       (when-not (ignore-field-type? ctx t)
+                         (aux-index ctx majors n-all (second (unit-thunk-target ctx y t))))))
+             ys)))
 
 (defn- mk-aux-lemma
   "mkSizeOfAuxLemma: `root._sizeOf_k_eq : ∀ params insts (x : C …), root._sizeOf_k x = sizeOf x`
@@ -311,6 +331,7 @@
         n-all (count (.all info))
         [xs _] (u/forall-telescope ctx (.type info) (.numParams info))
         params xs
+        _ (u/implicit! ctx (filter #(= :default (:info (u/decl ctx %))) params))
         insts (with-local-instances ctx params)
         majors (block-majors ctx env root params)
         c-type (nth majors k)
@@ -324,26 +345,23 @@
                         (concat (subvec (vec c-args) 0 (.numParams c-info)) [motive]))
         [minors _] (u/forall-telescope ctx (u/infer-type ctx rec-head) (.numMinors c-rec))
         minor-vals
-        (mapv (fn [m]
+        (mapv (fn [m c]
                 (scoped ctx
                         (fn []
-                          (let [[ys _] (u/forall-telescope ctx (u/infer-type ctx m))
-                                ;; the IH of a recursive field `y` : motive y
-                                ih-of (into {} (keep (fn [h] (let [[_ b] (u/forall-telescope ctx (u/infer-type ctx h))
-                                                                   b (u/whnf ctx b)
-                                                                   [hh as] (e/get-app-fn-args b)]
-                                                               (when (and (e/const? hh) (= "Eq" (str (e/const-name hh))))
-                                                                 (let [[_ fa] (e/get-app-fn-args (nth as 1))]
-                                                                   [(peek (vec fa)) h]))))
-                                                     ys))
-                                fields (vec (remove (set (vals ih-of)) ys))
+                          ;; the constructor's fields, then one IH per field of the container's own
+                          ;; type, in order (C.rec's minor)
+                          (let [nf (.numFields (env/lookup! env c))
+                                [fields _] (u/forall-telescope ctx (u/infer-type ctx m) nf)
+                                rec-fields (filterv #(tc/is-def-eq @ctx (u/infer-type ctx %) c-type) fields)
+                                [ihs _] (u/forall-telescope ctx (u/instantiate-forall ctx (u/infer-type ctx m) fields)
+                                                            (count rec-fields))
+                                ih-of (zipmap rec-fields ihs)
                                 own (fn [kk y] (when (= kk k) (get ih-of y)))
                                 [terms steps] (summands ctx env root majors n-all params insts fields own)]
-                            (u/mk-lambda-fvars ctx ys (rewrite-sum terms steps))))))
-              minors)
+                            (u/mk-lambda-fvars ctx (into fields ihs) (rewrite-sum terms steps))))))
+              minors (.ctors c-info))
         proof (u/app rec-head (concat minor-vals [x]))
-        binders (vec (concat params insts [x]))
-        _ (u/implicit! ctx params)]
+        binders (vec (concat params insts [x]))]
     (env/check-constant env (env/mk-thm (name/from-string (str root "._sizeOf_" (inc k) "_eq")) lps
                                         (u/mk-forall-fvars ctx binders (u/mk-eq ctx (fn-k x) (mk-size-of ctx x)))
                                         (u/mk-lambda-fvars ctx binders proof)))))
@@ -370,10 +388,55 @@
         [terms steps] (summands ctx env root majors (count (.all rinfo)) params insts fields (constantly nil))
         rhs (reduce mk-add (e/lit-nat 1) (reduce (fn [ts [i [b _]]] (assoc ts i b)) terms steps))
         binders (vec (concat params insts fields))
-        _ (u/implicit! ctx params)
         type (u/mk-forall-fvars ctx binders (u/mk-eq ctx lhs rhs))
         value (u/mk-lambda-fvars ctx binders (rewrite-sum terms steps))]
     (env/check-constant env (env/mk-thm (name/mk-str ctor "sizeOf_spec") (vec (.levelParams ci)) type value))))
+
+(defn- block-supported!
+  "The nested containers ported here: each auxiliary's container is a single, unindexed type
+   whose recursor has one motive and no reflexive field (Lean also handles indexed and mutual
+   containers, e.g. `Vec Expr n`, `AList`/`BList`)."
+  [env root]
+  (let [ctx (u/context env)
+        info (env/lookup! env (name/from-string (str root)))
+        [params _] (u/forall-telescope ctx (.type info) (.numParams info))
+        majors (block-majors ctx env root params)]
+    (doseq [t (drop (count (.all info)) majors)]
+      (let [[h _] (e/get-app-fn-args t)
+            c (env/lookup! env (e/const-name h))
+            rec (env/lookup! env (name/mk-str (e/const-name h) "rec"))]
+        (when-not (and (zero? (.numIndices c)) (= 1 (.numMotives rec))
+                       (every? (fn [ctor] (let [[fs _] (u/forall-telescope ctx (.type (env/lookup! env ctor)))]
+                                            (not-any? (fn [f]
+                                                        (let [ft (u/whnf ctx (u/infer-type ctx f))
+                                                              hd (when (e/forall? ft)
+                                                                   (e/get-app-fn (second (u/forall-telescope ctx ft))))]
+                                                          (and hd (e/const? hd) (= (e/const-name h) (e/const-name hd)))))
+                                                      fs)))
+                               (.ctors c)))
+          (throw (ex-info (str "SizeOf: nested container " (e/const-name h) " of " root
+                               " is indexed, mutual or reflexive (not supported)")
+                          {:kind :size-of :container (str (e/const-name h))})))))))
+
+(defn- block-aux-graph
+  "{:spec-auxes #{k …} :deps {k #{k' …}}}: the auxiliaries the block's constructors use, and
+   those each auxiliary's container constructors use."
+  [env root]
+  (let [ctx (u/context env)
+        info (env/lookup! env (name/from-string (str root)))
+        n-all (count (.all info))
+        [params _] (u/forall-telescope ctx (.type info) (.numParams info))
+        majors (block-majors ctx env root params)
+        ctor-fields (fn [ctor args]
+                      (scoped ctx #(let [c (env/lookup! env ctor)
+                                         t (u/instantiate-forall ctx (.type c) (subvec (vec args) 0 (.numParams c)))
+                                         [fs _] (u/forall-telescope ctx t (.numFields c))]
+                                     (field-auxes ctx majors n-all fs))))]
+    {:spec-auxes (set (mapcat (fn [t] (mapcat #(ctor-fields % params) (.ctors (env/lookup! env (name/from-string t)))))
+                              (map str (.all info))))
+     :deps (into {} (map (fn [k] (let [[h args] (e/get-app-fn-args (nth majors k))]
+                                   [k (set (mapcat #(ctor-fields % args) (.ctors (env/lookup! env (e/const-name h)))))]))
+                         (range n-all (count majors))))}))
 
 (defn- mk-size-of-block
   "mkSizeOfFns / mkSizeOfInstances / mkSizeOfSpecLemmas for a mutual or nested block rooted at
@@ -381,6 +444,7 @@
    `root._sizeOf_k_eq` (innermost container first), then every constructor's spec."
   [st root]
   (let [all (mapv str (.all (env/lookup! (:env st) (name/from-string root))))
+        _ (block-supported! (:env st) root)
         st (reduce realize-field-instances (update st :visited into all) all)
         env (:env st)
         rec (env/lookup! env (name/from-string (str root ".rec")))
@@ -391,17 +455,20 @@
                       (-> env (mk-size-of-instance t (str root "._sizeOf_" (inc j)))
                           (inst/add-instance (name/from-string (str t "._sizeOf_inst")))))
                     env (map-indexed vector all))
-        ;; an auxiliary's lemma may use a more deeply nested one's: try in rounds
-        env (loop [env env pending (vec (range (count all) nm)) last-ex nil]
+        {:keys [spec-auxes deps]} (block-aux-graph env root)
+        ;; Lean proves an auxiliary lemma only where a spec needs one (Eq.refl otherwise), an
+        ;; auxiliary's own lemma after the ones its fields use
+        needed (loop [need spec-auxes]
+                 (let [need' (into need (mapcat deps need))] (if (= need need') need (recur need'))))
+        env (loop [env env done #{} pending (sort needed)]
               (if (empty? pending)
                 env
-                (let [[env left ex] (reduce (fn [[env left ex] k]
-                                              (try [(mk-aux-lemma env root k) left ex]
-                                                   (catch Exception e [env (conj left k) e])))
-                                            [env [] nil] pending)]
-                  (if (= left pending)
-                    (throw (ex-info (str "SizeOf: cannot prove the auxiliary lemmas of " root) {:kind :size-of} ex))
-                    (recur env left ex)))))
+                (let [ready (filter #(every? (fn [d] (or (= d %) (done d))) (deps %)) pending)]
+                  (when (empty? ready)
+                    (throw (ex-info (str "SizeOf: the auxiliary lemmas of " root " depend on each other (not supported)")
+                                    {:kind :size-of})))
+                  (recur (reduce #(mk-aux-lemma %1 root %2) env ready)
+                         (into done ready) (remove (set ready) pending)))))
         env (reduce (fn [env t] (reduce (fn [env c] (mk-block-spec env root c)) env (.ctors (env/lookup! env (name/from-string t)))))
                     env all)]
     (-> st (assoc :env env) (update :order into all))))
@@ -427,7 +494,8 @@
 (defn mk-size-of-instances
   "[env' types]: `env` with `T._sizeOf_1`, `T._sizeOf_inst` (registered as an instance at Lean's
    default priority) and every `C.sizeOf_spec`, for `n` and for the field-type inductives realized
-   first (`types`, in installation order, `n` last); or an exception. `[env []]` when not eligible?."
+   first (`types`, in installation order: `n` last, or, for a mutual/nested block, the block's
+   types in declaration order); or an exception. `[env []]` when not eligible?."
   [env n]
   (if-not (eligible? env n)
     [env []]

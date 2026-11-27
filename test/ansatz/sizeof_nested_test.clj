@@ -19,6 +19,9 @@
        ["SzForest" [['nil []] ['cons '[t SzTree f SzForest]]]]])
     (eval '(ansatz.core/inductive SzRose [α Type] (node [a α cs (List (SzRose α))])))
     (eval '(ansatz.core/inductive SzDeep [] (node [css (List (List SzDeep))])))
+    (eval '(ansatz.core/inductive SzThunk [] (leaf) (node [f (=> Unit (List SzThunk))])))
+    (eval '(ansatz.core/inductive SzFn [] (leaf) (node [f (=> Nat (List SzFn))])))
+    (eval '(ansatz.core/inductive SzVecUse [] (node [v (Fin 2) xs (List SzVecUse)])))
     (f)))
 
 (use-fixtures :once fixtures/isolated-session with-env)
@@ -64,3 +67,24 @@
     (eval '(ansatz.core/theorem sz-tree-4 []
                                 (= Nat (SizeOf.sizeOf (SzTree.node SzTree.leaf SzForest.nil)) 3) (rfl))))
   (is (some? (ci "sz-tree-4"))))
+
+(deftest review-cases
+  (testing "a Unit thunk returning a nested container: its spec uses the lemma at f ()"
+    (is (some? (ci "SzThunk.node.sizeOf_spec")))
+    (is (some? (ci "SzThunk._sizeOf_2_eq"))))
+  (testing "an ignored function field needs no auxiliary lemma (Lean: Eq.refl)"
+    (is (some? (ci "SzFn.node.sizeOf_spec")))
+    (is (nil? (ci "SzFn._sizeOf_2_eq"))))
+  (testing "a non-recursive field of a container type is not an induction hypothesis"
+    (is (some? (ci "SzVecUse.node.sizeOf_spec"))))
+  (testing "the spec at symbolic fields states List's own sizeOf on the right"
+    (let [t (.type (ci "SzRose.node.sizeOf_spec"))
+          body (loop [t t] (if (e/forall? t) (recur (e/forall-body t)) t))
+          rhs (last (e/get-app-args body))
+          last-summand (last (e/get-app-args rhs))]
+      (is (= "SizeOf.sizeOf" (str (e/const-name (e/get-app-fn last-summand)))))
+      (is (re-find #"List\._sizeOf_inst" (e/->string last-summand)))))
+  (testing "both members of the mutual block are SizeOf instances with simp specs"
+    (let [simp (env/get-extension (a/env) :simp-lemmas #{})]
+      (is (contains? simp "SzTree.node.sizeOf_spec"))
+      (is (contains? simp "SzForest.cons.sizeOf_spec")))))
