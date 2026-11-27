@@ -3842,8 +3842,12 @@
 
        ;; `deriving` on a structure (Lean runs the handlers after the structure's declarations)
          ~@(when-let [classes (:deriving opts)]
+             ;; (the handlers' documented ctor-specs: the structure's one constructor as declared;
+             ;; under :extends its parent is the leading `to<Parent>` field)
              [`(reset! ansatz-env ((requiring-resolve 'ansatz.deriving/run-deriving!)
-                                   @ansatz-env ~(str type-name) [] '~classes))])
+                                   @ansatz-env ~(str type-name)
+                                   '~[ctor-spec]
+                                   '~classes))])
 
        ;; Lean's class extension is environment-local; ordinary structures are excluded.
          ~@(when (:class opts)

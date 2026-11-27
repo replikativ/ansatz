@@ -14,7 +14,8 @@
   "Extensible deriving framework. Register handlers for typeclass auto-derivation.
 
    Built-in handlers:
-   - DecidableEq: decidable equality for simple enums (zero-field constructors)
+   - DecidableEq: decidable equality for enums and for constructors with fields
+     (see derive-decidable-eq!)
 
    Usage:
      (a/inductive Color [] (red) (green) (blue) :deriving [DecidableEq])
@@ -226,6 +227,10 @@
                          params))
         tp (u/app (e/const' tn us) params)
         tl (u/get-level ctx tp)
+        prop-type? (lvl/level-zero? tl)
+        ;; Lean's telescopes are scoped: a branch's fields are never local instances of another
+        scoped (fn [f] (let [saved (:lctx @ctx)] (try (f) (finally (swap! ctx assoc :lctx saved)))))
+        single? (= 1 (count (.ctors info)))
         eq (fn [a b] (e/app* (e/const' eq-name [tl]) tp a b))
         decidable (fn [prop] (e/app (e/const' decidable-name []) prop))
         is-true (fn [prop h] (e/app* (e/const' decidable-isTrue-name []) prop h))
@@ -235,98 +240,119 @@
         motive-body (fn [x] (let [y (u/local-decl ctx "y" tp)] (u/mk-forall-fvars ctx [y] (decidable (eq x y)))))
         motive (u/mk-lambda-fvars ctx [x] (motive-body x))
         mlevel (u/get-level ctx (motive-body x))
-        rec-head (u/app (e/const' (name/mk-str tn "rec") (into [mlevel] us)) (concat params [motive]))
-        [minors _] (u/forall-telescope ctx (u/infer-type ctx rec-head) (count (.ctors info)))
+        rec-head (when-not prop-type? (u/app (e/const' (name/mk-str tn "rec") (into [mlevel] us)) (concat params [motive])))
+        [minors _] (if prop-type? [[] nil] (u/forall-telescope ctx (u/infer-type ctx rec-head) (count (.ctors info))))
         ctors (vec (.ctors info))
         ;; the fields of a constructor application's minor, opened
         open-minor (fn [m n] (first (u/forall-telescope ctx (u/infer-type ctx m) n)))
         minor-vals
-        (mapv
-         (fn [ci m]
-           (let [c (env/lookup! env ci)
-                 nf (.numFields c)
+        (if prop-type? []
+            (mapv
+             (fn [ci m]
+               (scoped (fn []
+                         (let [c (env/lookup! env ci)
+                               nf (.numFields c)
                  ;; the fields, then one IH per recursive field (the motive's own binder `y`
                  ;; must stay closed)
-                 k (count (filter #(let [t (u/infer-type ctx %)]
-                                     (or (tc/is-def-eq @ctx t tp)
-                                         (and (e/forall? (u/whnf ctx t))
-                                              (let [[_ b] (u/forall-telescope ctx t)] (tc/is-def-eq @ctx b tp)))))
-                                  (first (u/forall-telescope ctx (u/instantiate-forall ctx (.type c) params) nf))))
-                 ys (open-minor m (+ nf k))
-                 as (subvec ys 0 nf) ihs (subvec ys nf)
-                 _ (doseq [[i a] (map-indexed vector as)]
-                     (let [t (u/infer-type ctx a)]
-                       (when (some (set (map e/fvar-id (subvec as 0 i))) (instance-fvar-ids t))
-                         (throw (ex-info (str "derive DecidableEq: " ci " has a field whose type depends on an earlier field — not supported")
-                                         {:constructor (str ci)})))))
+                               k (count (filter #(let [t (u/infer-type ctx %)]
+                                                   (or (tc/is-def-eq @ctx t tp)
+                                                       (and (e/forall? (u/whnf ctx t))
+                                                            (let [[_ b] (u/forall-telescope ctx t)] (tc/is-def-eq @ctx b tp)))))
+                                                (first (u/forall-telescope ctx (u/instantiate-forall ctx (.type c) params) nf))))
+                               ys (open-minor m (+ nf k))
+                               as (subvec ys 0 nf) ihs (subvec ys nf)
+                               _ (doseq [[i a] (map-indexed vector as)]
+                                   (let [t (u/infer-type ctx a)
+                           ;; `optParam T d`: only T is the field's type
+                                         [th targs] (e/get-app-fn-args t)
+                                         t (if (and (e/const? th) (= "optParam" (str (e/const-name th))) (= 2 (count targs))) (first targs) t)]
+                                     (when (some (set (map e/fvar-id (subvec as 0 i))) (instance-fvar-ids t))
+                                       (throw (ex-info (str "derive DecidableEq: " ci " has a field whose type depends on an earlier field — not supported")
+                                                       {:constructor (str ci)})))))
                  ;; recursive fields (type `T params`) in order, paired with their IHs
-                 rec-fields (filterv #(tc/is-def-eq @ctx (u/infer-type ctx %) tp) as)
-                 _ (when-not (= (count rec-fields) (count ihs))
-                     (throw (ex-info (str "derive DecidableEq: " ci " has a reflexive or nested recursive field — not supported")
-                                     {:constructor (str ci)})))
-                 ih-of (zipmap rec-fields ihs)
-                 c-as (u/app (e/const' ci us) (concat params as))
-                 y (u/local-decl ctx "x_1" tp)
-                 y-motive (let [z (u/local-decl ctx "y" tp)] (u/mk-lambda-fvars ctx [z] (decidable (eq c-as z))))
-                 cases-head (u/app (e/const' (name/mk-str tn "casesOn") (into [(lvl/succ lvl/zero)] us))
-                                   (concat params [y-motive y]))
-                 [y-minors _] (u/forall-telescope ctx (u/infer-type ctx cases-head) (count ctors))
-                 y-vals
-                 (mapv
-                  (fn [dj ym]
-                    (let [bs (open-minor ym (.numFields ^ansatz.kernel.ConstantInfo (env/lookup! env dj)))
-                          d-bs (u/app (e/const' dj us) (concat params bs))
-                          goal (eq c-as d-bs)]
-                      (u/mk-lambda-fvars
-                       ctx bs
-                       (if (not= dj ci)
-                         (let [h (u/local-decl ctx "h" goal)]
-                           (is-false goal (u/mk-lambda-fvars ctx [h] (app-builder/mk-no-confusion ctx false-c tp c-as d-bs h))))
+                               rec-fields (filterv #(tc/is-def-eq @ctx (u/infer-type ctx %) tp) as)
+                               _ (when-not (= (count rec-fields) (count ihs))
+                                   (throw (ex-info (str "derive DecidableEq: " ci " has a reflexive or nested recursive field — not supported")
+                                                   {:constructor (str ci)})))
+                               ih-of (zipmap rec-fields ihs)
+                               c-as (u/app (e/const' ci us) (concat params as))
+                               y (u/local-decl ctx "x_1" tp)
+                               y-motive (let [z (u/local-decl ctx "y" tp)] (u/mk-lambda-fvars ctx [z] (decidable (eq c-as z))))
+                               cases-head (u/app (e/const' (name/mk-str tn "casesOn") (into [(lvl/succ lvl/zero)] us))
+                                                 (concat params [y-motive y]))
+                               [y-minors _] (u/forall-telescope ctx (u/infer-type ctx cases-head) (count ctors))
+                               y-vals
+                               (mapv
+                                (fn [dj ym]
+                                  (scoped (fn []
+                                            (let [bs (open-minor ym (.numFields ^ansatz.kernel.ConstantInfo (env/lookup! env dj)))
+                                                  d-bs (u/app (e/const' dj us) (concat params bs))
+                                                  goal (eq c-as d-bs)]
+                                              (u/mk-lambda-fvars
+                                               ctx bs
+                                               (if (not= dj ci)
+                                                 (let [h (u/local-decl ctx "h" goal)]
+                                                   (is-false goal (u/mk-lambda-fvars ctx [h] (app-builder/mk-no-confusion ctx false-c tp c-as d-bs h))))
                          ;; compare the fields left to right
-                         (let [decided (filterv #(not (lvl/level-zero? (u/get-level ctx (u/infer-type ctx %)))) as)
-                               n-eqs (count decided)
-                               inj (fn [h] (u/app (e/const' (name/mk-str ci "inj") us) (concat params as bs [h])))
-                               ;; the k-th conjunct of C.inj's `a₁ = b₁ ∧ …`
-                               proj (fn [p k] (let [p (reduce (fn [p _] (e/proj (name/from-string "And") 1 p)) p (range k))]
-                                                (if (= k (dec n-eqs)) p (e/proj (name/from-string "And") 0 p))))
-                               b-of (zipmap as bs)
-                               congr-proof
-                               (fn [hs]
-                                 (let [f0 (u/app (e/const' ci us) params)]
-                                   (first
-                                    (reduce (fn [[pf f g] a]
-                                              (let [b (b-of a)
-                                                    h (or (hs a) (u/mk-eq-refl ctx a))
-                                                    at (u/infer-type ctx a)
-                                                    bt (u/infer-type ctx (u/app f [a]))
-                                                    pf' (u/app (u/const' "congr" [(u/get-level ctx at) (u/get-level ctx bt)])
-                                                               [at bt f g a b pf h])]
-                                                [pf' (u/app f [a]) (u/app g [b])]))
-                                            [(u/mk-eq-refl ctx f0) f0 f0] as))))
-                               step (fn step [i hs]
-                                      (if (= i n-eqs)
-                                        (is-true goal (congr-proof hs))
-                                        (let [a (nth decided i) b (b-of a)
-                                              at (u/infer-type ctx a)
-                                              ea (e/app* (e/const' eq-name [(u/get-level ctx at)]) at a b)
-                                              d (if-let [ih (ih-of a)] (u/app ih [b]) (u/app (synth-decidable-eq ctx at) [a b]))
-                                              hy (u/local-decl ctx (str "h_" (inc i)) ea)
-                                              yes (u/mk-lambda-fvars ctx [hy] (step (inc i) (assoc hs a hy)))
-                                              hn (u/local-decl ctx (str "n_" (inc i)) (e/arrow ea false-c))
-                                              h (u/local-decl ctx "h" goal)
-                                              no (u/mk-lambda-fvars ctx [hn] (is-false goal (u/mk-lambda-fvars ctx [h] (u/app hn [(proj (inj h) i)]))))]
-                                          (u/app (u/const' "dite" [(lvl/succ lvl/zero)]) [(decidable goal) ea d yes no]))))]
-                           (step 0 {}))))))
-                  ctors y-minors)]
-             (u/mk-lambda-fvars ctx (into as ihs) (u/mk-lambda-fvars ctx [y] (u/app cases-head y-vals)))))
-         ctors minors)
+                                                 (let [decided (filterv #(not (lvl/level-zero? (u/get-level ctx (u/infer-type ctx %)))) as)
+                                                       n-eqs (count decided)
+                               ;; the i-th field equality from `h : C as = C bs`: for a structure the
+                               ;; projection's congruence (classes have no C.inj), otherwise the k-th
+                               ;; conjunct of C.inj's `a₁ = b₁ ∧ …`
+                                                       field-eq
+                                                       (fn [h i]
+                                                         (if single?
+                                                           (let [a (nth decided i)
+                                                                 at (u/infer-type ctx a)
+                                                                 z (u/local-decl ctx "z" tp)
+                                                                 f (u/mk-lambda-fvars ctx [z] (e/proj tn (.indexOf ^java.util.List as a) z))]
+                                                             (u/app (u/const' "congrArg" [tl (u/get-level ctx at)]) [tp at c-as d-bs f h]))
+                                                           (let [p (u/app (e/const' (name/mk-str ci "inj") us) (concat params as bs [h]))
+                                                                 p (reduce (fn [p _] (e/proj (name/from-string "And") 1 p)) p (range i))]
+                                                             (if (= i (dec n-eqs)) p (e/proj (name/from-string "And") 0 p)))))
+                                                       b-of (zipmap as bs)
+                                                       congr-proof
+                                                       (fn [hs]
+                                                         (let [f0 (u/app (e/const' ci us) params)]
+                                                           (first
+                                                            (reduce (fn [[pf f g] a]
+                                                                      (let [b (b-of a)
+                                                                            h (or (hs a) (u/mk-eq-refl ctx a))
+                                                                            at (u/infer-type ctx a)
+                                                                            bt (u/infer-type ctx (u/app f [a]))
+                                                                            pf' (u/app (u/const' "congr" [(u/get-level ctx at) (u/get-level ctx bt)])
+                                                                                       [at bt f g a b pf h])]
+                                                                        [pf' (u/app f [a]) (u/app g [b])]))
+                                                                    [(u/mk-eq-refl ctx f0) f0 f0] as))))
+                                                       step (fn step [i hs]
+                                                              (if (= i n-eqs)
+                                                                (is-true goal (congr-proof hs))
+                                                                (let [a (nth decided i) b (b-of a)
+                                                                      at (u/infer-type ctx a)
+                                                                      ea (e/app* (e/const' eq-name [(u/get-level ctx at)]) at a b)
+                                                                      d (if-let [ih (ih-of a)] (u/app ih [b]) (u/app (synth-decidable-eq ctx at) [a b]))
+                                                                      hy (u/local-decl ctx (str "h_" (inc i)) ea)
+                                                                      yes (u/mk-lambda-fvars ctx [hy] (step (inc i) (assoc hs a hy)))
+                                                                      hn (u/local-decl ctx (str "n_" (inc i)) (e/arrow ea false-c))
+                                                                      h (u/local-decl ctx "h" goal)
+                                                                      no (u/mk-lambda-fvars ctx [hn] (is-false goal (u/mk-lambda-fvars ctx [h] (u/app hn [(field-eq h i)]))))]
+                                                                  (u/app (u/const' "dite" [(lvl/succ lvl/zero)]) [(decidable goal) ea d yes no]))))]
+                                                   (step 0 {}))))))))
+                                ctors y-minors)]
+                           (u/mk-lambda-fvars ctx (into as ihs) (u/mk-lambda-fvars ctx [y] (u/app cases-head y-vals)))))))
+             ctors minors))
         x0 (u/local-decl ctx "x" tp)
         x1 (u/local-decl ctx "x_1" tp)
         inst-name (instance-name env type-name-str "DecidableEq")
         dec-eq-name (name/mk-str inst-name "decEq")
         binders (vec (concat params insts))
         dec-eq-type (u/mk-forall-fvars ctx (into binders [x0 x1]) (decidable (eq x0 x1)))
-        dec-eq-val (u/mk-lambda-fvars ctx (into binders [x0 x1]) (u/app rec-head (concat minor-vals [x0 x1])))
+        ;; a proposition: any two proofs are equal (proof irrelevance), with no recursor to
+        ;; get stuck on an opaque proof
+        dec-eq-val (u/mk-lambda-fvars ctx (into binders [x0 x1])
+                                      (if prop-type?
+                                        (is-true (eq x0 x1) (u/app (e/const' (name/from-string "Eq.refl") [tl]) [tp x0]))
+                                        (u/app rec-head (concat minor-vals [x0 x1]))))
         env (env/check-constant env (env/mk-def dec-eq-name lps dec-eq-type dec-eq-val :hints :abbrev))
         inst-type (u/mk-forall-fvars ctx binders (e/app (e/const' decidable-eq-name [tl]) tp))
         inst-val (u/mk-lambda-fvars ctx binders (u/app (e/const' dec-eq-name us) binders))
@@ -336,7 +362,11 @@
     env))
 
 (defn derive-decidable-eq!
-  "Derive a DecidableEq instance for a fieldless inductive type (Lean Elab/Deriving/DecEq.lean):
+  "Derive a DecidableEq instance (Lean Elab/Deriving/DecEq.lean). A type whose constructors have
+   fields gets `<inst>.decEq` and `<inst> := <inst>.decEq` (derive-decidable-eq-fields: no
+   indices, no mutual/nested/reflexive recursion, fields not depending on earlier ones; the
+   distinct-constructor cases are quadratic in the constructor count — Lean switches to a tag
+   comparison from 10 constructors). For a fieldless inductive type:
    `<ns>.instDecidableEq<T> : ∀ {params} [DecidableEq α]…, DecidableEq (T params)`, a type
    parameter getting a `[DecidableEq α]` binder as in Lean, at the type's universe parameters;
    for an enumeration also `T.ofNat` and `T.ofNat_ctorIdx`. Registered as an instance.

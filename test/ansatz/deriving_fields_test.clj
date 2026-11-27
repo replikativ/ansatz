@@ -49,6 +49,28 @@
   (testing "a structure"
     (is (decides "df-6" '(= DfP (DfP.mk 1 Bool.true) (DfP.mk 1 Bool.false)) 'Bool.false))))
 
+(defn- root-msg [f] (try (f) nil (catch Throwable ex (ex-message (last (take-while some? (iterate ex-cause ex)))))))
+
 (deftest unsupported-shapes-are-reported
-  (is (thrown-with-msg? Exception #"depends on an earlier field|not supported"
-                        (run '(ansatz.core/inductive DfDep [] (mk [n Nat v (Fin n)]) :deriving [DecidableEq])))))
+  (is (re-find #"DfDep.mk has a field whose type depends on an earlier field"
+               (str (root-msg #(run '(ansatz.core/inductive DfDep [] (mk [n Nat v (Fin n)]) :deriving [DecidableEq]))))))
+  (is (re-find #"indexed family"
+               (str (root-msg #(run '(ansatz.core/inductive DfIx [] :indices [k Nat] :promote-indices? false
+                                                            (mk [n Nat] :where [n]) :deriving [DecidableEq])))))))
+
+(deftest review-cases
+  (testing "a class structure (no C.inj): the field equality by the projection"
+    (run '(ansatz.core/structure DfC [] :class true (n Nat) :deriving [DecidableEq]))
+    (is (decides "df-c" '(= DfC (DfC.mk 1) (DfC.mk 2)) 'Bool.false)))
+  (testing "a proof-only structure decides by proof irrelevance, also on variables"
+    (run '(ansatz.core/structure DfPr [] :in Prop (h True) :deriving [DecidableEq]))
+    (run '(ansatz.core/theorem df-pr [x :- DfPr y :- DfPr] (= Bool (Decidable.decide (= DfPr x y)) Bool.true) (rfl)))
+    (is (some? (ci "df-pr"))))
+  (testing "a leading :deriving on a structure; handlers get the structure's constructor spec"
+    (let [seen (atom nil)]
+      ((requiring-resolve 'ansatz.deriving/register-handler!) 'DfProbe (fn [env t specs] (reset! seen specs) env))
+      (run '(ansatz.core/structure DfQ [] :deriving [DfProbe] (x Nat)))
+      (is (= '[[mk [x Nat]]] @seen))))
+  (testing "a mixed proof/data constructor compares the data only"
+    (run '(ansatz.core/inductive DfMix [] (mk [n Nat h True]) :deriving [DecidableEq]))
+    (is (decides "df-mix" '(= DfMix (DfMix.mk 1 True.intro) (DfMix.mk 2 True.intro)) 'Bool.false))))
