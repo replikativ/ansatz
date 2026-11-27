@@ -1,0 +1,66 @@
+(ns ansatz.sizeof-nested-test
+  "SizeOf for mutual and nested inductives (Lean Meta/SizeOf.lean): `_sizeOf_i` per motive,
+   an instance per type of the block, auxiliary lemmas for the nested containers, and every
+   constructor's spec. Lean parity: test/lean-parity/dsl/sizeof_nested.lean."
+  (:require [clojure.test :refer [deftest testing is use-fixtures]]
+            [ansatz.test-env :as test-env]
+            [ansatz.fixtures :as fixtures]
+            [ansatz.core :as a]
+            [ansatz.inductive :as ind]
+            [ansatz.kernel.env :as env]
+            [ansatz.kernel.expr :as e]
+            [ansatz.kernel.name :as name]))
+
+(defn- with-env [f]
+  (reset! a/ansatz-env @test-env/bundled-init-env)
+  (binding [a/*verbose* false *ns* (the-ns 'ansatz.sizeof-nested-test)]
+    (ind/define-mutual-inductive (a/env) []
+      [["SzTree" [['leaf []] ['node '[t SzTree f SzForest]]]]
+       ["SzForest" [['nil []] ['cons '[t SzTree f SzForest]]]]])
+    (eval '(ansatz.core/inductive SzRose [α Type] (node [a α cs (List (SzRose α))])))
+    (eval '(ansatz.core/inductive SzDeep [] (node [css (List (List SzDeep))])))
+    (f)))
+
+(use-fixtures :once fixtures/isolated-session with-env)
+
+(defn- ci [n] (env/lookup (a/env) (name/from-string n)))
+(defn- binders [t] (loop [t t acc []] (if (e/forall? t) (recur (e/forall-body t) (conj acc (e/forall-info t))) acc)))
+
+(deftest a-mutual-block
+  (doseq [n ["SzTree._sizeOf_1" "SzTree._sizeOf_2" "SzTree._sizeOf_inst" "SzForest._sizeOf_inst"
+             "SzTree.node.sizeOf_spec" "SzForest.cons.sizeOf_spec" "SzForest.nil.sizeOf_spec"]]
+    (is (some? (ci n)) n))
+  (testing "Forest's instance is the block's second function"
+    (is (re-find #"SzTree\._sizeOf_2" (e/->string (.value (ci "SzForest._sizeOf_inst")))))))
+
+(deftest a-nested-type
+  (doseq [n ["SzRose._sizeOf_1" "SzRose._sizeOf_2" "SzRose._sizeOf_inst" "SzRose._sizeOf_2_eq"
+             "SzRose.node.sizeOf_spec"]]
+    (is (some? (ci n)) n))
+  (testing "no instance for the List auxiliary"
+    (is (nil? (ci "SzRose._sizeOf_inst_1"))))
+  (testing "the aux lemma: ∀ {α} [SizeOf α] (x : List (Rose α)), _sizeOf_2 x = sizeOf x"
+    (is (= [:implicit :inst-implicit :default] (binders (.type (ci "SzRose._sizeOf_2_eq"))))))
+  (testing "the spec is stated with List's own sizeOf and is a checked theorem"
+    (is (.isThm (ci "SzRose.node.sizeOf_spec")))
+    (is (= [:implicit :inst-implicit :default :default] (binders (.type (ci "SzRose.node.sizeOf_spec"))))))
+  (testing "the kernel computes sizeOf (Rose.node 0 [Rose.node 0 []]) = 5"
+    (binding [a/*verbose* false *ns* (the-ns 'ansatz.sizeof-nested-test)]
+      (eval '(ansatz.core/theorem sz-rose-5 []
+                                  (= Nat (SizeOf.sizeOf (SzRose.node 0 (List.cons (SzRose.node 0 List.nil) List.nil))) 5) (rfl))))
+    (is (some? (ci "sz-rose-5")))))
+
+(deftest doubly-nested
+  (testing "List (List Deep) and List Deep: the outer lemma uses the inner one"
+    (doseq [n ["SzDeep._sizeOf_2_eq" "SzDeep._sizeOf_3_eq" "SzDeep.node.sizeOf_spec"]]
+      (is (some? (ci n)) n))
+    (let [dom (e/forall-type (.type (ci "SzDeep._sizeOf_2")))
+          [h [arg]] (e/get-app-fn-args dom)]
+      (is (= "List" (str (e/const-name h))))
+      (is (= "List" (str (e/const-name (e/get-app-fn arg)))) "_sizeOf_2 : List (List Deep) → Nat (Lean's order)"))))
+
+(deftest the-mutual-specs-compute
+  (binding [a/*verbose* false *ns* (the-ns 'ansatz.sizeof-nested-test)]
+    (eval '(ansatz.core/theorem sz-tree-4 []
+                                (= Nat (SizeOf.sizeOf (SzTree.node SzTree.leaf SzForest.nil)) 3) (rfl))))
+  (is (some? (ci "sz-tree-4"))))

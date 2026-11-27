@@ -19,6 +19,7 @@
             [ansatz.kernel.env :as env]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.level :as lvl]
+            [ansatz.kernel.tc :as tc]
             [ansatz.tactic.instance :as inst]))
 
 (def ^:private nat (u/const' "Nat" []))
@@ -175,17 +176,21 @@
 
 (defn shape-eligible?
   "mkSizeOfInstances' guard (not an inductive predicate, large eliminating, safe), restricted to
-   the shapes ported here: one type, no nested occurrences, no instance yet. The SizeOf prelude
-   itself is the caller's to provide (see eligible?)."
+   the shapes ported here (one type, or a mutual/nested block), no instance yet. The SizeOf
+   prelude itself is the caller's to provide (see eligible?)."
   [env n]
   (let [info (env/lookup env (name/from-string (str n)))
         rec (env/lookup env (name/from-string (str n ".rec")))]
     (boolean
      (and info rec (.isInduct info)
-          (not (.isUnsafe info)) (= 1 (count (.all info))) (zero? (.numNested info))
+          (not (.isUnsafe info))
           (not (u/prop-former? (u/context env) (.type info)))
           (> (count (.levelParams rec)) (count (.levelParams info)))
           (not (env/lookup env (name/from-string (str n "._sizeOf_inst"))))))))
+
+(defn- single? [env n]
+  (let [info (env/lookup! env (name/from-string (str n)))]
+    (and (= 1 (count (.all info))) (zero? (.numNested info)))))
 
 (defn eligible? [env n]
   (and (shape-eligible? env n) (some? (env/lookup env (name/from-string "SizeOf")))))
@@ -202,7 +207,7 @@
         r (inst/synthesize* @ctx env (inst/index-for env) (size-of-class ctx t) 0)]
     (or (nil? r) (= "instSizeOfDefault" (str (e/const-name (e/get-app-fn r)))))))
 
-(declare mk-size-of-instances*)
+(declare mk-size-of-instances* mk-size-of-single)
 
 (defn- realize-field-instances
   "The construction for each inductive among the constructor field types (and their reduced
@@ -226,13 +231,188 @@
                              xs)))
                    #{} (.ctors (env/lookup! env (name/from-string n))))]
     (reduce (fn [st c]
+              ;; (a field type's own block is left to its declaration: only single types here)
               (if (and (not ((:visited st) c)) (not (contains? classes c))
-                       (shape-eligible? (:env st) c) (defaulted? (:env st) c))
+                       (shape-eligible? (:env st) c) (single? (:env st) c) (defaulted? (:env st) c))
                 (mk-size-of-instances* st c)
                 st))
             st (sort cs))))
 
+(defn- block-decl
+  "Motive `i`'s declaration `suffix` (rec) of the block `all`: a type of the block, or the
+   root's `suffix_k` for a nested auxiliary."
+  [all i suffix]
+  (if (< i (count all)) (str (nth all i) "." suffix) (str (first all) "." suffix "_" (inc (- i (count all))))))
+
+(defn- block-majors
+  "The major type of each motive of the block's recursor, at the parameters `params`."
+  [ctx env root params]
+  (let [rec (env/lookup! env (name/from-string (str root ".rec")))
+        info (env/lookup! env (name/from-string (str root)))
+        t (e/instantiate-level-params (.type rec) (zipmap (.levelParams rec)
+                                                          (cons (lvl/succ lvl/zero) (map lvl/param (.levelParams info)))))
+        t (u/instantiate-forall ctx t params)]
+    (scoped ctx #(let [[ms _] (u/forall-telescope ctx t (.numMotives rec))]
+                   (mapv (fn [m] (let [[ys _] (u/forall-telescope ctx (u/infer-type ctx m))] (u/infer-type ctx (peek ys))))
+                         ms)))))
+
+(defn- aux-index
+  "The nested auxiliary motive (index >= |all|) whose major type is `t`, or nil."
+  [ctx majors n-all t]
+  (first (keep-indexed (fn [i m] (when (and (>= i n-all) (tc/is-def-eq @ctx m t)) i)) majors)))
+
+(defn- rewrite-sum
+  "A proof of `1 + t₁ + … = 1 + t₁' + …` (left-nested, as mk-size-of-fn builds the sum) from
+   `steps` = [[i proof-of tᵢ = tᵢ'] …]: congrArg on each rewritten summand, chained by Eq.trans.
+   Equal sides when there is no step."
+  [terms steps]
+  (let [sum (fn [ts] (reduce mk-add (e/lit-nat 1) ts))
+        eq (fn [a b] (u/app (u/const' "Eq" [(lvl/succ lvl/zero)]) [nat a b]))]
+    (loop [ts terms [[i [b h]] & more :as steps] steps proof nil]
+      (if (empty? steps)
+        (or proof (u/app (u/const' "Eq.refl" [(lvl/succ lvl/zero)]) [nat (sum terms)]))
+        (let [ts' (assoc ts i b)
+              f (e/lam "v" nat (sum (assoc ts i (e/bvar 0))) :default)
+              step (u/app (u/const' "congrArg" [(lvl/succ lvl/zero) (lvl/succ lvl/zero)])
+                          [nat nat (nth ts i) b f h])
+              proof (if proof
+                      (u/app (u/const' "Eq.trans" [(lvl/succ lvl/zero)]) [nat (sum terms) (sum ts) (sum ts') proof step])
+                      step)]
+          (recur ts' more proof))))))
+
+(defn- summands
+  "The contributions of the fields `ys` (mkSizeOfFn's minor body; ignored fields skipped): for a
+   field of a nested auxiliary's type `k`, [`_sizeOf_k y`, the rewrite to `sizeOf y`]."
+  [ctx env root majors n-all params insts ys own]
+  (reduce (fn [[terms steps] y]
+            (let [t (u/infer-type ctx y)]
+              (if (ignore-field-type? ctx t)
+                [terms steps]
+                (if-let [k (aux-index ctx majors n-all t)]
+                  (let [fn-k (u/app (u/const' (str root "._sizeOf_" (inc k)) (mapv lvl/param (.levelParams (env/lookup! env (name/from-string (str root))))))
+                                    (concat params insts [y]))
+                        h (or (own k y)
+                              (u/app (u/const' (str root "._sizeOf_" (inc k) "_eq")
+                                               (mapv lvl/param (.levelParams (env/lookup! env (name/from-string (str root))))))
+                                     (concat params insts [y])))]
+                    [(conj terms fn-k) (conj steps [(count terms) [(mk-size-of ctx y) h]])])
+                  [(conj terms (mk-size-of ctx y)) steps]))))
+          [[] []] ys))
+
+(defn- mk-aux-lemma
+  "mkSizeOfAuxLemma: `root._sizeOf_k_eq : ∀ params insts (x : C …), root._sizeOf_k x = sizeOf x`
+   by `C.rec`: in each constructor case both sides are `1 + Σ` of the fields, the auxiliary's
+   fields rewritten by the induction hypothesis (the container itself) or by their own lemma."
+  [env root k]
+  (let [ctx (u/context env)
+        info (env/lookup! env (name/from-string (str root)))
+        lps (vec (.levelParams info))
+        us (mapv lvl/param lps)
+        n-all (count (.all info))
+        [xs _] (u/forall-telescope ctx (.type info) (.numParams info))
+        params xs
+        insts (with-local-instances ctx params)
+        majors (block-majors ctx env root params)
+        c-type (nth majors k)
+        [c-head c-args] (e/get-app-fn-args c-type)
+        c-info (env/lookup! env (e/const-name c-head))
+        c-rec (env/lookup! env (name/mk-str (e/const-name c-head) "rec"))
+        x (u/local-decl ctx "x" c-type)
+        fn-k (fn [y] (u/app (u/const' (str root "._sizeOf_" (inc k)) us) (concat params insts [y])))
+        motive (u/mk-lambda-fvars ctx [x] (u/mk-eq ctx (fn-k x) (mk-size-of ctx x)))
+        rec-head (u/app (e/const' (.name c-rec) (into [lvl/zero] (e/const-levels c-head)))
+                        (concat (subvec (vec c-args) 0 (.numParams c-info)) [motive]))
+        [minors _] (u/forall-telescope ctx (u/infer-type ctx rec-head) (.numMinors c-rec))
+        minor-vals
+        (mapv (fn [m]
+                (scoped ctx
+                        (fn []
+                          (let [[ys _] (u/forall-telescope ctx (u/infer-type ctx m))
+                                ;; the IH of a recursive field `y` : motive y
+                                ih-of (into {} (keep (fn [h] (let [[_ b] (u/forall-telescope ctx (u/infer-type ctx h))
+                                                                   b (u/whnf ctx b)
+                                                                   [hh as] (e/get-app-fn-args b)]
+                                                               (when (and (e/const? hh) (= "Eq" (str (e/const-name hh))))
+                                                                 (let [[_ fa] (e/get-app-fn-args (nth as 1))]
+                                                                   [(peek (vec fa)) h]))))
+                                                     ys))
+                                fields (vec (remove (set (vals ih-of)) ys))
+                                own (fn [kk y] (when (= kk k) (get ih-of y)))
+                                [terms steps] (summands ctx env root majors n-all params insts fields own)]
+                            (u/mk-lambda-fvars ctx ys (rewrite-sum terms steps))))))
+              minors)
+        proof (u/app rec-head (concat minor-vals [x]))
+        binders (vec (concat params insts [x]))
+        _ (u/implicit! ctx params)]
+    (env/check-constant env (env/mk-thm (name/from-string (str root "._sizeOf_" (inc k) "_eq")) lps
+                                        (u/mk-forall-fvars ctx binders (u/mk-eq ctx (fn-k x) (mk-size-of ctx x)))
+                                        (u/mk-lambda-fvars ctx binders proof)))))
+
+(defn- mk-block-spec
+  "mkSizeOfSpecTheorem for a constructor of a mutual/nested block: `1 + Σ sizeOf field`, a
+   nested field related to its `_sizeOf_k` by the auxiliary lemma (Eq.refl without one)."
+  [env root ctor]
+  (let [ctx (u/context env)
+        ci (env/lookup! env ctor)
+        info (env/lookup! env (.inductName ci))
+        rinfo (env/lookup! env (name/from-string (str root)))
+        us (mapv lvl/param (.levelParams ci))
+        np (.numParams ci)
+        [xs _] (u/forall-telescope ctx (.type ci))
+        params (subvec xs 0 np) fields (subvec xs np)
+        ctor-app (u/app (e/const' ctor us) xs)
+        insts (with-local-instances ctx params)
+        ctor-type (u/infer-type ctx ctor-app)
+        inst (u/app (u/const' (str (.name info) "._sizeOf_inst") us)
+                    (concat params (subvec (vec (e/get-app-args ctor-type)) (.numParams info)) insts))
+        lhs (u/app (u/const' "SizeOf.sizeOf" [(u/get-level ctx ctor-type)]) [ctor-type inst ctor-app])
+        majors (block-majors ctx env root params)
+        [terms steps] (summands ctx env root majors (count (.all rinfo)) params insts fields (constantly nil))
+        rhs (reduce mk-add (e/lit-nat 1) (reduce (fn [ts [i [b _]]] (assoc ts i b)) terms steps))
+        binders (vec (concat params insts fields))
+        _ (u/implicit! ctx params)
+        type (u/mk-forall-fvars ctx binders (u/mk-eq ctx lhs rhs))
+        value (u/mk-lambda-fvars ctx binders (rewrite-sum terms steps))]
+    (env/check-constant env (env/mk-thm (name/mk-str ctor "sizeOf_spec") (vec (.levelParams ci)) type value))))
+
+(defn- mk-size-of-block
+  "mkSizeOfFns / mkSizeOfInstances / mkSizeOfSpecLemmas for a mutual or nested block rooted at
+   `root`: `root._sizeOf_i` per motive, an instance per type of the block, the auxiliary lemmas
+   `root._sizeOf_k_eq` (innermost container first), then every constructor's spec."
+  [st root]
+  (let [all (mapv str (.all (env/lookup! (:env st) (name/from-string root))))
+        st (reduce realize-field-instances (update st :visited into all) all)
+        env (:env st)
+        rec (env/lookup! env (name/from-string (str root ".rec")))
+        nm (.numMotives rec)
+        env (reduce (fn [env i] (mk-size-of-fn env (block-decl all i "rec") (str root "._sizeOf_" (inc i))))
+                    env (range nm))
+        env (reduce (fn [env [j t]]
+                      (-> env (mk-size-of-instance t (str root "._sizeOf_" (inc j)))
+                          (inst/add-instance (name/from-string (str t "._sizeOf_inst")))))
+                    env (map-indexed vector all))
+        ;; an auxiliary's lemma may use a more deeply nested one's: try in rounds
+        env (loop [env env pending (vec (range (count all) nm)) last-ex nil]
+              (if (empty? pending)
+                env
+                (let [[env left ex] (reduce (fn [[env left ex] k]
+                                              (try [(mk-aux-lemma env root k) left ex]
+                                                   (catch Exception e [env (conj left k) e])))
+                                            [env [] nil] pending)]
+                  (if (= left pending)
+                    (throw (ex-info (str "SizeOf: cannot prove the auxiliary lemmas of " root) {:kind :size-of} ex))
+                    (recur env left ex)))))
+        env (reduce (fn [env t] (reduce (fn [env c] (mk-block-spec env root c)) env (.ctors (env/lookup! env (name/from-string t)))))
+                    env all)]
+    (-> st (assoc :env env) (update :order into all))))
+
 (defn- mk-size-of-instances* [st n]
+  (let [info (env/lookup! (:env st) (name/from-string n))]
+    (if (or (> (count (.all info)) 1) (pos? (.numNested info)))
+      (mk-size-of-block st (str (first (.all info))))
+      (mk-size-of-single st n))))
+
+(defn- mk-size-of-single [st n]
   (let [st (realize-field-instances (update st :visited conj n) n)
         env (:env st)
         fn-name (str n "._sizeOf_1")
