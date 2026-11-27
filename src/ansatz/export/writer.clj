@@ -23,8 +23,9 @@
    shared subterms are written once and the cost is linear in the size of the
    expression DAG.
 
-   Lean's format has a `nondep` flag on `let` that Ansatz does not keep; it is
-   written as false. Metadata is written as an empty object. A free variable or
+   A `let` is written with its `nondep` flag and an `mdata` with the KVMap an import kept (each
+   value as lean4export rendered it); metadata built inside Ansatz (no imported KVMap) is
+   written as an empty object. A free variable or
    metavariable in a declaration throws: the environment holds only closed
    terms."
   (:require [ansatz.kernel.name :as name]
@@ -274,12 +275,17 @@
                    (str (if (= 4 (int (.tag e))) "\"lam\":{" "\"forallE\":{")
                         "\"name\":" n ",\"type\":" ty ",\"body\":" b
                         ",\"binderInfo\":\"" bi "\"}")])
-          6 (let [n (name-id t (.o0 e)) ty (cid (.o1 e)) v (cid (.o2 e)) b (cid (.o3 e))]
-              [[6 n ty v b] (str "\"letE\":{\"name\":" n ",\"type\":" ty ",\"value\":" v
-                                 ",\"body\":" b ",\"nondep\":false}")])
+          6 (let [n (name-id t (.o0 e)) ty (cid (.o1 e)) v (cid (.o2 e)) b (cid (.o3 e))
+                  nd (.isLetNondep e)]
+              [[6 n ty v b nd] (str "\"letE\":{\"name\":" n ",\"type\":" ty ",\"value\":" v
+                                    ",\"body\":" b ",\"nondep\":" nd "}")])
           7 [[7 (str (.o0 e))] (str "\"natVal\":\"" (.o0 e) "\"")]
           8 [[8 (.o0 e)] (str "\"strVal\":" (json-str (.o0 e)))]
-          9 (let [x (cid (.o1 e))] [[9 x] (str "\"mdata\":{\"expr\":" x ",\"data\":{}}")])
+          9 (let [x (cid (.o1 e))
+                  kv (when (vector? (.o0 e)) (.o0 e))]   ; an imported KVMap: [[key value] …]
+              [[9 x kv] (str "\"mdata\":{\"expr\":" x ",\"data\":{"
+                             (str/join "," (map (fn [[k v]] (str (json-str k) ":" (json-str v))) kv))
+                             "}}")])
           10 (let [n (name-id t (.o0 e)) s (cid (.o1 e))]
                [[10 n (.longVal e) s] (str "\"proj\":{\"typeName\":" n ",\"idx\":" (.longVal e)
                                            ",\"struct\":" s "}")])

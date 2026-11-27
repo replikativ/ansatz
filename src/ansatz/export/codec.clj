@@ -65,8 +65,10 @@
   (case (int (nth parts 0))
     0 Level/ZERO_LEVEL
     1 (Level/succ (nth parts 1))
-    2 (Level/max (nth parts 1) (nth parts 2))
-    3 (Level/imax (nth parts 1) (nth parts 2))
+    ;; raw: a level is decoded as it was encoded (an imported level is Lean's, unnormalized;
+    ;; a constructed one was already simplified when it was built)
+    2 (Level/maxRaw (nth parts 1) (nth parts 2))
+    3 (Level/imaxRaw (nth parts 1) (nth parts 2))
     4 (Level/param (nth parts 1))))
 
 ;; ---- Expr ----
@@ -79,7 +81,8 @@
     3  [3 (.o0 e) (.o1 e)]                             ;; APP
     4  [4 (.o0 e) (.o1 e) (.o2 e) (.o3 e)]             ;; LAM
     5  [5 (.o0 e) (.o1 e) (.o2 e) (.o3 e)]             ;; FORALL
-    6  [6 (.o0 e) (.o1 e) (.o2 e) (.o3 e)]             ;; LET
+    6  (cond-> [6 (.o0 e) (.o1 e) (.o2 e) (.o3 e)]     ;; LET (+ nondep when set)
+         (.isLetNondep e) (conj true))
     7  [7 (.o0 e)]                                     ;; LIT_NAT
     8  [8 (.o0 e)]                                     ;; LIT_STR
     9  [9 (.o0 e) (.o1 e)]                             ;; MDATA
@@ -96,7 +99,7 @@
     3  (Expr/app (nth parts 1) (nth parts 2))
     4  (Expr/lam (nth parts 1) (nth parts 2) (nth parts 3) (nth parts 4))
     5  (Expr/forall (nth parts 1) (nth parts 2) (nth parts 3) (nth parts 4))
-    6  (Expr/mkLet (nth parts 1) (nth parts 2) (nth parts 3) (nth parts 4))
+    6  (Expr/mkLet (nth parts 1) (nth parts 2) (nth parts 3) (nth parts 4) (boolean (get parts 5)))
     7  (Expr/litNat (nth parts 1))
     8  (Expr/litStr (nth parts 1))
     9  (Expr/mdata (nth parts 1) (nth parts 2))
@@ -216,7 +219,7 @@
    hints; CIShell symbolic hints and both reader formats remain unchanged."
   ([registry] (install-elements registry {}))
   ([registry {:keys [write-format] :or {write-format store/write-format}}]
-   (when-not (contains? #{1 2} write-format)
+   (when-not (contains? #{1 2 3} write-format)
      (throw (ex-info "Unsupported store codec writer format" {:store/format write-format})))
    (let [write-ci (fn [^ConstantInfo ci]
                     (let [parts (ci->parts ci)]

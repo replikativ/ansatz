@@ -11,7 +11,7 @@
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.env :as env])
   (:import [java.util ArrayList]
-           [ansatz.kernel ExprStore]))
+           [ansatz.kernel ExprStore Level]))
 
 ;; ============================================================
 ;; Indexed table — ArrayList for O(1) access, much less memory
@@ -113,12 +113,14 @@
 
       (contains? obj "max")
       (let [[a b] (get obj "max")]
-        (table-set! (:levels st) idx (lvl/level-max (resolve-level st a) (resolve-level st b)))
+        ;; raw, as Lean's environment holds it: the kernel normalizes only when it compares
+        ;; (is_equivalent), and check_level must see every parameter the export names
+        (table-set! (:levels st) idx (Level/maxRaw (resolve-level st a) (resolve-level st b)))
         st)
 
       (contains? obj "imax")
       (let [[a b] (get obj "imax")]
-        (table-set! (:levels st) idx (lvl/imax (resolve-level st a) (resolve-level st b)))
+        (table-set! (:levels st) idx (Level/imaxRaw (resolve-level st a) (resolve-level st b)))
         st)
 
       (contains? obj "param")
@@ -173,7 +175,8 @@
                    (int (get data "name"))
                    (int (get data "type"))
                    (int (get data "value"))
-                   (int (get data "body")))
+                   (int (get data "body"))
+                   (boolean (get data "nondep" false)))
         st)
 
       (contains? obj "proj")
@@ -196,7 +199,10 @@
 
       (contains? obj "mdata")
       (let [data (get obj "mdata")]
-        (.storeMdata exprs idx (int (get data "expr")))
+        ;; the KVMap in export order; lean4export renders each DataValue as a string
+        (.storeMdata exprs idx (int (get data "expr"))
+                     (into-array String (mapcat (fn [[k v]] [(str k) (if (string? v) v (json/write-str v))])
+                                                (get data "data"))))
         st)
 
       :else (throw (ex-info "Unknown expr variant" {:obj obj})))))

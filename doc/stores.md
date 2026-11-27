@@ -44,8 +44,32 @@ host for the artifacts — a mirror needs only the same `<base>/<id>/<file>` lay
 
 ## Reader compatibility and verification
 
-New imports write format 2. This build reads formats 1 and 2, so existing format-1
-Mathlib stores remain usable and discoverable without reimporting them. Format 2 marks
+New imports write format 3. This build reads formats 1, 2 and 3, so existing format-1 and
+format-2 Mathlib stores remain usable and discoverable without reimporting them.
+
+Format 3 makes the store faithful to the export:
+
+- **Names by components.** The env tree is ordered by `Name/storeCompare` (components, not the
+  rendered string) and the declaration order is stored as Names; the branch metadata says
+  `:name-order :structural`. Under formats 1/2 the one-component `«a.b»` and the two-component
+  `a.b`, or the string component `"42"` and the number `42`, rendered alike and collided.
+- **Complete expressions.** `let` keeps Lean's `nondep` flag and `mdata` its KVMap (in export
+  order, each value as lean4export renders it — exported with `--export-mdata`); both take
+  part in structural equality as in Lean's `expr_eq_fn`. Levels are stored raw: `max 0 u` and
+  `imax u 0` are not simplified on import, so the kernel's `check_level` sees every universe
+  parameter the export names, and universe comparison normalizes only where Lean does.
+- **Wide fields.** Expression records use new tags with 32-bit universe-count and
+  literal-length fields (format 2's were 16-bit and could truncate); old tags stay readable.
+- **Verification checkpoints** record `TypeChecker/ADMISSION_RULES` and the branch's store
+  roots, and refuse to resume a checkpoint written for other rules or another import.
+
+Migration: a format 1/2 store keeps working as before (rendered-name order, no nondep or
+mdata payloads, its levels as stored). A store cannot be extended into format 3 — importing
+into an older store is refused — so re-import with `scripts/setup-mathlib.sh` into a new
+directory to obtain format 3. A checkpoint from before format 3 has no admission-rules
+version and is refused; start a fresh verification run (`:resume? false`).
+
+Format 2 marks
 the extended full-`ConstantInfo` reducibility-hint encoding: regular height zero and
 all UInt32 heights survive exactly. Format-1 full-CI integer hints retain their legacy
 interpretation; information already lost by an old writer cannot be recovered by
@@ -212,7 +236,7 @@ with `status` equal to `reducible`, `semireducible`, `irreducible`,
 `getReducibilityStatus`). Import persists these in the existing derived `:attrs`
 blob as `["reducibility" name status nil]`; activation installs the immutable
 `:reducibility-status` environment extension. This adds no binary encoding, so
-store formats 1 and 2 remain readable and the writer remains format 2. Older
+store formats 1, 2 and 3 remain readable. Older
 readers cannot consume the new attribute kind.
 
 Old stores remain readable but cannot recover attributes missing from their

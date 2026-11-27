@@ -37,7 +37,7 @@
   (let [{:keys [storage store]} store-map
         meta (storage/store-get store [:branches branch-name])
         names-pss (pss/restore-by storage/id-cmp (:names-root meta) storage)]
-    {:env-pss (pss/restore-by storage/name-cmp (:env-root meta) storage)
+    {:env-pss (pss/restore-by (storage/branch-name-cmp meta) (:env-root meta) storage)
      :exprs-pss (pss/restore-by storage/id-cmp (:exprs-root meta) storage)
      :name-of (fn [^long id]
                 (or (.get name-cache id)
@@ -60,11 +60,12 @@
             (do (.set seen (int id))
                 (let [^bytes b (raw ctx id) tag (int (aget b 0))]
                   (case tag
-                    2 (let [n (u32 b 1)] (when (.add acc n) (conj! out n)) (recur r))
+                    ;; 12/14/15: format 3's CONST/LET/MDATA records, same prefix layout
+                    (2 12) (let [n (u32 b 1)] (when (.add acc n) (conj! out n)) (recur r))
                     3 (recur (conj r (u32 b 1) (u32 b 5)))
                     (4 5) (recur (conj r (u32 b 6) (u32 b 10)))
-                    6 (recur (conj r (u32 b 5) (u32 b 9) (u32 b 13)))
-                    9 (recur (conj r (u32 b 1)))
+                    (6 14) (recur (conj r (u32 b 5) (u32 b 9) (u32 b 13)))
+                    (9 15) (recur (conj r (u32 b 1)))
                     10 (recur (conj r (u32 b 9)))
                     (recur r))))))))
     (persistent! out)))
@@ -77,24 +78,25 @@
     (let [^bytes b (raw ctx id) tag (int (aget b 0))]
       (case tag
         5 (recur (u32 b 10) (inc n))                          ; FORALL: body
-        9 (recur (u32 b 1) n)                                 ; MDATA: inner
+        (9 15) (recur (u32 b 1) n)                            ; MDATA: inner
         (do (loop [hid id]                                    ; conclusion: app spine head
               (let [^bytes hb (raw ctx hid) htag (int (aget hb 0))]
                 (case htag
                   3 (recur (u32 hb 1))
-                  9 (recur (u32 hb 1))
-                  2 [n (u32 hb 1)]
+                  (9 15) (recur (u32 hb 1))
+                  (2 12) [n (u32 hb 1)]
                   [n nil]))))))))
 
 (defn decl-facts
-  "The facts of declaration `name-str`, or nil when it is not in the branch."
-  [{:keys [env-pss] :as ctx} name-str]
-  (when-let [entry (pss/lookup env-pss [(nm/from-string name-str) nil])]
+  "The facts of declaration `decl` (a Name, or a rendered name string), or nil when it is not in
+   the branch."
+  [{:keys [env-pss] :as ctx} decl]
+  (when-let [entry (pss/lookup env-pss [(storage/->name decl) nil])]
     (let [m (.data ^CIShell (nth entry 1))
           type-id (long (:type-id m))
           value-id (:value-id m)
           [nb head] (telescope+head ctx type-id)]
-      (cond-> {:name name-str
+      (cond-> {:name (str decl)
                :kind (nth kinds (int (:tag m)))
                ;; longs, not ints: datahike's :db.type/long validation is by class
                :num-univs (long (count (:lps m)))

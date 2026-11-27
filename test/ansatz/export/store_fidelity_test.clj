@@ -82,6 +82,76 @@
              (finally (storage/close-store sm))))
       (finally (delete-tree! dir)))))
 
+(deftest names-that-render-alike-stay-distinct
+  (is (= "a.b" (str one-component-ab) (str two-component-ab)))
+  (is (not (zero? (Name/storeCompare one-component-ab two-component-ab))))
+  (is (not (zero? (Name/storeCompare string-42 number-42))))
+  (with-imported
+    (fn [sm _]
+      (let [order (storage/load-decl-order-names sm "lib")
+            resolve (storage/branch-resolver sm "lib")]
+        (is (= [one-component-ab two-component-ab string-42 number-42] (take 4 order)))
+        (doseq [nm (take 4 order)]
+          (is (= nm (.name (resolve nm))) (str "the row of " (pr-str nm) " is its own")))))))
+
+(deftest expressions-keep-nondep-mdata-and-raw-levels
+  (with-imported
+    (fn [sm parsed]
+      (let [resolve (storage/branch-resolver sm "lib")
+            parsed-ci (into {} (map (fn [ci] [(.name ci) ci])) (:decls parsed))]
+        (testing "parse and store agree structurally (Lean's expr_eq_fn, nondep and mdata included)"
+          (doseq [nm [(n "L") (n "M") (n "S") (n "T") (n "Bad")]]
+            (let [stored (resolve nm) original (get parsed-ci nm)]
+              (is (same? (.type original) (.type stored)) (str nm " type"))
+              (when (.getValue original)
+                (is (same? (.getValue original) (.getValue stored)) (str nm " value"))))))
+        (testing "let nondep"
+          (let [^Expr v (.getValue (resolve (n "L")))]
+            (is (.isLetNondep v))
+            (is (not (same? v (Expr/mkLet (.o0 v) (.o1 v) (.o2 v) (.o3 v) false)))
+                "nondep takes part in structural equality")))
+        (testing "mdata KVMap"
+          (is (= [["key" "Lean.DataValue.ofBool true"]] (vec (.o0 ^Expr (.getValue (resolve (n "M"))))))))
+        (testing "raw levels"
+          (let [^Level l (.o0 ^Expr (.type (resolve (n "S"))))]
+            (is (= Level/MAX (.tag l)) "max 0 u is kept, not simplified to u"))
+          (let [^Level l (.o0 ^Expr (.type (resolve (n "T"))))]
+            (is (= Level/IMAX (.tag l)) "imax u 0 is kept, not simplified to 0")))))))
+
+(deftest verification-sees-the-raw-levels
+  ;; Bad's type is Sort (imax v 0) with no declared universes: Lean's check_level finds the
+  ;; undeclared v; a reader that normalized it to Sort 0 would admit Bad
+  (with-imported
+    (fn [sm _]
+      (let [ctx (storage/prepare-verify sm "lib" :log-file "/dev/null")
+            r (storage/verify-batch! ctx 9 :stop-on-error? false)]
+        (is (= 8 (:ok r)))
+        (is (= ["Bad"] (mapv :name (:error-names r))))))))
+
+(deftest expression-records-have-wide-fields
+  (let [names (doto (ArrayList.) (.add Name/ANONYMOUS_NAME) (.add (n "c")))
+        levels (doto (ArrayList.) (.add Level/ZERO_LEVEL))
+        store (ExprStore. names levels)]
+    (try
+      (let [k 70000
+            big (.shiftLeft BigInteger/ONE (* 8 70000))]
+        (.storeConst store 0 1 (int-array k 0))
+        (.storeLitNat store 1 big)
+        (.finishParsing store)
+        (is (= k (count (.o1 (.resolve store 0)))) "more than 65535 universe arguments")
+        (is (= big (.o0 (.resolve store 1))) "a literal longer than 65535 bytes")
+        (is (= (+ 1 4 4 (* 4 k)) (alength (.readRaw store 0)))))
+      (finally (.close store)))))
+
+(deftest codec-round-trips-the-new-fields
+  (let [reg (codec/registry (fn [_] nil))
+        rt (fn [x] (boring.core/decode (boring.core/encode x {:registry reg}) {:registry reg}))
+        prop (Expr/sort Level/ZERO_LEVEL false)
+        lt (Expr/mkLet (n "x") prop prop (Expr/bvar 0) true)
+        raw (Level/maxRaw Level/ZERO_LEVEL (Level/param (n "u")))]
+    (is (.isLetNondep ^Expr (rt lt)))
+    (is (= Level/MAX (.tag ^Level (rt raw))) "a raw max decodes raw")))
+
 (deftest kernel-values-keep-what-format-3-stores
   (testing "names that render alike are distinct under the store order"
     (is (pos? (Math/abs (Name/storeCompare one-component-ab two-component-ab))))

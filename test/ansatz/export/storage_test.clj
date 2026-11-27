@@ -264,18 +264,19 @@
         (let [store-map (storage/open-store dir)]
           (storage/import-ndjson-streaming! store-map example-file "verify-test")
           (let [ctx (storage/prepare-verify store-map "verify-test")
-                first-name-str (first (:decl-order ctx))
-                first-name (name/from-string first-name-str)
+                ;; the decl-order holds Names (format 3); resolve-fn receives them
+                first-name (first (:decl-order ctx))
+                first-name-str (str first-name)
                 original-resolve (:resolve-fn ctx)
                 bad-ci (ConstantInfo/mkAxiom first-name
                                              (object-array [])
                                              (Expr/bvar 0)
                                              false)
                 failing-ctx (assoc ctx :resolve-fn
-                                   (fn [name-str]
-                                     (if (= name-str first-name-str)
+                                   (fn [nm]
+                                     (if (= (str nm) first-name-str)
                                        bad-ci
-                                       (original-resolve name-str))))]
+                                       (original-resolve nm))))]
             (try
               (let [result (storage/verify-one! failing-ctx :timeout-ms 0)]
                 (is (= :error (:status result)))
@@ -386,7 +387,7 @@
               nat-rec (name/from-string "Nat.rec")]
           (try
             (testing "after a block is admitted its rows are visible"
-              (is (= "Nat" (first (:decl-order ctx))))
+              (is (= (name/from-string "Nat") (first (:decl-order ctx))))
               (is (nil? (env/lookup (:env ctx) nat-rec)))
               (let [r (storage/verify-one! ctx)]
                 (is (= :ok (:status r)))
@@ -399,7 +400,7 @@
                     r (storage/verify-one! aliasing)]
                 (is (= :error (:status r)))
                 (is (re-find #"holds the declaration Nat.rec" (:error r)))
-                (is (nil? (env/lookup (:env ctx) (name/from-string next-name))))))
+                (is (nil? (env/lookup (:env ctx) next-name)))))
             (finally (.close ^java.io.Writer (:log-writer ctx)))))
         (storage/close-store store-map))
       (finally
@@ -424,7 +425,7 @@
               r (with-redefs [storage/prepare-verify
                               (fn [& args]
                                 (let [ctx (apply prepare args) resolve (:resolve-fn ctx)]
-                                  (assoc ctx :resolve-fn (fn [n] (if (= n "Nat.add")
+                                  (assoc ctx :resolve-fn (fn [n] (if (= (str n) "Nat.add")
                                                                    (throw (ex-info "Store row key differs from its declaration's name" {}))
                                                                    (resolve n))))))]
                   (storage/reverify-errors! store-map "verify-test"))]
@@ -446,7 +447,7 @@
               headless (ConstantInfo/mkInduct (.name nat) (.levelParams nat) (.type nat) (.numParams nat)
                                               (.numIndices nat) (object-array []) (.ctors nat) 0 (.isRec nat)
                                               (.isReflexive nat) (.isUnsafe nat))
-              bad (assoc ctx :resolve-fn (fn [n] (if (= n "Nat") headless ((:resolve-fn ctx) n))))]
+              bad (assoc ctx :resolve-fn (fn [n] (if (= (str n) "Nat") headless ((:resolve-fn ctx) n))))]
           (try
             (is (= :error (:status (storage/verify-one! bad))))
             (is (= 1 @(:idx ctx)))

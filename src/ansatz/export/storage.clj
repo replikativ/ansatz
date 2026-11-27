@@ -46,11 +46,34 @@
   (fn [a b]
     (compare (long (nth a 0)) (long (nth b 0)))))
 
-(def name-cmp
-  "Comparator for [Name, ConstantInfo] entries — compare by Name.toString for stable ordering."
+(def legacy-name-cmp
+  "Formats 1 and 2: env entries ordered by the RENDERED name. Lossy — `«a.b»` and `a.b`, or a
+   string component \"42\" and the number 42, render alike and collide — so it is kept only to
+   read stores written with it."
   (fn [a b]
     (compare (.toString ^Name (nth a 0))
              (.toString ^Name (nth b 0)))))
+
+(def structural-name-cmp
+  "Format 3: env entries ordered by Name components (Name/storeCompare); no two names collide."
+  (fn [a b]
+    (Name/storeCompare ^Name (nth a 0) ^Name (nth b 0))))
+
+(def name-cmp
+  "The comparator new env trees are written with (format 3)."
+  structural-name-cmp)
+
+(defn branch-name-cmp
+  "The comparator a branch's env tree was written with: its metadata records :name-order
+   :structural from format 3 on; a branch without it is a format 1/2 branch."
+  [branch-meta]
+  (if (= :structural (:name-order branch-meta)) structural-name-cmp legacy-name-cmp))
+
+(defn ->name
+  "A declaration name from a persisted decl-order entry: a Name (format 3) or the rendered
+   string of formats 1/2 (parsed as before, which is lossy for names containing dots or digits)."
+  ^Name [x]
+  (if (instance? Name x) x (ansatz-name/from-string x)))
 
 (defn- long-prop
   [prop-name default]
@@ -271,6 +294,15 @@
                                 (- (System/currentTimeMillis) t0) "ms, root: " root))
           [root @cnt])))))
 
+(defn- require-format-3!
+  "Format 3 records (names by components, complete expressions) go only into a format 3 store:
+   a format 1/2 reader would misread them. An older store is re-imported, not extended."
+  [store-map]
+  (when (< (long (:write-format store-map 3)) 3)
+    (throw (ex-info (str "Store " (:path store-map) " is format " (:write-format store-map)
+                         "; importing writes format 3 — import into a new store")
+                    {:store (:path store-map) :store/format (:write-format store-map)}))))
+
 (defn persist-all!
   "Persist parsed state to the store.
 
@@ -278,6 +310,7 @@
    env: an Env built from the declarations
    branch-name: string name for this branch (e.g. \"main\")"
   [store-map parser-state env branch-name]
+  (require-format-3! store-map)
   (let [{:keys [storage]} store-map
         ^ArrayList names-al (:names parser-state)
         ^ArrayList levels-al (:levels parser-state)
@@ -325,9 +358,9 @@
       (let [[env-root env-count]
             (persist-pss! (->> decls
                                (mapv (fn [^ConstantInfo ci] [(.name ci) ci]))
-                               (sort-by (fn [[^Name n _]] (.toString n)))
+                               (sort structural-name-cmp)
                                vec)
-                          name-cmp storage "env")
+                          structural-name-cmp storage "env")
 
             branch-meta {:names-root names-root
                          :names-count names-count
@@ -338,6 +371,7 @@
                          :env-root env-root
                          :env-count env-count
                          :quot-enabled (.isQuotEnabled ^Env env)
+                         :name-order :structural
                          :timestamp (System/currentTimeMillis)
                          :meta (:meta parser-state)}]
 
@@ -400,9 +434,9 @@
   (let [{:keys [storage store]} store-map
         branch-meta (store-get store [:branches branch-name])]
     (when branch-meta
-      (let [env-pss (pss/restore-by name-cmp (:env-root branch-meta) storage)]
-        (fn [name-str]
-          (some? (pss/lookup env-pss [(ansatz-name/from-string name-str) nil])))))))
+      (let [env-pss (pss/restore-by (branch-name-cmp branch-meta) (:env-root branch-meta) storage)]
+        (fn [nm]
+          (some? (pss/lookup env-pss [(->name nm) nil])))))))
 
 (defn- branch-loader
   "Create shared lazy branch lookup state.
@@ -420,7 +454,7 @@
     (when (nil? branch-meta)
       (throw (ex-info "Branch not found" {:branch branch-name})))
     (let [env-root (:env-root branch-meta)
-          env-pss (pss/restore-by name-cmp env-root storage)
+          env-pss (pss/restore-by (branch-name-cmp branch-meta) env-root storage)
           dag? (:dag-storage? branch-meta)
           pss-dag? (and dag? (:exprs-root branch-meta))
           dag-sources
@@ -518,17 +552,32 @@
   [store-map branch-name & {:keys [value-policy keep-value?] :or {value-policy :full}}]
   (let [{:keys [lookup-ci]} (branch-loader store-map branch-name
                                            :value-policy value-policy :keep-value? keep-value?)]
-    (fn [name-str] (lookup-ci (ansatz-name/from-string name-str)))))
+    (fn [nm] (lookup-ci (->name nm)))))
 
-(defn load-decl-order
-  "The branch's declarations in export (admission) order, as name strings."
+(defn- load-decl-order-raw
+  "The persisted decl-order entries: Names (format 3) or rendered strings (formats 1/2)."
+  [store branch-name branch-meta]
+  (if-let [num-chunks (:decl-order-chunks branch-meta)]
+    (into [] (mapcat (fn [i] (store-get store [:decl-order branch-name i]))) (range num-chunks))
+    (store-get store [:decl-order branch-name])))
+
+(defn load-decl-order-names
+  "The branch's declarations in export (admission) order, as Names."
   [store-map branch-name]
   (let [{:keys [store]} store-map
         branch-meta (store-get store [:branches branch-name])]
     (when branch-meta
-      (if-let [num-chunks (:decl-order-chunks branch-meta)]
-        (into [] (mapcat (fn [i] (store-get store [:decl-order branch-name i]))) (range num-chunks))
-        (store-get store [:decl-order branch-name])))))
+      (mapv ->name (load-decl-order-raw store branch-name branch-meta)))))
+
+(defn load-decl-order
+  "The branch's declarations in export (admission) order, as rendered name strings — for the
+   string-keyed derived indexes (recall, simp, facts). Verification uses the Names
+   (load-decl-order-names); two distinct names may render alike."
+  [store-map branch-name]
+  (let [{:keys [store]} store-map
+        branch-meta (store-get store [:branches branch-name])]
+    (when branch-meta
+      (mapv str (load-decl-order-raw store branch-name branch-meta)))))
 
 (defn load-env
   "Load an Env from a persisted branch.
@@ -624,19 +673,21 @@
                   1 (let [level-id (.getInt bb)
                           level (levels-fn level-id)]
                       [(Expr/sort level (Level/hasParam level)) nil])
-                  2 (let [name-id (.getInt bb)
-                          num-levels (bit-and (.getShort bb) 0xFFFF)
-                          n (names-fn name-id)]
-                      (if (zero? num-levels)
-                        [(Expr/mkConst n java.util.Collections/EMPTY_LIST false) nil]
-                        (let [lvls (object-array num-levels)
-                              hp (loop [i 0 has-param false]
-                                   (if (< i num-levels)
-                                     (let [l (levels-fn (.getInt bb))]
-                                       (aset lvls i l)
-                                       (recur (inc i) (or has-param (Level/hasParam l))))
-                                     has-param))]
-                          [(Expr/mkConst n (java.util.Arrays/asList lvls) (boolean hp)) nil])))
+                  (2 12) (let [name-id (.getInt bb)
+                          ;; 12: format 3's 32-bit count (2: format 1/2's 16-bit one)
+                               num-levels (if (= tag 2) (bit-and (.getShort bb) 0xFFFF) (.getInt bb))
+                               _ (when (neg? num-levels) (throw (ex-info "Invalid universe argument count" {})))
+                               n (names-fn name-id)]
+                           (if (zero? num-levels)
+                             [(Expr/mkConst n java.util.Collections/EMPTY_LIST false) nil]
+                             (let [lvls (object-array num-levels)
+                                   hp (loop [i 0 has-param false]
+                                        (if (< i num-levels)
+                                          (let [l (levels-fn (.getInt bb))]
+                                            (aset lvls i l)
+                                            (recur (inc i) (or has-param (Level/hasParam l))))
+                                          has-param))]
+                               [(Expr/mkConst n (java.util.Arrays/asList lvls) (boolean hp)) nil])))
                   3 (let [fn-id (long (.getInt bb))
                           arg-id (long (.getInt bb))]
                       [nil [:app fn-id arg-id]])
@@ -650,21 +701,30 @@
                           type-id (long (.getInt bb))
                           body-id (long (.getInt bb))]
                       [nil [:forall (names-fn name-id) (binder-info-lut bi) type-id body-id]])
-                  6 (let [name-id (.getInt bb)
-                          type-id (long (.getInt bb))
-                          value-id (long (.getInt bb))
-                          body-id (long (.getInt bb))]
-                      [nil [:let (names-fn name-id) type-id value-id body-id]])
-                  7 (let [len (bit-and (.getShort bb) 0xFFFF)
-                          bytes (byte-array len)]
-                      (.get bb bytes)
-                      [(Expr/litNat (java.math.BigInteger. bytes)) nil])
+                  (6 14) (let [name-id (.getInt bb)
+                               type-id (long (.getInt bb))
+                               value-id (long (.getInt bb))
+                               body-id (long (.getInt bb))
+                               nondep (and (= tag 14) (not (zero? (.get bb))))]
+                           [nil [:let (names-fn name-id) type-id value-id body-id nondep]])
+                  (7 13) (let [len (if (= tag 7) (bit-and (.getShort bb) 0xFFFF) (.getInt bb))
+                               _ (when (neg? len) (throw (ex-info "Invalid literal length" {})))
+                               bytes (byte-array len)]
+                           (.get bb bytes)
+                           [(Expr/litNat (java.math.BigInteger. bytes)) nil])
                   8 (let [len (.getInt bb)
                           bytes (byte-array len)]
                       (.get bb bytes)
                       [(Expr/litStr (String. bytes java.nio.charset.StandardCharsets/UTF_8)) nil])
                   9 (let [inner-id (long (.getInt bb))]
-                      [nil [:mdata inner-id]])
+                      [nil [:mdata inner-id nil]])
+                  15 (let [inner-id (long (.getInt bb))
+                           entries (.getInt bb)
+                           read-str (fn [] (let [bs (byte-array (.getInt bb))]
+                                             (.get bb bs)
+                                             (String. bs java.nio.charset.StandardCharsets/UTF_8)))
+                           kv (into-array String (repeatedly (* 2 entries) read-str))]
+                       [nil [:mdata inner-id (ExprStore/mdataPayload kv)]])
                   10 (let [name-id (.getInt bb)
                            proj-idx (long (.getInt bb))
                            struct-id (long (.getInt bb))]
@@ -676,8 +736,8 @@
                 :app (Expr/app (nth children 0) (nth children 1))
                 :lam (Expr/lam (nth op 1) (nth children 0) (nth children 1) (nth op 2))
                 :forall (Expr/forall (nth op 1) (nth children 0) (nth children 1) (nth op 2))
-                :let (Expr/mkLet (nth op 1) (nth children 0) (nth children 1) (nth children 2))
-                :mdata (Expr/mdata nil (nth children 0))
+                :let (Expr/mkLet (nth op 1) (nth children 0) (nth children 1) (nth children 2) (boolean (nth op 5)))
+                :mdata (Expr/mdata (nth op 2) (nth children 0))
                 :proj (Expr/proj (nth op 1) (long (nth op 2)) (nth children 0))))
 
             (child-ids [op]
@@ -911,6 +971,7 @@
   [store-map path branch-name & {:keys [verbose? max-count log-file]
                                  :or {verbose? false
                                       log-file (str (System/getProperty "java.io.tmpdir") "/ansatz-import.log")}}]
+  (require-format-3! store-map)
   (let [{:keys [storage store settings-atom]} store-map
         start-time (System/currentTimeMillis)
         decl-order (atom (transient []))
@@ -931,11 +992,13 @@
                           (reduced nil)
                           (let [ci-name (:name ci-shell)
                                 name-str (.toString ^Name ci-name)]
+                            ;; Names compare by components: two names that render alike are
+                            ;; still distinct declarations, and a repeated name is refused
                             (when-not (.add seen ci-name)
                               (throw (ex-info (str "Declaration order repeats a name: " name-str)
                                               {:name name-str})))
                             (swap! env-entries conj! [ci-name (CIShell. ci-shell)])
-                            (swap! decl-order conj! name-str)
+                            (swap! decl-order conj! ci-name)
                             (when (= 4 (:tag ci-shell))
                               (reset! quot-enabled? true))
                             (when (and verbose? (zero? (mod n 10000)))
@@ -955,9 +1018,9 @@
       ;; Phase 2: Build env-PSS from CI-shell entries
         (log! lw "  Building env-PSS...")
         (let [entries (persistent! @env-entries)
-              sorted-entries (vec (sort-by (fn [[^Name n _]] (.toString n)) entries))
+              sorted-entries (vec (sort structural-name-cmp entries))
               _ (log! lw "  " (count sorted-entries) "sorted entries")
-              [env-root env-count] (persist-pss! sorted-entries name-cmp storage "env")
+              [env-root env-count] (persist-pss! sorted-entries structural-name-cmp storage "env")
               t2 (System/currentTimeMillis)]
           (log! lw "  env-PSS built:" (- t2 t1) "ms")
 
@@ -1016,6 +1079,7 @@
                                        :levels-root levels-root
                                        :levels-count levels-count
                                        :quot-enabled @quot-enabled?
+                                       :name-order :structural
                                        :timestamp (System/currentTimeMillis)
                                        :dag-storage? true
                                        :decl-order-chunks num-chunks
@@ -1104,29 +1168,26 @@
 (defn prepare-verify
   "Set up verification context for a branch. Returns a context map that can be
    passed to verify-batch! for incremental verification.
-   Context: {:env Env, :decl-order vec, :resolve-fn (name-str → CI),
+   Context: {:env Env, :decl-order [Name …], :resolve-fn (Name|name-str → CI),
              :log-writer Writer, :ok atom, :errors atom, :error-names atom, :idx atom}"
   [store-map branch-name & {:keys [log-file append?]
                             :or {log-file (str (System/getProperty "java.io.tmpdir") "/ansatz-verify.log")}}]
   (let [{:keys [store]} store-map
         loader (branch-loader store-map branch-name)
         {:keys [branch-meta lookup-ci]} loader]
-    (let [decl-order (if-let [num-chunks (:decl-order-chunks branch-meta)]
-                      ;; Chunked decl-order: reassemble from parts
-                       (into [] (mapcat (fn [i] (store-get store [:decl-order branch-name i])))
-                             (range num-chunks))
-                      ;; Legacy: single value
-                       (store-get store [:decl-order branch-name]))
-          _ (when (nil? decl-order)
+    (let [raw-order (load-decl-order-raw store branch-name branch-meta)
+          _ (when (nil? raw-order)
               (throw (ex-info "Declaration order not found" {:branch branch-name})))
+          ;; Names (format 3 stores them; a format 1/2 rendered string is parsed as before)
+          decl-order (mapv ->name raw-order)
           idx (atom 0)
           admitted-ranks (java.util.BitSet. (count decl-order))
           decl-ranks (java.util.HashMap. (* 2 (count decl-order)))
-          _ (doseq [[i name-str] (map-indexed vector decl-order)]
+          _ (doseq [[i nm] (map-indexed vector decl-order)]
               ;; a name is declared once (Lean's check_name); a repeated row would be checked
               ;; twice against an environment that never shows it
-              (when (.put decl-ranks (ansatz-name/from-string name-str) (long i))
-                (throw (ex-info "Declaration order repeats a name" {:name name-str :rank i}))))
+              (when (.put decl-ranks nm (long i))
+                (throw (ex-info "Declaration order repeats a name" {:name (str nm) :rank i}))))
           lw (java.io.FileWriter. (str log-file) (boolean append?))
           visible? (fn [^Name name]
                      (when-let [rank (.get decl-ranks name)]
@@ -1143,9 +1204,7 @@
           ;; the declaration being checked must be unrestricted. Both paths share
           ;; the branch loader so expression/name/level materialization caches
           ;; are not duplicated.
-          resolve-fn (fn [name-str]
-                       (let [name-obj (ansatz-name/from-string name-str)]
-                         (lookup-ci name-obj)))]
+          resolve-fn (fn [nm] (lookup-ci (->name nm)))]
       (log! lw "Prepared verification for branch" (pr-str branch-name)
             ":" (count decl-order) "declarations")
       {:env env
@@ -1225,11 +1284,11 @@
     (loop [j start-idx
            members []]
       (if (< j total)
-        (let [name-str (nth decl-order j)
-              ^ConstantInfo ci (resolve-fn name-str)]
+        (let [nm (nth decl-order j)
+              ^ConstantInfo ci (resolve-fn nm)]
           (when-not ci
             (throw (ex-info "Missing declaration while collecting inductive bundle"
-                            {:idx j :name name-str})))
+                            {:idx j :name (str nm)})))
           (if (inductive-bundle-member? all-names ci)
             (recur (inc j) (conj members ci))
             {:members members :next-idx j}))
@@ -1249,12 +1308,13 @@
         total (count decl-order)]
     (when (>= i total)
       (throw (ex-info "All declarations verified" {:idx i :total total})))
-    (let [name-str (nth decl-order i)
+    (let [decl (nth decl-order i)
+          name-str (str decl)
           t0 (System/nanoTime)
-          resolved (try (resolve-fn name-str) (catch Throwable t t))
-          ;; the row checked under a rank must be the declaration of that name
+          resolved (try (resolve-fn decl) (catch Throwable t t))
+          ;; the row checked under a rank must be the declaration of that name (component-wise)
           bad-row (cond (instance? Throwable resolved) (str (.getClass ^Throwable resolved) ": " (.getMessage ^Throwable resolved))
-                        (and resolved (not= name-str (str (.name ^ConstantInfo resolved))))
+                        (and resolved (not= (->name decl) (.name ^ConstantInfo resolved)))
                         (str "Store row " name-str " holds the declaration " (.name ^ConstantInfo resolved)))
           ^ConstantInfo ci (when-not bad-row resolved)]
       (cond
@@ -1352,7 +1412,7 @@
   [ctx pattern]
   (let [{:keys [decl-order]} ctx]
     (into []
-          (comp (map-indexed (fn [i n] [i n]))
+          (comp (map-indexed (fn [i n] [i (str n)]))
                 (filter (fn [[_ n]] (.contains ^String n ^String pattern))))
           decl-order)))
 
@@ -1371,7 +1431,9 @@
    Jumps to its index, verifies one, then returns the result.
    Options are passed through to verify-one! (e.g. :fuel)."
   [ctx name-str & opts]
-  (let [i (first (keep-indexed (fn [i n] (when (= n name-str) i)) (:decl-order ctx)))]
+  ;; a Name, or its rendering (the first declaration that renders so)
+  (let [i (first (keep-indexed (fn [i n] (when (if (instance? Name name-str) (= n name-str) (= (str n) name-str)) i))
+                               (:decl-order ctx)))]
     (when-not i
       (throw (ex-info "Declaration not found" {:name name-str})))
     (skip-to! ctx i)

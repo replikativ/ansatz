@@ -286,7 +286,8 @@ against its SHA-256 and installs the store under the durable store root
 (`$ANSATZ_STORE_DIR` → `$XDG_DATA_HOME/ansatz/stores` → `~/.local/share/ansatz/stores`). It
 unpacks to about 5 GB and is used from then on; nothing is downloaded again. Because the index
 is read at fetch time, a new compatible import reaches you without a new ansatz release.
-New imports write format 2; this build also reads the published format-1 Mathlib store.
+New imports write format 3 (lossless names, complete expressions); this build also reads the
+published format-1 and format-2 Mathlib stores.
 See [store compatibility and verification](doc/stores.md#reader-compatibility-and-verification)
 for the distinction between readable artifacts and checked declarations.
 

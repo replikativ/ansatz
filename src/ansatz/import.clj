@@ -191,7 +191,7 @@
             ;;    by a raw walk of the expression records — no Expr objects (ansatz.export.facts);
             ;;    streamed to the store chunk by chunk
             t-facts (System/nanoTime)
-            facts-stats (facts-pass! sm kstore branch decl-order parallelism (fn [& a] (apply log! lw a)))
+            facts-stats (facts-pass! sm kstore branch (storage/load-decl-order-names sm branch) parallelism (fn [& a] (apply log! lw a)))
             _ (log! lw "  facts:" (:facts facts-stats) "declarations," (:mentions facts-stats) "mentions,"
                     (:depends-on facts-stats) "dependencies in" (elapsed-s t-facts) "s")
             ;; the module/doc dump (scripts/dump_modules.lean), when given
@@ -282,7 +282,7 @@
                                                  (range (storage/read-derived kstore branch :facts-chunks))))]
                             (log! lw "  facts: reusing the store's" n)
                             {:facts n})
-                          (facts-pass! sm kstore branch decl-order parallelism (fn [& a] (apply log! lw a))))
+                          (facts-pass! sm kstore branch (storage/load-decl-order-names sm branch) parallelism (fn [& a] (apply log! lw a))))
             _ (log! lw "  facts:" (pr-str facts-stats) "in" (elapsed-s t0) "s")
             module-facts (when modules (facts/read-modules-file modules))
             _ (copy-input! modules (io/file store-path "inputs"))

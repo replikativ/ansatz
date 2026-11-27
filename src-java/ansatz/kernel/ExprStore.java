@@ -38,6 +38,16 @@ import java.util.List;
  *   <li>PROJ: tag(1) + name-id(4) + index(4) + expr-id(4) = 13 bytes
  *   <li>FVAR: tag(1) + id(8) = 9 bytes
  * </ul>
+ *
+ * <p>Store format 3 writes wide and complete records instead of four of the above (the old tags
+ * stay readable, so a format 1/2 store's records decode as before):
+ * <ul>
+ *   <li>CONST_W (12): tag(1) + name-id(4) + num-levels(4) + level-ids(4*n)
+ *   <li>LIT_NAT_W (13): tag(1) + byte-length(4) + bigint-bytes(n)
+ *   <li>LET_W (14): tag(1) + name-id(4) + type-id(4) + value-id(4) + body-id(4) + nondep(1)
+ *   <li>MDATA_W (15): tag(1) + expr-id(4) + entries(4) + per entry key-len(4) key-utf8
+ *       value-len(4) value-utf8 — the KVMap in order, each value as lean4export renders it
+ * </ul>
  */
 public final class ExprStore implements Closeable {
 
@@ -54,6 +64,10 @@ public final class ExprStore implements Closeable {
     private static final byte TAG_MDATA = 9;
     private static final byte TAG_PROJ = 10;
     private static final byte TAG_FVAR = 11;
+    private static final byte TAG_CONST_W = 12;
+    private static final byte TAG_LIT_NAT_W = 13;
+    private static final byte TAG_LET_W = 14;
+    private static final byte TAG_MDATA_W = 15;
 
     // --- Binder info encoding ---
     private static final byte BI_DEFAULT = 0;
@@ -200,13 +214,13 @@ public final class ExprStore implements Closeable {
 
     public void storeConst(int id, int nameId, int[] levelIds) throws IOException {
         setOffset(id, writePos);
-        writer.writeByte(TAG_CONST);
+        writer.writeByte(TAG_CONST_W);
         writer.writeInt(nameId);
-        writer.writeShort(levelIds.length);
+        writer.writeInt(levelIds.length);
         for (int lid : levelIds) {
             writer.writeInt(lid);
         }
-        writePos += 7 + 4 * levelIds.length;
+        writePos += 9 + 4L * levelIds.length;
         writerDirty = true;
     }
 
@@ -242,13 +256,18 @@ public final class ExprStore implements Closeable {
     }
 
     public void storeLet(int id, int nameId, int typeId, int valueId, int bodyId) throws IOException {
+        storeLet(id, nameId, typeId, valueId, bodyId, false);
+    }
+
+    public void storeLet(int id, int nameId, int typeId, int valueId, int bodyId, boolean nondep) throws IOException {
         setOffset(id, writePos);
-        writer.writeByte(TAG_LET);
+        writer.writeByte(TAG_LET_W);
         writer.writeInt(nameId);
         writer.writeInt(typeId);
         writer.writeInt(valueId);
         writer.writeInt(bodyId);
-        writePos += 17;
+        writer.writeByte(nondep ? 1 : 0);
+        writePos += 18;
         writerDirty = true;
     }
 
@@ -260,10 +279,10 @@ public final class ExprStore implements Closeable {
                 "a Nat literal must be non-negative (Lean's Literal.natVal : Nat), got " + n);
         setOffset(id, writePos);
         byte[] bytes = n.toByteArray();
-        writer.writeByte(TAG_LIT_NAT);
-        writer.writeShort(bytes.length);
+        writer.writeByte(TAG_LIT_NAT_W);
+        writer.writeInt(bytes.length);
         writer.write(bytes);
-        writePos += 3 + bytes.length;
+        writePos += 5 + bytes.length;
         writerDirty = true;
     }
 
@@ -278,11 +297,42 @@ public final class ExprStore implements Closeable {
     }
 
     public void storeMdata(int id, int innerExprId) throws IOException {
+        storeMdata(id, innerExprId, new String[0]);
+    }
+
+    /** mdata with its KVMap: `kv` alternates keys and rendered values, in order. */
+    public void storeMdata(int id, int innerExprId, String[] kv) throws IOException {
+        if (kv.length % 2 != 0) throw new IllegalArgumentException("mdata entries come in key/value pairs");
         setOffset(id, writePos);
-        writer.writeByte(TAG_MDATA);
+        writer.writeByte(TAG_MDATA_W);
         writer.writeInt(innerExprId);
-        writePos += 5;
+        writer.writeInt(kv.length / 2);
+        long n = 9;
+        for (String x : kv) {
+            byte[] b = x.getBytes(StandardCharsets.UTF_8);
+            writer.writeInt(b.length);
+            writer.write(b);
+            n += 4 + b.length;
+        }
+        writePos += n;
         writerDirty = true;
+    }
+
+    /** The KVMap of a decoded mdata record as an immutable vector of [key value] string pairs
+     *  (null for a format 1/2 record, which kept none). */
+    public static Object mdataPayload(String[] kv) {
+        java.util.ArrayList<Object> pairs = new java.util.ArrayList<>(kv.length / 2);
+        for (int i = 0; i < kv.length; i += 2)
+            pairs.add(clojure.lang.PersistentVector.create(kv[i], kv[i + 1]));
+        return clojure.lang.PersistentVector.create(pairs);
+    }
+
+    private static String readUtf8(DataInput in) throws IOException {
+        int len = in.readInt();
+        if (len < 0) throw new IOException("negative string length");
+        byte[] b = new byte[len];
+        in.readFully(b);
+        return new String(b, StandardCharsets.UTF_8);
     }
 
     public void storeProj(int id, int nameId, int projIdx, int structId) throws IOException {
@@ -340,9 +390,11 @@ public final class ExprStore implements Closeable {
                 result = Expr.sort(level, Level.hasParam(level));
                 break;
             }
-            case TAG_CONST: {
+            case TAG_CONST:
+            case TAG_CONST_W: {
                 int nameId = reader.readInt();
-                int numLevels = reader.readUnsignedShort();
+                int numLevels = tag == TAG_CONST ? reader.readUnsignedShort() : reader.readInt();
+                if (numLevels < 0) throw new IOException("negative universe argument count at offset " + offset);
                 Object name = names.get(nameId);
                 boolean hasParam = false;
                 if (numLevels == 0) {
@@ -388,20 +440,24 @@ public final class ExprStore implements Closeable {
                 result = Expr.forall(name, type, body, BINDER_INFOS[bi]);
                 break;
             }
-            case TAG_LET: {
+            case TAG_LET:
+            case TAG_LET_W: {
                 int nameId = reader.readInt();
                 int typeId = reader.readInt();
                 int valueId = reader.readInt();
                 int bodyId = reader.readInt();
+                boolean nondep = tag == TAG_LET_W && reader.readByte() != 0;
                 Object name = names.get(nameId);
                 Expr type = resolve(typeId);
                 Expr value = resolve(valueId);
                 Expr body = resolve(bodyId);
-                result = Expr.mkLet(name, type, value, body);
+                result = Expr.mkLet(name, type, value, body, nondep);
                 break;
             }
-            case TAG_LIT_NAT: {
-                int len = reader.readUnsignedShort();
+            case TAG_LIT_NAT:
+            case TAG_LIT_NAT_W: {
+                int len = tag == TAG_LIT_NAT ? reader.readUnsignedShort() : reader.readInt();
+                if (len < 0) throw new IOException("negative literal length at offset " + offset);
                 byte[] bytes = new byte[len];
                 reader.readFully(bytes);
                 result = Expr.litNat(new BigInteger(bytes));
@@ -417,8 +473,18 @@ public final class ExprStore implements Closeable {
             case TAG_MDATA: {
                 int innerExprId = reader.readInt();
                 Expr inner = resolve(innerExprId);
-                // mdata metadata is not stored (definitionally transparent, unused in TC)
+                // format 1/2: the KVMap was not kept
                 result = Expr.mdata(null, inner);
+                break;
+            }
+            case TAG_MDATA_W: {
+                int innerExprId = reader.readInt();
+                int entries = reader.readInt();
+                if (entries < 0) throw new IOException("negative mdata entry count at offset " + offset);
+                String[] kv = new String[2 * entries];
+                for (int i = 0; i < kv.length; i++) kv[i] = readUtf8(reader);
+                Expr inner = resolve(innerExprId);
+                result = Expr.mdata(mdataPayload(kv), inner);
                 break;
             }
             case TAG_PROJ: {
@@ -542,6 +608,30 @@ public final class ExprStore implements Closeable {
             case TAG_LAM:     payloadLen = 13; break;  // bi(1) + nameId(4) + typeId(4) + bodyId(4)
             case TAG_FORALL:  payloadLen = 13; break;  // bi(1) + nameId(4) + typeId(4) + bodyId(4)
             case TAG_LET:     payloadLen = 16; break;  // nameId(4) + typeId(4) + valueId(4) + bodyId(4)
+            case TAG_LET_W:   payloadLen = 17; break;  // as LET + nondep(1)
+            case TAG_CONST_W: {
+                reader.seek(offset + 1 + 4);
+                long numLevels = reader.readInt() & 0xFFFFFFFFL;
+                payloadLen = checkedLen(4 + 4 + 4 * numLevels);
+                break;
+            }
+            case TAG_LIT_NAT_W: {
+                reader.seek(offset + 1);
+                payloadLen = checkedLen(4 + (reader.readInt() & 0xFFFFFFFFL));
+                break;
+            }
+            case TAG_MDATA_W: {
+                reader.seek(offset + 1 + 4);
+                int entries = reader.readInt();
+                long len = 8;
+                for (int i = 0; i < 2 * entries; i++) {
+                    long l = reader.readInt() & 0xFFFFFFFFL;
+                    reader.seek(reader.getFilePointer() + l);
+                    len += 4 + l;
+                }
+                payloadLen = checkedLen(len);
+                break;
+            }
             case TAG_LIT_NAT: {
                 reader.seek(offset + 1); // skip tag
                 int len = reader.readUnsignedShort();
@@ -565,6 +655,12 @@ public final class ExprStore implements Closeable {
         reader.seek(offset);
         reader.readFully(result);
         return result;
+    }
+
+    private static int checkedLen(long len) throws IOException {
+        if (len < 0 || len > Integer.MAX_VALUE - 16)
+            throw new IOException("expression record too large: " + len + " bytes");
+        return (int) len;
     }
 
     // --- Binder info conversion helper (for use from Clojure) ---

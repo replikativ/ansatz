@@ -2,7 +2,8 @@
   "Immutable descriptive base/role provenance. These records grant no checking
    authority, runtime capability, matching-version shortcut or proof-validity bit.
    Unknown legacy evidence stays unknown. Supplement execution and session
-   activation must validate actual declarations/companions independently.")
+   activation must validate actual declarations/companions independently."
+  (:require [ansatz.store :as store]))
 (def schema "ansatz-env-artifact-profile/1")
 (def extension-key :artifact-profile)
 (def ^:private kernel-roles #{:init :lex :sizeof})
@@ -29,7 +30,7 @@
    completion, readable format and kernel verification remain distinct. Older
    absent derived provenance is never inferred from library/toolchain strings."
   [manifest]
-  (when-not (and (map? manifest) (contains? #{1 2} (:store/format manifest))
+  (when-not (and (map? manifest) (contains? store/readable-formats (:store/format manifest))
                  (string? (:branch manifest))) (fail "Invalid prepared store profile input"))
   {:schema schema
    :base {:kind :prepared-store :branch (:branch manifest) :store-format (:store/format manifest)
