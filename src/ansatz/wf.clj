@@ -185,10 +185,21 @@
    discr-type e.g. Nat or (List Nat); ctor-short e.g. succ; fields e.g. [pred]."
   [discr-type ctor-short fields]
   (let [[thead & targs] (if (seq? discr-type) discr-type [discr-type])
-        ctor-full (symbol (str thead "." ctor-short))]
+        ;; (a pattern may already name the constructor qualified)
+        ctor-full (if (.contains (str ctor-short) ".") ctor-short (symbol (str thead "." ctor-short)))]
     (if (and (empty? targs) (empty? fields))
       ctor-full
       (cons ctor-full (concat targs fields)))))
+
+(clojure.core/defn- written-param-count
+  "The explicit parameter positions a pattern `(ctor …)` of a `discr-type` value spells before
+   its fields (a promoted index; surface-match/explicit-param-count); 0 when unknown."
+  [discr-type ctor-short]
+  (let [thead (if (seq? discr-type) (first discr-type) discr-type)
+        ctor (if (.contains (str ctor-short) ".") ctor-short (symbol (str thead "." ctor-short)))]
+    (if (and (symbol? thead) @ansatz-env)
+      (surface-match/explicit-param-count @ansatz-env ctor)
+      0)))
 
 (clojure.core/defn- collect-rec-calls-with-guards
   "Walk the surface body, collecting each self-call `(fn-name a0 … a_{n-1})` together with the
@@ -224,7 +235,7 @@
                      (let [[ctor-short fields] (cond (seq? pat) [(first pat) (vec (rest pat))]
                                                      (and (symbol? pat) (not= '_ pat)) [pat []]
                                                      :else [nil []])
-                           fields (filterv symbol? fields)
+                           fields (filterv symbol? (drop (written-param-count dtype ctor-short) fields))
                            guard (when (and dtype ctor-short)
                                    (list '= dtype discr (wf-ctor-pattern dtype ctor-short fields)))]
                        (walk rhs (if guard (conj guards guard) guards)
@@ -234,6 +245,7 @@
                  (let [[_ discr discr-type _result & branches] form]
                    (doseq [br branches]
                      (let [[ctor-short fields bbody] (surface-match/explicit-arm br)
+                           fields (vec (drop (written-param-count discr-type ctor-short) fields))
                            field-bs (mapv (fn [f] [f 'Nat]) fields)
                            guard (list '= discr-type discr
                                        (wf-ctor-pattern discr-type ctor-short fields))]

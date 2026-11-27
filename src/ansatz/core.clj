@@ -2105,7 +2105,11 @@
                                                 (into {} (map (fn [field-name binder]
                                                                 [(symbol (str "ih_" field-name)) binder])
                                                               (drop (.numParams ^ConstantInfo ci) names)
-                                                              fields))
+                                                              ;; (written explicit parameter positions
+                                                              ;; come first: they are not fields)
+                                                              (drop (surface-match/explicit-param-count
+                                                                     environment ctor-name)
+                                                                    fields)))
                                                 (recur (e/forall-body type) (inc i)
                                                        (conj names (str (e/forall-name type)))))))]
                                       (apply list (concat (butlast alt)

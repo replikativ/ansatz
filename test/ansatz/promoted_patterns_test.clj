@@ -16,6 +16,10 @@
   (binding [a/*verbose* false *ns* (the-ns 'ansatz.promoted-patterns-test)]
     (eval '(ansatz.core/inductive PpTag [] :indices [k Nat] (mk [n Nat payload Nat] :where [n])))
     (eval '(ansatz.core/inductive PpBox [α Type] (mk [a α])))
+    (eval '(ansatz.core/inductive PpLR [] :indices [k Nat]
+                                  (left [n Nat p Nat] :where [n]) (right [n Nat p Nat] :where [n])))
+    (eval '(ansatz.core/inductive PpL [] :indices [k Nat]
+                                  (base [n Nat] :where [n]) (step [n Nat tail (PpL n)] :where [n])))
     (f)))
 
 (use-fixtures :once fixtures/isolated-session with-env)
@@ -43,12 +47,35 @@
     (is (true? (defines '[k :- Nat t :- (PpTag k)] '(match t (PpTag.mk k p) (+ k p))))
         "a variable in scope, not a new binder"))
   (testing "a term that differs is rejected"
-    (is (string? (defines '[t :- (PpTag 3)] '(match t (PpTag.mk 4 p) p)))))
+    (is (re-find #"does not match the scrutinee" (str (defines '[t :- (PpTag 3)] '(match t (PpTag.mk 4 p) p))))))
   (testing "the parameter position binds nothing"
-    (is (string? (defines '[k :- Nat t :- (PpTag k)] '(match t (PpTag.mk n payload) (+ n payload))))))
+    (is (re-find #"unknown identifier `n`" (str (defines '[k :- Nat t :- (PpTag k)] '(match t (PpTag.mk n payload) payload))))))
   (testing "the explicit parameter cannot be left out (Lean: not enough arguments)"
-    (is (string? (defines '[k :- Nat t :- (PpTag k)] '(match t (PpTag.mk p) p))))))
+    (is (re-find #"not enough arguments" (str (defines '[k :- Nat t :- (PpTag k)] '(match t (PpTag.mk p) p)))))))
 
 (deftest an-implicit-parameter-is-not-spelled
   (is (true? (defines '[b :- (PpBox Nat)] '(match b (PpBox.mk a) a))))
-  (is (string? (defines '[b :- (PpBox Nat)] '(match b (PpBox.mk _ a) a)))))
+  (is (re-find #"too many constructor fields" (str (defines '[b :- (PpBox Nat)] '(match b (PpBox.mk _ a) a))))))
+
+(deftest review-cases
+  (testing "a parameter position sees the function's scope, not another alternative's fields"
+    (is (true? (defines '[k :- Nat t :- (PpLR k)] '(match t (PpLR.left _ k) k (PpLR.right k p) p))))
+    (is (true? (defines '[k :- Nat t :- (PpLR k)] '(match t (PpLR.right k p) p (PpLR.left _ k) k)))))
+  (testing "two in-scope Nat locals: the parameter must be the scrutinee's"
+    (is (re-find #"does not match the scrutinee"
+                 (str (defines '[k :- Nat j :- Nat t :- (PpTag k)] '(match t (PpTag.mk j p) p))))))
+  (testing "a numeral parameter pattern at a non-Nat parameter is reported"
+    (binding [a/*verbose* false *ns* (the-ns 'ansatz.promoted-patterns-test)]
+      (eval '(ansatz.core/inductive PpI [] :indices [k Int] (mk [n Int p Nat] :where [n]))))
+    (is (re-find #"supported at Nat only" (str (defines '[t :- (PpI 3)] '(match t (PpI.mk 3 p) p))))))
+  (testing "match-as: ih_<field> names the field, not the written parameter position"
+    (is (true? (defines '[k :- Nat t :- (PpL k)]
+                 '(match-as t (PpL k) Nat (base [_] 0) (step [_ tl] (+ ih_tail 1)))))))
+  (testing "well-founded recursion: the guard of a promoted arm spells the parameter once"
+    ;; (WF over an argument whose type depends on another argument is a separate, pre-existing
+    ;; limitation: `declaration has free variables` with or without a match)
+    (let [[call] (#'ansatz.wf/collect-rec-calls-with-guards
+                  '(match t (PpTag.mk _ p) (pp-wf k t fuel)) 'pp-wf 3
+                  '[[k Nat] [t (PpTag k)] [fuel Nat]])]
+      (is (= '[(= (PpTag k) t (PpTag.mk k p))] (:guards call)))
+      (is (= '[[p Nat]] (:field-binders call))))))

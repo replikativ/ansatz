@@ -168,10 +168,16 @@
             _ (doseq [[i f] (map vector explicit-params forms)]
                 (let [param (nth params i)
                       term (cond (= '_ f) nil
-                                 (and (integer? f) (not (neg? f))) (e/lit-nat f)
-                                 (symbol? f) (or (some->> (:lctx @ctx)
-                                                          (keep (fn [[id d]] (when (= (str f) (str (:name d))) id)))
-                                                          seq (apply max) e/fvar)
+                                 ;; a numeral at a Nat parameter (Lean elaborates the term at the
+                                 ;; parameter's type; other numeral types are not supported here)
+                                 (and (integer? f) (not (neg? f)))
+                                 (if (= "Nat" (some-> (u/whnf ctx (u/infer-type ctx param)) e/get-app-fn
+                                                      (#(when (e/const? %) (str (e/const-name %))))))
+                                   (e/lit-nat f)
+                                   (cases/tactic-error! "match: a numeral parameter pattern is supported at Nat only"
+                                                        {:pattern form}))
+                                 (symbol? f) (or (when-let [entry (get (::scope @ctx) f)]
+                                                   (or (:as-term entry) (e/fvar (:fvar-id entry))))
                                                  (cases/tactic-error! (str "match: unknown identifier `" f
                                                                            "` (a parameter position is a term, not a binder)")
                                                                       {:pattern form}))
@@ -209,6 +215,20 @@
         {:pattern (basic/var-pattern (e/fvar-id x)) :locals [d]
          :bindings (if (= '_ form) {} {form {:fvar-id (:id d) :type type}}) :subst {}})
       :else (cases/tactic-error! "match: unsupported pattern" {:pattern form}))))
+
+(defn explicit-param-count
+  "How many of constructor `ctor-name`'s parameters are explicit (a promoted index keeps its
+   explicit binder): a constructor pattern spells that many parameter positions before its
+   fields (Lean Match.lean). 0 for an unknown name."
+  [environment ctor-name]
+  (if-let [^ConstantInfo c (env/lookup environment (name/from-string (str ctor-name)))]
+    (if (.isCtor c)
+      (loop [t (.type c) i 0 k 0]
+        (if (and (< i (.numParams c)) (e/forall? t))
+          (recur (e/forall-body t) (inc i) (cond-> k (= :default (e/forall-info t)) inc))
+          k))
+      0)
+    0))
 
 (defn flat-arms
   "Read alternating pattern and result forms without dropping a trailing pattern."
@@ -271,7 +291,10 @@
         types (mapv #(est-whnf est (est-infer est %)) discrs)
         environment (lean-env est)
         ctx (cases/context environment (:lctx (:tc est)))
-        _ (swap! ctx assoc :next-id (:next-id est) :meta-mctx (:meta-mctx est))
+        _ (swap! ctx assoc :next-id (:next-id est) :meta-mctx (:meta-mctx est)
+                 ;; the surface scope a parameter position is elaborated in (never a pattern
+                 ;; variable of this or another alternative)
+                 ::scope (:scope est))
         explicit-ids (set (keep #(when (e/fvar? %) (e/fvar-id %)) discrs))
         indices (vec (distinct
                       (mapcat (fn [type]
