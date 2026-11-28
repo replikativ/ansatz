@@ -129,8 +129,19 @@
                                                           :verbose? verbose? :max-count max-count
                                                           :log-file (str store-path "/import-blobs.log"))
             _ (log! lw "  blobs done:" (:env-count branch-meta) "declarations," (elapsed-s t0) "s")
-            present? (storage/contains-name-checker sm branch)
-            decl-order (storage/load-decl-order sm branch)
+            ;; string-keyed derived indexes: every declaration is looked up by its Name (a
+            ;; rendering that does not reparse — `Std.term_<...<_` — must not vanish), and a
+            ;; rendering two declarations share is left out (see storage/rendering-index)
+            decl-names (storage/load-decl-order-names sm branch)
+            {:keys [by-rendering ambiguous]} (storage/rendering-index decl-names)
+            _ (when (seq ambiguous)
+                (log! lw "  names: " (count ambiguous) "renderings shared by several declarations"
+                      "left out of the string-keyed indexes:" (pr-str (take 20 (sort ambiguous)))))
+            present? (fn [s] (contains? by-rendering s))
+            decl-order (filterv by-rendering (map str decl-names))
+            by-rendering-resolver (fn [& opts]
+                                    (let [r (apply storage/branch-resolver sm branch opts)]
+                                      (fn [s] (some-> (get by-rendering s) r))))
             ;; 2. attrs: filter the corpus to this store's names once, persist the tuples
             all-attr-tuples (when attrs (attrs/read-attr-file attrs))
             attr-tuples (when attrs
@@ -170,7 +181,7 @@
             ;; 5. recall keys: every useful declaration's conclusion, in parallel
             t-recall (System/nanoTime)
             recall-entries (parallel-keying decl-order parallelism
-                                            #(storage/branch-resolver sm branch :value-policy :defs-only)
+                                            #(by-rendering-resolver :value-policy :defs-only)
                                             (fn [resolve-fn names] (recall/decl-keys names resolve-fn)))
             _ (storage/write-derived! kstore branch :recall-keys (ke/entries-artifact recall-entries))
             _ (log! lw "  recall keys:" (count recall-entries) "in" (elapsed-s t-recall) "s")
@@ -178,11 +189,11 @@
             t-simp (System/nanoTime)
             ;; resolve-ci-shell asks keep-value? with the declaration's kernel Name, not a string:
             ;; with the string set no body was kept, so rfl lemmas lost their rfl flag
-            keep-simp-value? (into #{} (map name/from-string) simp-names)
+            keep-simp-value? (into #{} (keep by-rendering) simp-names)
             simp-env (storage/load-env sm branch :value-policy :defs-only :keep-value? keep-simp-value?)
             simp-entries (parallel-keying (vec (sort simp-names)) parallelism
-                                          #(storage/branch-resolver sm branch :value-policy :defs-only
-                                                                    :keep-value? keep-simp-value?)
+                                          #(by-rendering-resolver :value-policy :defs-only
+                                                                  :keep-value? keep-simp-value?)
                                           (fn [resolve-fn names] (si/lemma-keys names simp-env resolve-fn)))
             _ (storage/write-derived! kstore branch :simp-keys (si/key-entries-artifact simp-entries))
             _ (storage/write-derived! kstore branch :simp-trie (si/build-simp-trie (si/key-entries-artifact simp-entries)))
@@ -191,7 +202,7 @@
             ;;    by a raw walk of the expression records — no Expr objects (ansatz.export.facts);
             ;;    streamed to the store chunk by chunk
             t-facts (System/nanoTime)
-            facts-stats (facts-pass! sm kstore branch (storage/load-decl-order-names sm branch) parallelism (fn [& a] (apply log! lw a)))
+            facts-stats (facts-pass! sm kstore branch (mapv by-rendering decl-order) parallelism (fn [& a] (apply log! lw a)))
             _ (log! lw "  facts:" (:facts facts-stats) "declarations," (:mentions facts-stats) "mentions,"
                     (:depends-on facts-stats) "dependencies in" (elapsed-s t-facts) "s")
             ;; the module/doc dump (scripts/dump_modules.lean), when given
@@ -282,7 +293,12 @@
                                                  (range (storage/read-derived kstore branch :facts-chunks))))]
                             (log! lw "  facts: reusing the store's" n)
                             {:facts n})
-                          (facts-pass! sm kstore branch (storage/load-decl-order-names sm branch) parallelism (fn [& a] (apply log! lw a))))
+                          (facts-pass! sm kstore branch
+                                       ;; unambiguous renderings only, as at import
+                                       (let [{:keys [by-rendering]} (storage/rendering-index
+                                                                     (storage/load-decl-order-names sm branch))]
+                                         (filterv #(by-rendering (str %)) (storage/load-decl-order-names sm branch)))
+                                       parallelism (fn [& a] (apply log! lw a))))
             _ (log! lw "  facts:" (pr-str facts-stats) "in" (elapsed-s t0) "s")
             module-facts (when modules (facts/read-modules-file modules))
             _ (copy-input! modules (io/file store-path "inputs"))

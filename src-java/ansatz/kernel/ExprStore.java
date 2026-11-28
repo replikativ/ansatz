@@ -214,6 +214,7 @@ public final class ExprStore implements Closeable {
 
     public void storeConst(int id, int nameId, int[] levelIds) throws IOException {
         setOffset(id, writePos);
+        checkedLen(8L + 4L * levelIds.length);
         writer.writeByte(TAG_CONST_W);
         writer.writeInt(nameId);
         writer.writeInt(levelIds.length);
@@ -279,20 +280,22 @@ public final class ExprStore implements Closeable {
                 "a Nat literal must be non-negative (Lean's Literal.natVal : Nat), got " + n);
         setOffset(id, writePos);
         byte[] bytes = n.toByteArray();
+        checkedLen(4L + bytes.length);
         writer.writeByte(TAG_LIT_NAT_W);
         writer.writeInt(bytes.length);
         writer.write(bytes);
-        writePos += 5 + bytes.length;
+        writePos += 5L + bytes.length;
         writerDirty = true;
     }
 
     public void storeLitStr(int id, String s) throws IOException {
         setOffset(id, writePos);
         byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+        checkedLen(4L + bytes.length);
         writer.writeByte(TAG_LIT_STR);
         writer.writeInt(bytes.length);
         writer.write(bytes);
-        writePos += 5 + bytes.length;
+        writePos += 5L + bytes.length;
         writerDirty = true;
     }
 
@@ -306,13 +309,17 @@ public final class ExprStore implements Closeable {
         setOffset(id, writePos);
         writer.writeByte(TAG_MDATA_W);
         writer.writeInt(innerExprId);
-        writer.writeInt(kv.length / 2);
+        byte[][] parts = new byte[kv.length][];
         long n = 9;
-        for (String x : kv) {
-            byte[] b = x.getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < kv.length; i++) {
+            parts[i] = kv[i].getBytes(StandardCharsets.UTF_8);
+            n += 4L + parts[i].length;
+        }
+        checkedLen(n - 1);   // a record readRaw could not return is refused when it is written
+        writer.writeInt(kv.length / 2);
+        for (byte[] b : parts) {
             writer.writeInt(b.length);
             writer.write(b);
-            n += 4 + b.length;
         }
         writePos += n;
         writerDirty = true;
@@ -327,12 +334,47 @@ public final class ExprStore implements Closeable {
         return clojure.lang.PersistentVector.create(pairs);
     }
 
-    private static String readUtf8(DataInput in) throws IOException {
-        int len = in.readInt();
-        if (len < 0) throw new IOException("negative string length");
-        byte[] b = new byte[len];
-        in.readFully(b);
-        return new String(b, StandardCharsets.UTF_8);
+    // --- Record validation shared by every decoder of format-3 records (this file's
+    //     resolve, the store's decoder, the bounded evidence reader) ---
+
+    /** A let's nondep flag: exactly 0 or 1. */
+    public static boolean nondepFlag(byte b) {
+        if (b == 0) return false;
+        if (b == 1) return true;
+        throw new IllegalArgumentException("Invalid let nondep flag: " + b);
+    }
+
+    /** A record count whose items take at least `minBytesEach` bytes: non-negative and backed by
+     *  the bytes that remain — checked before anything is allocated from it. */
+    public static int checkedCount(int n, java.nio.ByteBuffer bb, int minBytesEach) {
+        if (n < 0 || (long) n * minBytesEach > bb.remaining())
+            throw new IllegalArgumentException("Invalid record count: " + n);
+        return n;
+    }
+
+    private static String strictUtf8(byte[] b) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(b)).toString();
+        } catch (java.nio.charset.CharacterCodingException e) {
+            throw new IllegalArgumentException("Invalid UTF-8 in a record");
+        }
+    }
+
+    /** The KVMap of an MDATA_W record, read from `bb` after its expression id: a checked entry
+     *  count, then checked-length strict UTF-8 keys and values. */
+    public static Object readMdataPayload(java.nio.ByteBuffer bb) {
+        int entries = checkedCount(bb.getInt(), bb, 8);
+        String[] kv = new String[2 * entries];
+        for (int i = 0; i < kv.length; i++) {
+            int len = checkedCount(bb.getInt(), bb, 1);
+            byte[] b = new byte[len];
+            bb.get(b);
+            kv[i] = strictUtf8(b);
+        }
+        return mdataPayload(kv);
     }
 
     public void storeProj(int id, int nameId, int projIdx, int structId) throws IOException {
@@ -446,7 +488,7 @@ public final class ExprStore implements Closeable {
                 int typeId = reader.readInt();
                 int valueId = reader.readInt();
                 int bodyId = reader.readInt();
-                boolean nondep = tag == TAG_LET_W && reader.readByte() != 0;
+                boolean nondep = tag == TAG_LET_W && nondepFlag(reader.readByte());
                 Object name = names.get(nameId);
                 Expr type = resolve(typeId);
                 Expr value = resolve(valueId);
@@ -478,13 +520,12 @@ public final class ExprStore implements Closeable {
                 break;
             }
             case TAG_MDATA_W: {
-                int innerExprId = reader.readInt();
-                int entries = reader.readInt();
-                if (entries < 0) throw new IOException("negative mdata entry count at offset " + offset);
-                String[] kv = new String[2 * entries];
-                for (int i = 0; i < kv.length; i++) kv[i] = readUtf8(reader);
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(readRaw(id));
+                bb.get();                                   // tag
+                int innerExprId = bb.getInt();
+                Object payload = readMdataPayload(bb);
                 Expr inner = resolve(innerExprId);
-                result = Expr.mdata(mdataPayload(kv), inner);
+                result = Expr.mdata(payload, inner);
                 break;
             }
             case TAG_PROJ: {
@@ -562,6 +603,11 @@ public final class ExprStore implements Closeable {
     }
 
     // --- Query ---
+
+    /** Whether an expression was stored under `id`. */
+    public boolean has(int id) {
+        return id >= 0 && id < maxId && getOffset(id) != UNSET_OFFSET;
+    }
 
     /** Number of stored expressions (1 + highest stored ID). */
     public int size() {

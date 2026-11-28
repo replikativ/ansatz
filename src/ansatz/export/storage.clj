@@ -345,10 +345,11 @@
           [exprs-root exprs-count]
           (let [t2 (System/currentTimeMillis)
                 entries (into []
-                              (for [i (range (.maxId expr-store))]
-                                (try
-                                  [(long i) (.readRaw expr-store (int i))]
-                                  (catch Exception _ nil))))
+                              ;; an id the export never assigned has no record; a failure to
+                              ;; read an assigned one is an error, never a silent omission
+                              (for [i (range (.maxId expr-store))
+                                    :when (.has expr-store (int i))]
+                                [(long i) (.readRaw expr-store (int i))]))
                 entries (filterv some? entries)]
             (println "  entries built:" (- (System/currentTimeMillis) t2) "ms")
             (persist-pss! entries id-cmp storage "exprs"))]
@@ -641,6 +642,18 @@
     (when branch-meta
       (mapv str (load-decl-order-raw store branch-name branch-meta)))))
 
+(defn rendering-index
+  "The string-keyed view of a declaration order: {:by-rendering {rendered-string Name}
+   :ambiguous #{rendered-string}}. A rendering shared by two declarations (`«a.b»` and `a.b`)
+   cannot identify either, so string-keyed derived indexes (recall, simp, facts, catalogue)
+   leave such renderings out — they are listed in :ambiguous — and look every other declaration
+   up by its Name, never by reparsing the string (which loses dotted components)."
+  [names]
+  (let [groups (group-by str names)
+        ambiguous (into #{} (keep (fn [[r ns]] (when (> (count (distinct ns)) 1) r))) groups)]
+    {:by-rendering (into {} (keep (fn [[r ns]] (when-not (ambiguous r) [r (first ns)]))) groups)
+     :ambiguous ambiguous}))
+
 (defn load-env
   "Load an Env from a persisted branch.
    Returns a lazy PSS-backed Env that loads declarations on demand.
@@ -729,69 +742,67 @@
                                   (> (.size ^java.util.Map this) expr-cache-size))))]
     (letfn [(decode-leaf [^bytes raw]
               (let [bb (java.nio.ByteBuffer/wrap raw)
-                    tag (int (.get bb))]
-                (case tag
-                  0 [(Expr/bvar (.getLong bb)) nil]
-                  1 (let [level-id (.getInt bb)
-                          level (levels-fn level-id)]
-                      [(Expr/sort level (Level/hasParam level)) nil])
-                  (2 12) (let [name-id (.getInt bb)
+                    tag (int (.get bb))
+                    result
+                    (case tag
+                      0 [(Expr/bvar (.getLong bb)) nil]
+                      1 (let [level-id (.getInt bb)
+                              level (levels-fn level-id)]
+                          [(Expr/sort level (Level/hasParam level)) nil])
+                      (2 12) (let [name-id (.getInt bb)
                           ;; 12: format 3's 32-bit count (2: format 1/2's 16-bit one)
-                               num-levels (if (= tag 2) (bit-and (.getShort bb) 0xFFFF) (.getInt bb))
-                               _ (when (neg? num-levels) (throw (ex-info "Invalid universe argument count" {})))
-                               n (names-fn name-id)]
-                           (if (zero? num-levels)
-                             [(Expr/mkConst n java.util.Collections/EMPTY_LIST false) nil]
-                             (let [lvls (object-array num-levels)
-                                   hp (loop [i 0 has-param false]
-                                        (if (< i num-levels)
-                                          (let [l (levels-fn (.getInt bb))]
-                                            (aset lvls i l)
-                                            (recur (inc i) (or has-param (Level/hasParam l))))
-                                          has-param))]
-                               [(Expr/mkConst n (java.util.Arrays/asList lvls) (boolean hp)) nil])))
-                  3 (let [fn-id (long (.getInt bb))
-                          arg-id (long (.getInt bb))]
-                      [nil [:app fn-id arg-id]])
-                  4 (let [bi (int (.get bb))
-                          name-id (.getInt bb)
-                          type-id (long (.getInt bb))
-                          body-id (long (.getInt bb))]
-                      [nil [:lam (names-fn name-id) (binder-info-lut bi) type-id body-id]])
-                  5 (let [bi (int (.get bb))
-                          name-id (.getInt bb)
-                          type-id (long (.getInt bb))
-                          body-id (long (.getInt bb))]
-                      [nil [:forall (names-fn name-id) (binder-info-lut bi) type-id body-id]])
-                  (6 14) (let [name-id (.getInt bb)
-                               type-id (long (.getInt bb))
-                               value-id (long (.getInt bb))
-                               body-id (long (.getInt bb))
-                               nondep (and (= tag 14) (not (zero? (.get bb))))]
-                           [nil [:let (names-fn name-id) type-id value-id body-id nondep]])
-                  (7 13) (let [len (if (= tag 7) (bit-and (.getShort bb) 0xFFFF) (.getInt bb))
-                               _ (when (neg? len) (throw (ex-info "Invalid literal length" {})))
-                               bytes (byte-array len)]
-                           (.get bb bytes)
-                           [(Expr/litNat (java.math.BigInteger. bytes)) nil])
-                  8 (let [len (.getInt bb)
-                          bytes (byte-array len)]
-                      (.get bb bytes)
-                      [(Expr/litStr (String. bytes java.nio.charset.StandardCharsets/UTF_8)) nil])
-                  9 (let [inner-id (long (.getInt bb))]
-                      [nil [:mdata inner-id nil]])
-                  15 (let [inner-id (long (.getInt bb))
-                           entries (.getInt bb)
-                           read-str (fn [] (let [bs (byte-array (.getInt bb))]
-                                             (.get bb bs)
-                                             (String. bs java.nio.charset.StandardCharsets/UTF_8)))
-                           kv (into-array String (repeatedly (* 2 entries) read-str))]
-                       [nil [:mdata inner-id (ExprStore/mdataPayload kv)]])
-                  10 (let [name-id (.getInt bb)
-                           proj-idx (long (.getInt bb))
-                           struct-id (long (.getInt bb))]
-                       [nil [:proj (names-fn name-id) proj-idx struct-id]])
-                  11 [(Expr/fvar (.getLong bb)) nil])))
+                                   num-levels (ExprStore/checkedCount (if (= tag 2) (bit-and (.getShort bb) 0xFFFF) (.getInt bb)) bb 4)
+                                   n (names-fn name-id)]
+                               (if (zero? num-levels)
+                                 [(Expr/mkConst n java.util.Collections/EMPTY_LIST false) nil]
+                                 (let [lvls (object-array num-levels)
+                                       hp (loop [i 0 has-param false]
+                                            (if (< i num-levels)
+                                              (let [l (levels-fn (.getInt bb))]
+                                                (aset lvls i l)
+                                                (recur (inc i) (or has-param (Level/hasParam l))))
+                                              has-param))]
+                                   [(Expr/mkConst n (java.util.Arrays/asList lvls) (boolean hp)) nil])))
+                      3 (let [fn-id (long (.getInt bb))
+                              arg-id (long (.getInt bb))]
+                          [nil [:app fn-id arg-id]])
+                      4 (let [bi (int (.get bb))
+                              name-id (.getInt bb)
+                              type-id (long (.getInt bb))
+                              body-id (long (.getInt bb))]
+                          [nil [:lam (names-fn name-id) (binder-info-lut bi) type-id body-id]])
+                      5 (let [bi (int (.get bb))
+                              name-id (.getInt bb)
+                              type-id (long (.getInt bb))
+                              body-id (long (.getInt bb))]
+                          [nil [:forall (names-fn name-id) (binder-info-lut bi) type-id body-id]])
+                      (6 14) (let [name-id (.getInt bb)
+                                   type-id (long (.getInt bb))
+                                   value-id (long (.getInt bb))
+                                   body-id (long (.getInt bb))
+                                   nondep (and (= tag 14) (ExprStore/nondepFlag (.get bb)))]
+                               [nil [:let (names-fn name-id) type-id value-id body-id nondep]])
+                      (7 13) (let [len (ExprStore/checkedCount (if (= tag 7) (bit-and (.getShort bb) 0xFFFF) (.getInt bb)) bb 1)
+                                   bytes (byte-array len)]
+                               (.get bb bytes)
+                               [(Expr/litNat (java.math.BigInteger. bytes)) nil])
+                      8 (let [len (.getInt bb)
+                              bytes (byte-array len)]
+                          (.get bb bytes)
+                          [(Expr/litStr (String. bytes java.nio.charset.StandardCharsets/UTF_8)) nil])
+                      9 (let [inner-id (long (.getInt bb))]
+                          [nil [:mdata inner-id nil]])
+                      15 (let [inner-id (long (.getInt bb))]
+                           [nil [:mdata inner-id (ExprStore/readMdataPayload bb)]])
+                      10 (let [name-id (.getInt bb)
+                               proj-idx (long (.getInt bb))
+                               struct-id (long (.getInt bb))]
+                           [nil [:proj (names-fn name-id) proj-idx struct-id]])
+                      11 [(Expr/fvar (.getLong bb)) nil])]
+                ;; a record is exactly its fields
+                (when (.hasRemaining bb)
+                  (throw (ex-info "Trailing bytes in a stored expression record" {:tag tag})))
+                result))
 
             (assemble [op children]
               (case (first op)
@@ -1096,9 +1107,9 @@
             (let [[exprs-root exprs-count]
                   (persist-pss-streaming!
                    max-id
-                   (fn [i] (when-let [raw (try (.readRaw expr-store (int i))
-                                               (catch Exception _ nil))]
-                             [(long i) raw]))
+                   ;; an unassigned id has no record; reading an assigned one must succeed
+                   (fn [i] (when (.has expr-store (int i))
+                             [(long i) (.readRaw expr-store (int i))]))
                    id-cmp storage "exprs" lw
                    :branching-factor 512 :flush-interval 100000)
                   t3 (System/currentTimeMillis)]

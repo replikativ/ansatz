@@ -221,7 +221,22 @@
   ([registry {:keys [write-format] :or {write-format store/write-format}}]
    (when-not (contains? #{1 2 3} write-format)
      (throw (ex-info "Unsupported store codec writer format" {:store/format write-format})))
-   (let [write-ci (fn [^ConstantInfo ci]
+   (let [legacy? (< (long write-format) 3)
+         ;; a format 1/2 reader drops a let's nondep flag and simplifies max/imax: refuse a value
+         ;; it would misread instead of writing it
+         write-level (fn [^Level l]
+                       (when (and legacy?
+                                  (or (and (= Level/MAX (.tag l)) (not= l (Level/max (.o0 l) (.o1 l))))
+                                      (and (= Level/IMAX (.tag l)) (not= l (Level/imax (.o0 l) (.o1 l))))))
+                         (throw (ex-info "An unnormalized level requires store format 3"
+                                         {:store/format write-format :required-format 3 :level (str l)})))
+                       (level->parts l))
+         write-expr (fn [^Expr e]
+                      (when (and legacy? (.isLetNondep e))
+                        (throw (ex-info "A nondep let requires store format 3"
+                                        {:store/format write-format :required-format 3})))
+                      (expr->parts e))
+         write-ci (fn [^ConstantInfo ci]
                     (let [parts (ci->parts ci)]
                       (when (and (= write-format 1) (.isDef ci) (map? (nth parts 5)))
                         (throw (ex-info "Full ConstantInfo hints require store format 2"
@@ -230,8 +245,8 @@
                       parts))]
      (-> registry
          (boring/register-tag name-tag Name name->parts parts->name)
-         (boring/register-tag level-tag Level level->parts parts->level)
-         (boring/register-tag expr-tag Expr expr->parts parts->expr)
+         (boring/register-tag level-tag Level write-level parts->level)
+         (boring/register-tag expr-tag Expr write-expr parts->expr)
          (boring/register-tag ci-tag ConstantInfo write-ci parts->ci)
          (boring/register-tag recursor-rule-tag ConstantInfo$RecursorRule rule->parts parts->rule)
          (boring/register-tag ci-shell-tag CIShell shell->parts parts->shell)))))

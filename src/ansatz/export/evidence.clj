@@ -66,6 +66,12 @@
                   (.onUnmappableCharacter CodingErrorAction/REPORT))
                 (ByteBuffer/wrap raw))))
 
+(defn- shared-check
+  "Run one of ExprStore's record checks (shared with the ordinary decoder) as an evidence failure."
+  [f]
+  (try (f) (catch IllegalArgumentException e (fail (.getMessage e) {}))
+       (catch java.nio.BufferUnderflowException _ (fail "Truncated stored expression record" {}))))
+
 (defn- decode-raw
   "Validate one complete binary ExprStore record, with no Expr construction."
   [^bytes raw]
@@ -85,9 +91,8 @@
                1 {:tag tag :level (read-level)}
                (2 12) (let [name (read-name)
                             ;; 12 (format 3): a 32-bit count; 2: format 1/2's 16-bit one
-                            n (if (= tag 2) (bit-and 65535 (.getShort bb)) (.getInt bb))]
-                        (when-not (<= 0 n (quot (.remaining bb) 4))
-                          (fail "Invalid stored universe argument count" {}))
+                            n (shared-check #(ExprStore/checkedCount
+                                              (if (= tag 2) (bit-and 65535 (.getShort bb)) (.getInt bb)) bb 4))]
                         {:tag 2 :name name :levels (mapv (fn [_] (read-level)) (range n))})
                3 {:tag tag :children [(read-id) (read-id)]}
                (4 5) (let [binder (bit-and 255 (.get bb))]
@@ -95,22 +100,16 @@
                        {:tag tag :binder binder :name (read-name) :children [(read-id) (read-id)]})
                6 {:tag tag :name (read-name) :children [(read-id) (read-id) (read-id)]}
                14 (let [nm (read-name) children [(read-id) (read-id) (read-id)]
-                        flag (bit-and 255 (.get bb))]
-                    (when-not (<= 0 flag 1) (fail "Invalid let nondep flag" {}))
-                    {:tag 6 :name nm :children children :nondep (= flag 1)})
+                        nondep (shared-check #(ExprStore/nondepFlag (.get bb)))]
+                    {:tag 6 :name nm :children children :nondep nondep})
                (7 13) (let [bs (read-bytes (if (= tag 7) (bit-and 65535 (.getShort bb)) (.getInt bb)))]
                         (when (or (zero? (alength bs)) (neg? (aget bs 0)))
                           (fail "Invalid stored natural literal" {}))
                         {:tag 7 :literal bs})
                8 {:tag tag :literal (strict-text (read-bytes (.getInt bb)))}
                9 {:tag tag :children [(read-id)]}
-               15 (let [child (read-id) entries (.getInt bb)]
-                    (when-not (<= 0 entries (quot (.remaining bb) 8))
-                      (fail "Invalid stored mdata entry count" {}))
-                    {:tag 9 :children [child]
-                     :mdata (ExprStore/mdataPayload
-                             (into-array String (repeatedly (* 2 entries)
-                                                            #(strict-text (read-bytes (.getInt bb))))))})
+               15 (let [child (read-id)]
+                    {:tag 9 :children [child] :mdata (shared-check #(ExprStore/readMdataPayload bb))})
                10 (let [name (read-name) index (.getInt bb)]
                     (when (neg? index) (fail "Negative projection index" {}))
                     {:tag tag :name name :scalar (long index) :children [(read-id)]})

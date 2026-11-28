@@ -280,3 +280,55 @@
       (binding [proof-cache/*dir* (str (temp-dir))]
         (is (nil? (proof-cache/entry-key (n "t") lt [] [])))
         (is (some? (proof-cache/entry-key (n "t") (Expr/mkLet (n "x") prop prop (Expr/bvar 0) false) [] [])))))))
+
+(deftest one-validation-for-new-records
+  (is (thrown? IllegalArgumentException (ExprStore/nondepFlag (byte 2))))
+  (is (false? (ExprStore/nondepFlag (byte 0))))
+  (let [bb (doto (java.nio.ByteBuffer/allocate 8) (.putInt -1) (.putInt 0) (.flip))]
+    (is (thrown? IllegalArgumentException (ExprStore/readMdataPayload bb)) "a negative entry count"))
+  (let [bb (doto (java.nio.ByteBuffer/allocate 4) (.putInt 1000000) (.flip))]
+    (is (thrown? IllegalArgumentException (ExprStore/readMdataPayload bb)) "a count the bytes cannot back"))
+  (testing "the NDJSON nondep is a JSON boolean"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"JSON boolean"
+                          (parser/parse-ndjson-string
+                           (clojure.string/replace ndjson "\"nondep\":true" "\"nondep\":\"false\""))))))
+
+(deftest mdata-keeps-the-exported-member-order
+  (let [keys (mapv #(str "k" %) [9 3 7 1 8 2 6 4 5])
+        data (str "{" (clojure.string/join "," (map #(str "\"" % "\":\"v" % "\"") keys)) "}")
+        text (clojure.string/replace ndjson "{\"key\":\"Lean.DataValue.ofBool true\"}" data)
+        ci (some #(when (= (n "M") (.name %)) %) (:decls (parser/parse-ndjson-string text)))]
+    (is (= keys (mapv first (.o0 ^Expr (.getValue ci)))))))
+
+(deftest legacy-writers-refuse-what-they-would-misread
+  (let [prop (Expr/sort Level/ZERO_LEVEL false)
+        enc (fn [fmt x] (boring.core/encode x {:registry (codec/registry (fn [_] nil) {:write-format fmt})}))]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"requires store format 3"
+                          (enc 2 (Expr/mkLet (n "x") prop prop (Expr/bvar 0) true))))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"requires store format 3"
+                          (enc 2 (Level/maxRaw Level/ZERO_LEVEL (Level/param (n "u"))))))
+    (is (some? (enc 2 (Level/max (Level/param (n "v")) (Level/param (n "u"))))) "a normalized max is fine")
+    (is (some? (enc 3 (Level/maxRaw Level/ZERO_LEVEL (Level/param (n "u"))))))))
+
+(deftest derived-indexes-look-names-up-by-name
+  ;; «Foo.x.y» (one component "x.y" under Foo) renders as Foo.x.y but reparses to three
+  ;; components; «a.b» and a.b share a rendering
+  (let [text (-> ndjson
+                 (clojure.string/replace "{\"in\":13,\"str\":{\"pre\":0,\"str\":\"Bad\"}}"
+                                         "{\"in\":13,\"str\":{\"pre\":0,\"str\":\"Bad\"}}\n{\"in\":14,\"str\":{\"pre\":0,\"str\":\"Foo\"}}\n{\"in\":15,\"str\":{\"pre\":14,\"str\":\"x.y\"}}")
+                 (str "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":15,\"type\":0}}\n"))
+        dir (temp-dir) file (io/file dir "x.ndjson") store (io/file dir "store")]
+    (try
+      (spit file text)
+      (imp/import! (.getPath store) {:ndjson (.getPath file) :branch "lib" :verbose? false :parallelism 1})
+      (let [sm (storage/open-store (.getPath store))]
+        (try
+          (let [k (:store sm)
+                facts (into [] (mapcat #(storage/read-derived k "lib" [:facts %]))
+                            (range (storage/read-derived k "lib" :facts-chunks)))
+                names (set (map :name facts))]
+            (is (contains? names "Foo.x.y") "a dotted component is looked up by its Name")
+            (is (not (contains? names "a.b")) "a shared rendering is left out")
+            (is (contains? names "L")))
+          (finally (storage/close-store sm))))
+      (finally (delete-tree! dir)))))

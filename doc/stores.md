@@ -60,8 +60,23 @@ Format 3 makes the store faithful to the export:
   parameter the export names, and universe comparison normalizes only where Lean does.
 - **Wide fields.** Expression records use new tags with 32-bit universe-count and
   literal-length fields (format 2's were 16-bit and could truncate); old tags stay readable.
-- **Verification checkpoints** record `TypeChecker/ADMISSION_RULES` and the branch's store
-  roots, and refuse to resume a checkpoint written for other rules or another import.
+- **The admission order** is persisted as content-addressed chunks (`[:decl-order-chunk
+  <sha256>]`, listed in the branch metadata as `:decl-order-digests`): forks share them, every
+  advertised chunk must be present and match its digest, and the assembled order must have the
+  branch's declaration count — a verification never runs over a shorter corpus.
+- **Verification checkpoints** record `TypeChecker/ADMISSION_RULES`, the branch's store roots,
+  the digest of the admission order verified and the verdict-affecting branch settings, all
+  from one branch snapshot taken at the start of the run. A checkpoint written for other
+  rules, another import or another order is refused; per-slice files are merged only when
+  they agree and cover the corpus. A recorded failure carries its admission rank (`:rank`);
+  `reverify-errors!` retries by rank, never by the rendered name.
+- **String-keyed derived indexes** (recall, simp, facts, catalogue) look each declaration up
+  by its Name; a rendering shared by two declarations is left out of them and logged.
+- **API:** `prepare-verify`'s context holds Names in `:decl-order`, and `:resolve-fn` is called
+  with Names (it still accepts a rendered string). A caller wrapping `:resolve-fn` must compare
+  Names (or their renderings), not strings.
+- **mdata fidelity is to the exported payload**: lean4export writes each KVMap as a JSON object
+  (keys as strings, values rendered); the parser keeps that object's member order.
 
 Migration: a format 1/2 store keeps working as before (rendered-name order, no nondep or
 mdata payloads, its levels as stored). A store cannot be extended into format 3 — importing
@@ -78,7 +93,7 @@ changing a manifest. The symbolic `CIShell` encoding already existed in format 1
 Opening an existing store selects its manifest's writer format. A format-1 writer
 rejects extended full-CI hints instead of writing format-2-only values under a
 format-1 manifest. Symbolic shells and ordinary maps remain supported. Unmanifested
-stores default to format 2; an explicit `:write-format` cannot override an existing
+stores default to format 3; an explicit `:write-format` cannot override an existing
 manifest. Readers remain independent of writer selection.
 
 `check-format!` establishes readable storage only. `check-compatible!` additionally
