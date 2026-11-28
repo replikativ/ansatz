@@ -150,8 +150,46 @@
       ctor
       (let [us (e/const-levels type-head) np (.numParams ctor)
             params (subvec type-args 0 np)
-            head (u/app (e/const' (.name ctor) us) params)]
-        (loop [type (u/infer-type ctx head) i 0 forms (vec (when (seq? form) (rest form)))
+            head (u/app (e/const' (.name ctor) us) params)
+            forms (vec (when (seq? form) (rest form)))
+            ;; Lean Match.lean: a constructor pattern spells every EXPLICIT argument. A
+            ;; parameter is explicit only when the user wrote it so (a promoted index keeps
+            ;; its binder); its position is an inaccessible term, never a binder.
+            [param-infos field-infos]
+            (let [infos (loop [t (.type ctor) acc []]
+                          (if (e/forall? t) (recur (e/forall-body t) (conj acc (e/forall-info t))) acc))]
+              [(subvec infos 0 np) (subvec infos np)])
+            explicit-params (keep-indexed (fn [i b] (when (= :default b) i)) param-infos)
+            needed (+ (count explicit-params) (count (filter #{:default} field-infos)))
+            _ (when (and (seq explicit-params) (< (count forms) needed))
+                (cases/tactic-error! (str "match: not enough arguments to `" (.name ctor) "`; expected "
+                                          needed " explicit arguments (a parameter position takes `_`)")
+                                     {:pattern form}))
+            _ (doseq [[i f] (map vector explicit-params forms)]
+                (let [param (nth params i)
+                      term (cond (= '_ f) nil
+                                 ;; a numeral at a Nat parameter (Lean elaborates the term at the
+                                 ;; parameter's type; other numeral types are not supported here)
+                                 (and (integer? f) (not (neg? f)))
+                                 (if (= "Nat" (some-> (u/whnf ctx (u/infer-type ctx param)) e/get-app-fn
+                                                      (#(when (e/const? %) (str (e/const-name %))))))
+                                   (e/lit-nat f)
+                                   (cases/tactic-error! "match: a numeral parameter pattern is supported at Nat only"
+                                                        {:pattern form}))
+                                 (symbol? f) (or (when-let [{:keys [fvar-id]} (get (::row-bindings @ctx) f)]
+                                                   ;; a variable bound by an earlier pattern of this
+                                                   ;; alternative (Lean: the alternative's pattern vars)
+                                                   (subst/apply (::row-subst @ctx {}) (e/fvar fvar-id)))
+                                                 (when-let [entry (get (::scope @ctx) f)]
+                                                   (or (:as-term entry) (e/fvar (:fvar-id entry))))
+                                                 (cases/tactic-error! (str "match: unknown identifier `" f
+                                                                           "` (a parameter position is a term, not a binder)")
+                                                                      {:pattern form}))
+                                 :else (cases/tactic-error! "match: unsupported parameter pattern" {:pattern form}))]
+                  (when (and term (not (tc/is-def-eq @ctx term param)))
+                    (cases/tactic-error! "match: parameter pattern does not match the scrutinee's type"
+                                         {:pattern form :expected param}))))]
+        (loop [type (u/infer-type ctx head) i 0 forms (subvec forms (count explicit-params))
                fields [] locals [] bindings {} s {}]
           (if (= i (.numFields ctor))
             (do
@@ -181,6 +219,39 @@
         {:pattern (basic/var-pattern (e/fvar-id x)) :locals [d]
          :bindings (if (= '_ form) {} {form {:fvar-id (:id d) :type type}}) :subst {}})
       :else (cases/tactic-error! "match: unsupported pattern" {:pattern form}))))
+
+(defn explicit-param-count
+  "How many of constructor `ctor-name`'s parameters are explicit (a promoted index keeps its
+   explicit binder): a constructor pattern spells that many parameter positions before its
+   fields (Lean Match.lean). 0 for an unknown name."
+  [environment ctor-name]
+  (if-let [^ConstantInfo c (env/lookup environment (name/from-string (str ctor-name)))]
+    (if (.isCtor c)
+      (loop [t (.type c) i 0 k 0]
+        (if (and (< i (.numParams c)) (e/forall? t))
+          (recur (e/forall-body t) (inc i) (cond-> k (= :default (e/forall-info t)) inc))
+          k))
+      0)
+    0))
+
+(defn written-field-names
+  "For a constructor pattern's written arguments `forms`: {field-binder-name form} for the
+   fields they spell, by the matcher's rules (the explicit parameter positions first, then an
+   implicit field only when as many forms remain as fields)."
+  [environment ctor-name forms]
+  (if-let [^ConstantInfo c (env/lookup environment (name/from-string (str ctor-name)))]
+    (let [binders (loop [t (.type c) acc []]
+                    (if (e/forall? t) (recur (e/forall-body t) (conj acc [(str (e/forall-name t)) (e/forall-info t)])) acc))
+          fields (subvec binders (.numParams c))
+          nf (count fields)]
+      (loop [i 0 forms (vec (drop (explicit-param-count environment ctor-name) forms)) acc {}]
+        (if (or (= i nf) (empty? forms))
+          acc
+          (let [[nm info] (nth fields i)]
+            (if (and (not= :default info) (< (count forms) (- nf i)))
+              (recur (inc i) forms acc)
+              (recur (inc i) (subvec forms 1) (assoc acc nm (first forms))))))))
+    {}))
 
 (defn flat-arms
   "Read alternating pattern and result forms without dropping a trailing pattern."
@@ -213,7 +284,8 @@
       {:patterns (mapv #(basic/pattern-apply-fvar-subst s %) pats)
        :locals (mapv #(subst/apply-local-decl s %) (remove #(contains? s (:id %)) locals))
        :bindings bindings :subst s}
-      (let [result (lean-pattern ctx (subst/apply s (nth types i)) (nth forms i))
+      (let [_ (swap! ctx assoc ::row-bindings bindings ::row-subst s)
+            result (lean-pattern ctx (subst/apply s (nth types i)) (nth forms i))
             s (subst/append s (:subst result))
             discr (nth discrs i)
             s (if (e/fvar? discr)
@@ -243,7 +315,10 @@
         types (mapv #(est-whnf est (est-infer est %)) discrs)
         environment (lean-env est)
         ctx (cases/context environment (:lctx (:tc est)))
-        _ (swap! ctx assoc :next-id (:next-id est) :meta-mctx (:meta-mctx est))
+        _ (swap! ctx assoc :next-id (:next-id est) :meta-mctx (:meta-mctx est)
+                 ;; the surface scope a parameter position is elaborated in (never a pattern
+                 ;; variable of this or another alternative)
+                 ::scope (:scope est))
         explicit-ids (set (keep #(when (e/fvar? %) (e/fvar-id %)) discrs))
         indices (vec (distinct
                       (mapcat (fn [type]

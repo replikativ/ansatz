@@ -120,7 +120,7 @@
    exponential (brecOn below-tuples) or unresolvable."
   [n]
   (or (= n "WellFounded.fix")
-      (.endsWith ^String n ".brecOn")
+      (re-find #"\.brecOn(_\d+)?$" n)
       (.endsWith ^String n ".fix")))
 
 ;; ── binder audit ──────────────────────────────────────────────────────────────

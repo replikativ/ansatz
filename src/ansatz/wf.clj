@@ -185,10 +185,26 @@
    discr-type e.g. Nat or (List Nat); ctor-short e.g. succ; fields e.g. [pred]."
   [discr-type ctor-short fields]
   (let [[thead & targs] (if (seq? discr-type) discr-type [discr-type])
-        ctor-full (symbol (str thead "." ctor-short))]
+        ;; (a pattern may already name the constructor qualified)
+        ctor-full (if (.contains (str ctor-short) ".") ctor-short (symbol (str thead "." ctor-short)))
+        ;; the constructor takes the family's PARAMETERS (after index promotion, a prefix that
+        ;; may include promoted indices), never its remaining indices
+        np (some-> @ansatz-env (env/lookup (name/from-string (str ctor-full))) (.numParams))
+        targs (if np (take np targs) targs)]
     (if (and (empty? targs) (empty? fields))
       ctor-full
       (cons ctor-full (concat targs fields)))))
+
+(clojure.core/defn- written-param-count
+  "The explicit parameter positions a pattern `(ctor …)` of a `discr-type` value spells before
+   its fields (a promoted index; surface-match/explicit-param-count); 0 when unknown."
+  [discr-type ctor-short]
+  (let [thead (if (seq? discr-type) (first discr-type) discr-type)
+        qualified? (.contains (str ctor-short) ".")
+        ctor (if qualified? ctor-short (symbol (str thead "." ctor-short)))]
+    (if (and (or qualified? (symbol? thead)) @ansatz-env)
+      (surface-match/explicit-param-count @ansatz-env ctor)
+      0)))
 
 (clojure.core/defn- collect-rec-calls-with-guards
   "Walk the surface body, collecting each self-call `(fn-name a0 … a_{n-1})` together with the
@@ -224,7 +240,7 @@
                      (let [[ctor-short fields] (cond (seq? pat) [(first pat) (vec (rest pat))]
                                                      (and (symbol? pat) (not= '_ pat)) [pat []]
                                                      :else [nil []])
-                           fields (filterv symbol? fields)
+                           fields (filterv symbol? (drop (written-param-count dtype ctor-short) fields))
                            guard (when (and dtype ctor-short)
                                    (list '= dtype discr (wf-ctor-pattern dtype ctor-short fields)))]
                        (walk rhs (if guard (conj guards guard) guards)
@@ -234,6 +250,7 @@
                  (let [[_ discr discr-type _result & branches] form]
                    (doseq [br branches]
                      (let [[ctor-short fields bbody] (surface-match/explicit-arm br)
+                           fields (vec (drop (written-param-count discr-type ctor-short) fields))
                            field-bs (mapv (fn [f] [f 'Nat]) fields)
                            guard (list '= discr-type discr
                                        (wf-ctor-pattern discr-type ctor-short fields))]
@@ -676,14 +693,19 @@
   "Lean's mkSizeOfInstances for a DSL inductive or structure (ansatz.meta.constructions.size-of):
    `<T>._sizeOf_1`, the instance `<T>._sizeOf_inst` and the `@[simp]` equations
    `<ctor>.sizeOf_spec` that the sizeOf measure machinery (wf-sizeof-normalize) rewrites with.
-   Installed in one env update, or not at all: an unsupported shape (nested, mutual) is a no-op,
+   For a mutual or nested block (one call, any type of it) also `<root>._sizeOf_i` per motive
+   and the auxiliary lemmas `<root>._sizeOf_k_eq`.
+   Installed in one env update, or not at all: an unsupported shape (an indexed, mutual or
+   reflexive nested container) is a no-op,
    a failure is reported in verbose mode and leaves the env unchanged. Not carried over from
    Lean: the `grind =` attribute on the specs and the instance's `instance_reducible` status.
    Declarations an older Ansatz generated under these names are left as they are (an existing
    `_sizeOf_inst` makes the type ineligible); Malli-generated types do not call this hook."
   [ind-name-str]
   (try
-    (when (size-of/shape-eligible? @ansatz-env ind-name-str)
+    ;; (an unsupported block is rejected before the prelude is loaded: the env stays unchanged)
+    (when (and (size-of/shape-eligible? @ansatz-env ind-name-str)
+               (size-of/block-supported? @ansatz-env ind-name-str))
       (wf-fix-ensure-sizeof-prelude!)
       (swap! ansatz-env
              (fn [env]

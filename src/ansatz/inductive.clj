@@ -469,5 +469,7 @@
               (reduce brec-on/mk-brec-on env names)
               env)]
     (reset! @(requiring-resolve 'ansatz.core/ansatz-env) env)
+    ;; Lean mkSizeOfInstances for the block (as a/inductive does for one type)
+    ((requiring-resolve 'ansatz.wf/wf-derive-sizeof!) (first names))
     (println "✓ mutual inductive" names "defined")
-    env))
+    @@(requiring-resolve 'ansatz.core/ansatz-env)))

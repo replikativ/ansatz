@@ -1918,6 +1918,9 @@
                 (assoc lctx self-id {:name (str (:self-name opts))
                                      :type (:self-type opts) :tag :local})
                 lctx)
+         ;; a mutual block: every function of the block is a local ([id name type])
+         lctx (reduce (fn [lctx [id nm t]] (assoc lctx id {:name (str nm) :type t :tag :local}))
+                      lctx (:selves opts))
          expected (when (and opts ret-type-form (not= '_ ret-type-form))
                     (elab/elaborate-in-context env lctx ret-type-form nil {:type-position true}))
          ;; a/defn bodies are Clojure (ansatz.config/*clj-surface*, off under ^:lean or :ansatz/lean ns)
@@ -1933,7 +1936,8 @@
          ;; later consumer sees the term it always saw.
          body-expr (if (and config/*clj-surface* (obligations/has-obligations? (:expr body-result)))
                      (obligations/discharge (:env body-result) (:expr body-result)
-                                            (cond-> (mapv (fn [fid pt] [fid pt]) fids ptypes)
+                                            (cond-> (into (mapv (fn [fid pt] [fid pt]) fids ptypes)
+                                                          (map (fn [[id _ t]] [id t]) (:selves opts)))
                                               self-id (conj [self-id (:self-type opts)])))
                      (:expr body-result))
         ;; abstract-many maps V[k] → bvar (len-1-k) (last → bvar 0), so pass fids in
@@ -2094,20 +2098,18 @@
                         ind-name (str (if (seq? type-form) (first type-form) type-form))
                         alts (map (fn [alt]
                                     (let [[ctor fields body] (surface-match/explicit-arm alt)
-                                          ctor-name (name/from-string (str ind-name "." (or ctor 'nil)))
+                                          ctor-name (name/from-string
+                                                     (let [c (str (or ctor 'nil))]
+                                                       (if (.startsWith c (str ind-name ".")) c (str ind-name "." c))))
                                           ci (env/lookup environment ctor-name)
+                                          ;; the matcher's own field-consumption rules decide
+                                          ;; which written name is which field
                                           ih-fields
                                           (when (and ci fields)
-                                            (loop [type (.type ^ConstantInfo ci)
-                                                   i 0 names []]
-                                              (if (= i (+ (.numParams ^ConstantInfo ci)
-                                                          (.numFields ^ConstantInfo ci)))
-                                                (into {} (map (fn [field-name binder]
-                                                                [(symbol (str "ih_" field-name)) binder])
-                                                              (drop (.numParams ^ConstantInfo ci) names)
-                                                              fields))
-                                                (recur (e/forall-body type) (inc i)
-                                                       (conj names (str (e/forall-name type)))))))]
+                                            (into {} (map (fn [[field-name binder]]
+                                                            [(symbol (str "ih_" field-name)) binder])
+                                                          (surface-match/written-field-names
+                                                           environment ctor-name fields))))]
                                       (apply list (concat (butlast alt)
                                                           [(rewrite-rhs body ih-fields rec-pos
                                                                         (binder-symbols fields))]))))
@@ -2155,7 +2157,7 @@
     (let [nm (name/->string (e/const-name head))
           ^ConstantInfo ci (env/lookup env (e/const-name head))]
       (or (= nm "WellFounded.fix")
-          (.endsWith ^String nm ".brecOn")
+          (re-find #"\.brecOn(_\d+)?$" nm)
           (and ci (= :recursor (env/ci-tag ci))
                (some (fn [rule]
                        (let [^ConstantInfo ctor (env/lookup! env (.ctor ^ansatz.kernel.ConstantInfo$RecursorRule rule))
@@ -3270,6 +3272,173 @@
       (when *verbose* (println "✓ csimp:" f "→" g "(verified replacement)")))
     [f g]))
 
+(clojure.core/defn define-mutual-verified
+  "Lean `mutual … end` for structurally recursive functions (Elab/PreDefinition/Structural):
+   each function recurses on one argument whose type belongs to one inductive group (a mutual
+   block, or a nested type and its auxiliaries), and becomes that type's `brecOn` with the
+   block's motives and functionals (ansatz.elab.structural/compile-mutual-recursive-match).
+   `fns` is a vector of [fn-name params ret-type-form body-form] or {:name :params :ret :body
+   :clj-surface :sym} (`:sym` the qualified runtime symbol, default `*ns*`/runtime-name; its
+   Var is interned before emission so siblings can call it, and removed again on failure).
+   Returns the compiled Clojure fns, in order."
+  [fns]
+  (let [fns (mapv (fn [f] (if (map? f) f (zipmap [:name :params :ret :body] f))) fns)
+        syms (mapv (fn [{:keys [name sym]}]
+                     (or sym (symbol (str (ns-name *ns*)) (str (decl/runtime-name name)))))
+                   fns)
+        _ (when-not (= (count syms) (count (distinct syms)))
+            (throw (ex-info "a/mutual: two members share a runtime symbol" {:kind :clj/refused :syms syms})))
+        ;; every target namespace exists before anything is reserved
+        target-ns (mapv #(the-ns (symbol (namespace %))) syms)]
+    (atomic-definition
+     (fn []
+       ;; the Vars siblings call, reserved (and released on failure) under the session lock
+       (let [fresh (vec (remove #(resolve %) syms))]
+         (doseq [[sym ns] (map vector syms target-ns)] (intern ns (symbol (name sym))))
+         (try
+           (let [env0 (env)
+                 specs (mapv (fn [k {fn-name :name :keys [params ret body clj-surface]} sym]
+                               (binding [config/*clj-surface* (if (some? clj-surface) clj-surface config/*clj-surface*)]
+                                 (let [pairs (parse-params params)
+                                       {type-ansatz :type-ansatz} (elab-signature env0 pairs ret)]
+                                   {:fn-name fn-name :pairs pairs :n (count pairs) :ret ret :body body
+                                    :clj-surface clj-surface :sym sym
+                                    :cname (name/from-string (str fn-name)) :type type-ansatz
+                                    :self-id (+ 900001 k)})))
+                             (range) fns syms)
+                 all-names (mapv :cname specs)
+               ;; each body sees the block's functions as locals, unless a parameter shadows one
+                 [env specs]
+                 (reduce (fn [[env acc] {:keys [fn-name pairs ret body clj-surface] :as spec}]
+                           (let [shadowed (set (map (comp str first) pairs))
+                                 selves (vec (keep (fn [{:keys [self-id fn-name type]}]
+                                                     (when-not (shadowed (str fn-name)) [self-id fn-name type]))
+                                                   specs))
+                                 r (binding [config/*clj-surface* (if (some? clj-surface) clj-surface config/*clj-surface*)]
+                                     (build-telescope-fvar env pairs ret body
+                                                           {:lean-matchers? true :matcher-prefix (str fn-name)
+                                                            :selves selves}))]
+                             [(:env r) (conj acc (assoc spec :source (:expr r)))]))
+                         [env0 []] specs)
+               ;; the recursion argument: the discriminant of a leading match, else the first
+               ;; parameter (Lean FindRecArg tries each)
+                 rec-pos (fn [{:keys [pairs body]}]
+                           (let [names (mapv first pairs)
+                                 discr (when (and (seq? body) (#{'match 'match-as} (first body))) (second body))
+                                 i (if discr (.indexOf ^java.util.List names discr) -1)]
+                             (if (neg? i) 0 i)))
+                 values (structural/compile-mutual-recursive-match
+                         env (mapv (fn [{:keys [source type self-id n] :as spec}]
+                                     {:source source :self-type type :self-id self-id
+                                      :rec-pos (rec-pos spec) :arity n})
+                                   specs))
+               ;; Lean Structural/Main.lean: every member records the whole block in `all`
+                 env (reduce (fn [env [{:keys [cname type]} value]]
+                               (env/check-constant env (env/mk-def cname [] type value :all all-names)))
+                             env (map vector specs values))
+                 _ (reset! ansatz-env env)
+                 _ (doseq [[{:keys [fn-name cname type]} value] (map vector specs values)]
+                     (swap! ansatz-env rec-ext/mark-as-recursive cname)
+                     (warn-if-uses-sorry! fn-name type value))
+               ;; the source with the block's functions as constants (but `keep`)
+                 as-constants (fn [source keep]
+                                (reduce (fn [x {:keys [self-id cname]}]
+                                          (if (= self-id keep) x
+                                              (e/instantiate1 (e/abstract1 x self-id) (e/const' cname []))))
+                                        source specs))
+               ;; Lean Structural/Eqns: constructor equations for every function of the block
+                 _ (doseq [{:keys [fn-name cname self-id n source] :as spec} specs]
+                     (let [errors (atom [])]
+                       (try
+                         (let [{:keys [env names] errs :errors}
+                               (structural-eqns/constructor-equations @ansatz-env fn-name (as-constants source self-id)
+                                                                      self-id (rec-pos spec) n)]
+                           (reset! ansatz-env env)
+                           (doseq [[eqn ex] errs] (report-equation-error! errors eqn ex))
+                           (swap! ansatz-env eqns/register-eqn-thms cname (vec names) @errors))
+                         (catch Exception ex
+                           (report-equation-error! errors (str fn-name ".eq_1") ex)
+                           (swap! ansatz-env eqns/register-eqn-thms cname [] @errors)))))
+                 emit (requiring-resolve 'ansatz.codegen.storedef/emit-direct-recursion!)
+                 conventions (fn [] (mapv #(select-keys (get @arity-registry (str (:fn-name %))) [:arity :erased :value?])
+                                          specs))]
+           ;; Lean compiles the predefinitions (direct mutual recursion), never the brecOn
+           ;; encoding. A member's convention (which leading arguments it erases) is only known
+           ;; once it is emitted, and a sibling's call is compiled against it: emit until the
+           ;; conventions the calls were compiled against are the emitted ones.
+             (doseq [{:keys [fn-name type n sym]} specs]
+               (decl/plan! env0 (str fn-name) type n)
+               (swap! arity-registry update (str fn-name) assoc :sym sym))
+             (loop [round 0
+                    budget (+ 2 (reduce + (map #(or (:erased %) 0) (conventions))))]
+               (let [planned (conventions)
+                     emitted (mapv (fn [{:keys [fn-name n source sym]}]
+                                     (let [{:keys [arity erased]} (get @arity-registry (str fn-name))]
+                                       (emit @ansatz-env (str fn-name) (as-constants source nil)
+                                             {:erased (or erased 0) :arity (or arity n)})))
+                                   specs)]
+                 (doseq [[{:keys [fn-name sym]} e] (map vector specs emitted)]
+                   (decl/register! (str fn-name) (update e :convention assoc :provenance :surface :sym sym)))
+                 (cond
+                   (= planned (conventions))
+                   (mapv (fn [{:keys [sym]} e]
+                           (intern (the-ns (symbol (namespace sym))) (symbol (name sym)) (:fn e))
+                           (:fn e))
+                         specs emitted)
+                 ;; each round only retains arguments (erased prefixes shrink): bounded
+                   (< round budget) (recur (inc round) budget)
+                   :else (throw (ex-info "a/mutual: the members' runtime conventions do not settle"
+                                         {:kind :codegen-error}))))))
+           (catch Throwable t
+             (doseq [sym fresh] (ns-unmap (the-ns (symbol (namespace sym))) (symbol (name sym))))
+             (throw t))))))))
+
+(defmacro mutual
+  "Lean `mutual … end` for structurally recursive functions: a block of a/defn forms (legacy
+   `[x :- T] Ret body` or metadata binders) whose recursion is structural over the types of one
+   inductive group, e.g. a mutual block or a nested type with its auxiliaries:
+     (a/mutual
+       (a/defn tree-size [t :- Tree] Nat (match t (leaf) 1 (node t f) (+ (tree-size t) (forest-size f) 1)))
+       (a/defn forest-size [f :- Forest] Nat (match f (nil) 0 (cons t f) (+ (tree-size t) (forest-size f)))))
+   A member is an a/defn with one body form; `^:lean` / `{:lean false}` on its name and the
+   namespace's `:ansatz/lean` choose its surface mode as for a/defn. Not supported in a block:
+   :termination-by, ^:partial, ^:check, Malli-signature (untyped) parameters."
+  [& defns]
+  (let [parsed
+        (mapv (fn [form]
+                (let [[head fn-name params & more] form
+                      _ (when-not (and (seq? form) ('#{defn a/defn ansatz.core/defn} head) (symbol? fn-name) (vector? params))
+                          (throw (ex-info (str "a/mutual expects a/defn forms, got " (pr-str (take 3 form)))
+                                          {:kind :clj/refused :form form})))
+                      meta? (metadata-params? params)
+                      ret (if meta? (binder-type fn-name) (first more))
+                      body-forms (if meta? more (rest more))
+                      _ (when (some #{:termination-by} body-forms)
+                          (throw (ex-info (str "a/mutual: :termination-by is not supported in a block (" fn-name ")")
+                                          {:kind :clj/refused :fn fn-name})))
+                      _ (when-not (= 1 (count body-forms))
+                          (throw (ex-info (str "Refused a/mutual member " fn-name ": a body with several forms")
+                                          {:kind :clj/refused :reason :multi-form-body :fn fn-name})))
+                      _ (when (some #(get (meta fn-name) %) [:partial :check])
+                          (throw (ex-info (str "a/mutual: ^:partial / ^:check are not supported in a block (" fn-name ")")
+                                          {:kind :clj/refused :fn fn-name})))
+                      clj-surface (cond (contains? (meta fn-name) :lean) (not (:lean (meta fn-name)))
+                                        (config/lean-namespace? *ns*) false
+                                        :else nil)
+                      nm (vary-meta fn-name dissoc :- :tag :lean)]
+                  {:name nm :params params :ret ret :body (first body-forms) :clj-surface clj-surface
+                   :sym (symbol (str (ns-name *ns*)) (str (decl/runtime-name nm)))}))
+              defns)
+        fns (gensym "fns")]
+    ;; (the Vars are interned at run time, so a block that fails leaves none behind)
+    `(let [~fns (define-mutual-verified '~parsed)]
+       ~(vec (map-indexed (fn [i {:keys [name sym]}]
+                            ;; (the name's metadata, e.g. ^:private, goes to the Var, as def does)
+                            `(intern (the-ns '~(symbol (namespace sym)))
+                                     (with-meta '~(symbol (clojure.core/name sym)) '~(dissoc (meta name) :line :column))
+                                     (tag-kernel-name (nth ~fns ~i) '~name '~sym)))
+                          parsed)))))
+
 (defmacro defn
   "Define a verified function. Types are METADATA on the binders and the name — the binding vector
    stays a normal Clojure vector, so typing composes (add types without reshaping the form):
@@ -3603,50 +3772,57 @@
    Parent field names come from the structure-registry
    (the parent was defined via `a/structure`). Skips any field the child overrides (its own
    projection wins) and the already-generated `to{PARENT}` projection. `n-params` = carrier arity."
-  [child-str parent-str to-field n-params]
-  (let [env0 (env)
-        child-name (name/from-string child-str)
-        parent-fields (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
-                              [parent-str :fields])
-        ci (env/lookup env0 child-name)
-        lvl-params (vec (.levelParams ^ConstantInfo ci))
-        lvl-levels (mapv lvl/param lvl-params)
-        ind-type (.type ^ConstantInfo ci)
-        param-types (loop [t ind-type i 0 acc []]
-                      (if (and (< i n-params) (e/forall? t))
-                        (recur (e/forall-body t) (inc i) (conj acc (e/forall-type t)))
-                        acc))
+  ([child-str parent-str to-field n-params] (add-inherited-accessors! child-str parent-str to-field n-params false))
+  ([child-str parent-str to-field n-params class?]
+   (let [env0 (env)
+         child-name (name/from-string child-str)
+         parent-fields (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
+                               [parent-str :fields])
+         ci (env/lookup env0 child-name)
+         lvl-params (vec (.levelParams ^ConstantInfo ci))
+         lvl-levels (mapv lvl/param lvl-params)
+         ind-type (.type ^ConstantInfo ci)
+         param-types (loop [t ind-type i 0 acc []]
+                       (if (and (< i n-params) (e/forall? t))
+                         (recur (e/forall-body t) (inc i) (conj acc (e/forall-type t)))
+                         acc))
+        ;; the parameters' binder kinds (an instance parameter stays instance-implicit)
+         param-infos (loop [t ind-type i 0 acc []]
+                       (if (and (< i n-params) (e/forall? t))
+                         (recur (e/forall-body t) (inc i)
+                                (conj acc (meta-structure/projection-binder-info (e/forall-info t) class?)))
+                         acc))
         ;; Self's type: CHILD p…, at depth n-params (self not yet bound) → param i = bvar(n-params-i-1)
-        ind-applied (reduce (fn [a i] (e/app a (e/bvar (- n-params i 1))))
-                            (e/const' child-name lvl-levels) (range n-params))
+         ind-applied (reduce (fn [a i] (e/app a (e/bvar (- n-params i 1))))
+                             (e/const' child-name lvl-levels) (range n-params))
         ;; Inside (λ {params} (self) => BODY): self = bvar 0, param i = bvar(n-params - i)
-        param-bvar (fn [i] (e/bvar (- n-params i)))
+         param-bvar (fn [i] (e/bvar (- n-params i)))
         ;; CHILD.to{PARENT} params self  : PARENT p…
-        to-name (name/from-string (str child-str "." to-field))
-        to-app (e/app (reduce (fn [a i] (e/app a (param-bvar i)))
-                              (e/const' to-name lvl-levels)
-                              (range n-params))
-                      (e/bvar 0))
+         to-name (name/from-string (str child-str "." to-field))
+         to-app (e/app (reduce (fn [a i] (e/app a (param-bvar i)))
+                               (e/const' to-name lvl-levels)
+                               (range n-params))
+                       (e/bvar 0))
         ;; The subobject's type `PARENT args` (`Child α extends Parent (List α)` gives
         ;; `Parent (List α)`): its arguments and levels, read off the projection's own type under
         ;; the binders {params} (self), whose bvars are the ones inside the accessor body.
-        [parent-head parent-args] (e/get-app-fn-args
-                                   (loop [t (.type ^ConstantInfo (env/lookup! env0 to-name)) k 0]
-                                     (if (<= k n-params) (recur (e/forall-body t) (inc k)) t)))]
-    (doseq [f parent-fields
-            :let [child-f (name/from-string (str child-str "." f))]
-            :when (not (env/lookup (env) child-f))]
-      (let [parent-f (reduce e/app (e/const' (name/from-string (str parent-str "." f))
-                                             (e/const-levels parent-head))
-                             parent-args)
-            body (e/app parent-f to-app)
-            val  (e/lam "self" ind-applied body :default)
-            val  (loop [i (dec n-params) b val]
-                   (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b :implicit))))
-            ty   (tc/infer-type (tc/mk-tc-state (env)) val)
-            cidef (env/mk-def child-f lvl-params ty val :hints :abbrev)]
-        (reset! @(requiring-resolve 'ansatz.core/ansatz-env)
-                (env/check-constant (env) cidef))))))
+         [parent-head parent-args] (e/get-app-fn-args
+                                    (loop [t (.type ^ConstantInfo (env/lookup! env0 to-name)) k 0]
+                                      (if (<= k n-params) (recur (e/forall-body t) (inc k)) t)))]
+     (doseq [f parent-fields
+             :let [child-f (name/from-string (str child-str "." f))]
+             :when (not (env/lookup (env) child-f))]
+       (let [parent-f (reduce e/app (e/const' (name/from-string (str parent-str "." f))
+                                              (e/const-levels parent-head))
+                              parent-args)
+             body (e/app parent-f to-app)
+             val  (e/lam "self" ind-applied body :default)
+             val  (loop [i (dec n-params) b val]
+                    (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b (nth param-infos i)))))
+             ty   (tc/infer-type (tc/mk-tc-state (env)) val)
+             cidef (env/mk-def child-f lvl-params ty val :hints :abbrev)]
+         (reset! @(requiring-resolve 'ansatz.core/ansatz-env)
+                 (env/check-constant (env) cidef)))))))
 
 (clojure.core/defn rewrite-inherited-field-refs
   "Rewrite references to a parent's field names inside a child structure field-type form into
@@ -3766,11 +3942,16 @@
    Single inheritance only for now — multiple `:extends` parents are rejected."
   [type-name params & fields]
   (let [runtime-name (decl/runtime-name type-name)
-        ;; Consume leading option pairs (:in, :extends) in any order
+        ;; Consume leading option pairs (:in, :extends, :class, :deriving) in any order
         [opts fields] (loop [o {} fs fields]
-                        (if (and (keyword? (first fs)) (#{:in :extends :class} (first fs)))
+                        (if (and (keyword? (first fs)) (#{:in :extends :class :deriving} (first fs)))
                           (recur (assoc o (first fs) (second fs)) (drop 2 fs))
                           [o fs]))
+        ;; a trailing `:deriving [C …]`, as a/inductive (and Lean) write it
+        [opts fields] (let [fs (vec fields) n (count fs)]
+                        (if (and (>= n 2) (= :deriving (nth fs (- n 2))))
+                          [(assoc opts :deriving (nth fs (dec n))) (subvec fs 0 (- n 2))]
+                          [opts fields]))
         extends-form (:extends opts)
         _ (when (and extends-form (not (and (sequential? extends-form) (symbol? (first extends-form)))))
             (throw (ex-info "structure :extends expects a single (Parent carrier…) form; multiple inheritance not yet implemented"
@@ -3791,40 +3972,39 @@
         flat-fields (vec (mapcat identity field-specs))
         ;; Single constructor named 'mk'
         ctor-spec ['mk flat-fields]
-        before-sym (gensym "before")]
-    `(let [~before-sym @ansatz-env]
+        before-sym (gensym "before")
+        spec-sym (gensym "ctor-spec")]
+    `(let [~before-sym @ansatz-env
+           ;; the constructor spec, built once: define-inductive and the deriving handlers see the
+           ;; same one. When extending, inherited-field references in the new fields' types are
+           ;; rewritten to subobject projections at runtime (parent field names come from the
+           ;; registry, available once the parent is defined).
+           ~spec-sym ~(if extends-form
+                        `(let [pfields# (set (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
+                                                     [~(str parent-sym) :fields]))
+                               new-specs# (mapv (fn [[fn# ft#]]
+                                                  [fn# (rewrite-inherited-field-refs
+                                                        ft# pfields# '~parent-sym '~(vec (rest extends-form)) '~to-field)])
+                                                '~base-field-specs)]
+                           [(symbol "mk") (vec (mapcat identity (into [['~to-field '~extends-form]] new-specs#)))])
+                        `'~ctor-spec)]
        (do
-       ;; Define the inductive with single constructor. When extending, rewrite inherited-field
-       ;; references in the new fields' types to subobject projections at runtime (parent field
-       ;; names come from the registry, available once the parent is defined).
-         ~(if extends-form
-            `(let [pfields# (set (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
-                                         [~(str parent-sym) :fields]))
-                   new-specs# (mapv (fn [[fn# ft#]]
-                                      [fn# (rewrite-inherited-field-refs
-                                            ft# pfields# '~parent-sym '~(vec (rest extends-form)) '~to-field)])
-                                    '~base-field-specs)
-                   flat# (vec (mapcat identity (into [['~to-field '~extends-form]] new-specs#)))]
-               (inductive/define-inductive (env) ~(str type-name) '~params [[(symbol "mk") flat#]]
-                 ~@(when (:in opts) [:in `'~(:in opts)])
-                 ~@(when (:class opts) [:class? true])
-                 :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)))
-            `(inductive/define-inductive (env) ~(str type-name) '~params '~[ctor-spec]
-               ~@(when (:in opts) [:in `'~(:in opts)])
-               ~@(when (:class opts) [:class? true])
-               :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)))
+         (inductive/define-inductive (env) ~(str type-name) '~params [~spec-sym]
+           ~@(when (:in opts) [:in `'~(:in opts)])
+           ~@(when (:class opts) [:class? true])
+           :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs))
 
        ;; Lean Meta/Structure.lean:mkProjections threads named projections through
        ;; the constructor telescope, preserving them in dependent accessor types.
          (swap! ansatz-env meta-structure/mk-projections ~(str type-name)
                 ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)
-                ~(/ (count params) 2))
+                ~(/ (count params) 2) ~(boolean (:class opts)))
 
        ;; Inherited accessors for the embedded parent (Lean subobject `fromSubobject` access).
        ;; Runs after the projection loop so Child.to{Parent} exists.
          ~@(when extends-form
              [`(add-inherited-accessors! ~(str type-name) ~(str parent-sym)
-                                         ~(str to-field) ~(/ (count params) 2))])
+                                         ~(str to-field) ~(/ (count params) 2) ~(boolean (:class opts)))])
 
        ;; Lean: injectivity theorems for structures too (not for classes)
          ~@(when-not (:class opts)
@@ -3834,6 +4014,15 @@
 
        ;; Lean generates SizeOf for structures too (not for classes).
          ~@(when-not (:class opts) [`(wf-derive-sizeof! ~(str type-name))])
+
+       ;; `deriving` on a structure (Lean runs the handlers after the structure's declarations)
+         ~@(when-let [classes (:deriving opts)]
+             ;; (the handlers' documented ctor-specs: the structure's one constructor as declared;
+             ;; under :extends its parent is the leading `to<Parent>` field)
+             [`(reset! ansatz-env ((requiring-resolve 'ansatz.deriving/run-deriving!)
+                                   @ansatz-env ~(str type-name)
+                                   [~spec-sym]
+                                   '~classes))])
 
        ;; Lean's class extension is environment-local; ordinary structures are excluded.
          ~@(when (:class opts)
