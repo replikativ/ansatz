@@ -254,11 +254,14 @@
                                nf (.numFields c)
                  ;; the fields, then one IH per recursive field (the motive's own binder `y`
                  ;; must stay closed)
-                               k (count (filter #(let [t (u/infer-type ctx %)]
-                                                   (or (tc/is-def-eq @ctx t tp)
-                                                       (and (e/forall? (u/whnf ctx t))
-                                                            (let [[_ b] (u/forall-telescope ctx t)] (tc/is-def-eq @ctx b tp)))))
-                                                (first (u/forall-telescope ctx (u/instantiate-forall ctx (.type c) params) nf))))
+                               ;; (counted in its own scope: binders opened here are no local
+                               ;; instances for the synthesis below)
+                               k (scoped (fn []
+                                           (count (filter #(let [t (u/infer-type ctx %)]
+                                                             (or (tc/is-def-eq @ctx t tp)
+                                                                 (and (e/forall? (u/whnf ctx t))
+                                                                      (let [[_ b] (u/forall-telescope ctx t)] (tc/is-def-eq @ctx b tp)))))
+                                                          (first (u/forall-telescope ctx (u/instantiate-forall ctx (.type c) params) nf))))))
                                ys (open-minor m (+ nf k))
                                as (subvec ys 0 nf) ihs (subvec ys nf)
                                _ (doseq [[i a] (map-indexed vector as)]

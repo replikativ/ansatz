@@ -3796,28 +3796,27 @@
         flat-fields (vec (mapcat identity field-specs))
         ;; Single constructor named 'mk'
         ctor-spec ['mk flat-fields]
-        before-sym (gensym "before")]
-    `(let [~before-sym @ansatz-env]
+        before-sym (gensym "before")
+        spec-sym (gensym "ctor-spec")]
+    `(let [~before-sym @ansatz-env
+           ;; the constructor spec, built once: define-inductive and the deriving handlers see the
+           ;; same one. When extending, inherited-field references in the new fields' types are
+           ;; rewritten to subobject projections at runtime (parent field names come from the
+           ;; registry, available once the parent is defined).
+           ~spec-sym ~(if extends-form
+                        `(let [pfields# (set (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
+                                                     [~(str parent-sym) :fields]))
+                               new-specs# (mapv (fn [[fn# ft#]]
+                                                  [fn# (rewrite-inherited-field-refs
+                                                        ft# pfields# '~parent-sym '~(vec (rest extends-form)) '~to-field)])
+                                                '~base-field-specs)]
+                           [(symbol "mk") (vec (mapcat identity (into [['~to-field '~extends-form]] new-specs#)))])
+                        `'~ctor-spec)]
        (do
-       ;; Define the inductive with single constructor. When extending, rewrite inherited-field
-       ;; references in the new fields' types to subobject projections at runtime (parent field
-       ;; names come from the registry, available once the parent is defined).
-         ~(if extends-form
-            `(let [pfields# (set (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
-                                         [~(str parent-sym) :fields]))
-                   new-specs# (mapv (fn [[fn# ft#]]
-                                      [fn# (rewrite-inherited-field-refs
-                                            ft# pfields# '~parent-sym '~(vec (rest extends-form)) '~to-field)])
-                                    '~base-field-specs)
-                   flat# (vec (mapcat identity (into [['~to-field '~extends-form]] new-specs#)))]
-               (inductive/define-inductive (env) ~(str type-name) '~params [[(symbol "mk") flat#]]
-                 ~@(when (:in opts) [:in `'~(:in opts)])
-                 ~@(when (:class opts) [:class? true])
-                 :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)))
-            `(inductive/define-inductive (env) ~(str type-name) '~params '~[ctor-spec]
-               ~@(when (:in opts) [:in `'~(:in opts)])
-               ~@(when (:class opts) [:class? true])
-               :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)))
+         (inductive/define-inductive (env) ~(str type-name) '~params [~spec-sym]
+           ~@(when (:in opts) [:in `'~(:in opts)])
+           ~@(when (:class opts) [:class? true])
+           :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs))
 
        ;; Lean Meta/Structure.lean:mkProjections threads named projections through
        ;; the constructor telescope, preserving them in dependent accessor types.
@@ -3846,7 +3845,7 @@
              ;; under :extends its parent is the leading `to<Parent>` field)
              [`(reset! ansatz-env ((requiring-resolve 'ansatz.deriving/run-deriving!)
                                    @ansatz-env ~(str type-name)
-                                   '~[ctor-spec]
+                                   [~spec-sym]
                                    '~classes))])
 
        ;; Lean's class extension is environment-local; ordinary structures are excluded.

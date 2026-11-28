@@ -67,10 +67,20 @@
     (run '(ansatz.core/theorem df-pr [x :- DfPr y :- DfPr] (= Bool (Decidable.decide (= DfPr x y)) Bool.true) (rfl)))
     (is (some? (ci "df-pr"))))
   (testing "a leading :deriving on a structure; handlers get the structure's constructor spec"
-    (let [seen (atom nil)]
-      ((requiring-resolve 'ansatz.deriving/register-handler!) 'DfProbe (fn [env t specs] (reset! seen specs) env))
-      (run '(ansatz.core/structure DfQ [] :deriving [DfProbe] (x Nat)))
-      (is (= '[[mk [x Nat]]] @seen))))
+    (let [seen (atom nil)
+          registry @(requiring-resolve 'ansatz.deriving/handler-registry)
+          saved @registry]
+      (try
+        ((requiring-resolve 'ansatz.deriving/register-handler!) 'DfProbe (fn [env t specs] (reset! seen specs) env))
+        (run '(ansatz.core/structure DfQ [] :deriving [DfProbe] (x Nat)))
+        (is (= '[[mk [x Nat]]] @seen))
+        (testing "under :extends: the spec define-inductive got (inherited names rewritten)"
+          (run '(ansatz.core/structure DfPar [] (n Nat)))
+          (run '(ansatz.core/structure DfCh [] :extends (DfPar) :deriving [DfProbe] (v (Fin n))))
+          (let [[[_ fields]] @seen]
+            (is (= 'toDfPar (first fields)))
+            (is (not= '(Fin n) (nth fields 3)) "the field type refers to the subobject, not a free n")))
+        (finally (reset! registry saved)))))
   (testing "a mixed proof/data constructor compares the data only"
     (run '(ansatz.core/inductive DfMix [] (mk [n Nat h True]) :deriving [DecidableEq]))
     (is (decides "df-mix" '(= DfMix (DfMix.mk 1 True.intro) (DfMix.mk 2 True.intro)) 'Bool.false))))
