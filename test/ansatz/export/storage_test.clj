@@ -24,6 +24,14 @@
           (.delete child)))
       (.delete f))))
 
+(defn- rank-of
+  "The admission rank of the declaration rendered `s` (recorded failures carry ranks)."
+  [store-map branch s]
+  (first (keep-indexed (fn [i n] (when (= s (str n)) i)) (storage/load-decl-order-names store-map branch))))
+
+(defn- recorded [store-map branch s error]
+  {:name s :rank (or (rank-of store-map branch s) 999999) :error error})
+
 (defn- write-quot-ndjson! [path]
   (spit path
         (str "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"Quot\"}}\n"
@@ -216,12 +224,12 @@
                       pass rewrites them"
               (let [s1 (java.io.File. dir "verify-verify-test-s1.edn")
                     cp1 (clojure.edn/read-string (slurp s1))
-                    fake [{:name "Nat.add" :error "recorded"}]
+                    fake [(recorded store-map "verify-test" "Nat.add" "recorded")]
                     _ (spit s1 (pr-str (-> cp1 (assoc :error-names fake :errors 1)
                                            (assoc-in [:slices 0 :error-names] fake)
                                            (assoc-in [:slices 0 :errors] 1))))
                     _ (spit (java.io.File. dir "verify-verify-test.edn")
-                            (pr-str (assoc merged :error-names [{:name "Nat.zero" :error "stale"}] :errors 1)))
+                            (pr-str (assoc merged :error-names [(recorded store-map "verify-test" "Nat.zero" "stale")] :errors 1)))
                     cp (#'storage/read-checkpoint store-map "verify-test")
                     r (storage/reverify-errors! store-map "verify-test")
                     after1 (clojure.edn/read-string (slurp s1))
@@ -303,10 +311,8 @@
           (let [r0 (storage/verify-corpus! store-map "verify-test" :workers 1 :checkpoint-every 3)
                 f (java.io.File. dir "verify-verify-test.edn")
                 cp (clojure.edn/read-string (slurp f))
-                fake [{:name "Nat.succ" :error "recorded"}
-                      {:name "Nat.rec" :error "recorded"}
-                      {:name "Nat.add" :error "recorded"}
-                      {:name "NoSuch.decl" :error "recorded"}]
+                fake (mapv #(recorded store-map "verify-test" % "recorded")
+                           ["Nat.succ" "Nat.rec" "Nat.add" "NoSuch.decl"])
                 cp' (-> cp
                         (assoc :error-names fake :errors 4 :ok (- (:total cp) 4))
                         (assoc-in [:slices 0 :error-names] fake)
@@ -321,7 +327,7 @@
               (is (= ["NoSuch.decl"] (mapv :name (:still-failing r))))
               (is (= 1 (:errors after)))
               (is (= ["NoSuch.decl"] (mapv :name (:error-names after))))
-              (is (re-find #"not found" (:error (first (:error-names after)))))
+              (is (re-find #"No declaration at that rank" (:error (first (:error-names after)))))
               (is (= 1 (get-in after [:slices 0 :errors])))
               (is (= (:total after) (+ (:ok after) (:errors after)))
                   "a fixed entry counts as verified")))
@@ -416,7 +422,8 @@
         (let [_ (storage/verify-corpus! store-map "verify-test" :workers 1)
               f (java.io.File. dir "verify-verify-test.edn")
               cp (clojure.edn/read-string (slurp f))
-              fake [{:name "Nat.add" :error "recorded"} {:name "Nat.succ" :error "recorded"}]
+              fake [(recorded store-map "verify-test" "Nat.add" "recorded")
+                    (recorded store-map "verify-test" "Nat.succ" "recorded")]
               _ (spit f (pr-str (-> cp (assoc :error-names fake :errors 2 :ok (- (:total cp) 2))
                                     (assoc-in [:slices 0 :error-names] fake)
                                     (assoc-in [:slices 0 :errors] 2)

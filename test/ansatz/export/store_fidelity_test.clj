@@ -3,11 +3,18 @@
    levels), wide record fields, and checkpoints bound to the input and the admission rules."
   (:require [clojure.test :refer [deftest testing is]]
             [clojure.java.io :as io]
+            [clojure.edn :as edn]
+            [clojure.string]
+            [konserve.core :as k]
             [ansatz.export.storage :as storage]
             [ansatz.export.parser :as parser]
             [ansatz.export.codec :as codec]
             [ansatz.kernel.env :as env]
-            [ansatz.kernel.name :as name])
+            [ansatz.kernel.name :as name]
+            [ansatz.kernel.expr :as e]
+            [ansatz.meta.fvar-subst :as fvar-subst]
+            [ansatz.import :as imp]
+            [ansatz.proof-cache :as proof-cache])
   (:import [ansatz.kernel Name Level Expr ExprStore LeanExprKey TypeChecker]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
@@ -69,18 +76,20 @@
 (defn- n [s] (name/from-string s))
 (defn- same? [^Expr a ^Expr b] (.equals (LeanExprKey. a) (LeanExprKey. b)))
 
-(defn- with-imported [f]
-  (let [dir (temp-dir) file (io/file dir "fidelity.ndjson") store (io/file dir "store")]
-    (try
-      (spit file ndjson)
-      (let [sm (storage/open-store (.getPath store))]
-        (try (storage/import-ndjson-streaming! sm (.getPath file) "lib"
-                                               :log-file (.getPath (io/file dir "import.log")))
-             (finally (storage/close-store sm))))
-      (let [sm (storage/open-store (.getPath store))]
-        (try (f sm (parser/parse-ndjson-file (.getPath file)))
-             (finally (storage/close-store sm))))
-      (finally (delete-tree! dir)))))
+(defn- with-imported
+  ([f] (with-imported ndjson f))
+  ([text f]
+   (let [dir (temp-dir) file (io/file dir "fidelity.ndjson") store (io/file dir "store")]
+     (try
+       (spit file text)
+       (let [sm (storage/open-store (.getPath store))]
+         (try (storage/import-ndjson-streaming! sm (.getPath file) "lib"
+                                                :log-file (.getPath (io/file dir "import.log")))
+              (finally (storage/close-store sm))))
+       (let [sm (storage/open-store (.getPath store))]
+         (try (f sm (parser/parse-ndjson-file (.getPath file)))
+              (finally (storage/close-store sm))))
+       (finally (delete-tree! dir))))))
 
 (deftest names-that-render-alike-stay-distinct
   (is (= "a.b" (str one-component-ab) (str two-component-ab)))
@@ -180,3 +189,84 @@
   (testing "raw level constructors do not normalize"
     (is (= Level/MAX (.tag (Level/maxRaw Level/ZERO_LEVEL (Level/param (n "u"))))))
     (is (= Level/IMAX (.tag (Level/imaxRaw (Level/param (n "u")) Level/ZERO_LEVEL))))))
+
+;; ------------------------------------------------------------------ verification bookkeeping
+
+(def ^:private second-ab-fails
+  ;; the two-component a.b (rank 1) names an undeclared universe; the one-component «a.b»
+  ;; (rank 0) is fine — both render "a.b"
+  (-> ndjson
+      (clojure.string/replace "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":3,\"type\":0}}"
+                              "{\"axiom\":{\"isUnsafe\":false,\"levelParams\":[],\"name\":3,\"type\":8}}")))
+
+(defn- checkpoint [sm] (edn/read-string (slurp (io/file (:path sm) "verify-lib.edn"))))
+
+(deftest a-retry-keeps-the-failure-of-the-declaration-that-failed
+  (with-imported second-ab-fails
+    (fn [sm _]
+      (let [r (storage/verify-corpus! sm "lib" :workers 1)
+            failed (set (map (juxt :name :rank) (:error-names r)))]
+        (is (contains? failed ["a.b" 1]) "the second a.b failed, recorded by its rank")
+        (let [retry (storage/reverify-errors! sm "lib")]
+          (is (not (some #{"a.b"} (:fixed retry))) "the retry checked rank 1, not the first a.b")
+          (is (contains? (set (map :rank (:error-names (checkpoint sm)))) 1)))))))
+
+(deftest checkpoints-name-the-admission-order
+  (with-imported
+    (fn [sm _]
+      (storage/verify-corpus! sm "lib" :workers 1)
+      (let [store (:store sm)
+            meta (storage/store-get store [:branches "lib"])
+            order (storage/load-decl-order-names sm "lib")
+            ;; same roots, same total: only the order differs
+            reordered (vec (concat [(second order) (first order)] (drop 2 order)))]
+        (storage/store-put store [:branches "lib"]
+                           (merge meta (#'storage/publish-decl-order! store reordered)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot be resumed"
+                              (storage/verify-corpus! sm "lib" :workers 1)))))))
+
+(deftest the-admission-order-is-complete-or-refused
+  (with-imported
+    (fn [sm _]
+      (let [store (:store sm)
+            meta (storage/store-get store [:branches "lib"])]
+        (testing "a fork shares the order"
+          (storage/fork-branch sm "lib" "fork")
+          (is (= (storage/load-decl-order-names sm "lib") (storage/load-decl-order-names sm "fork")))
+          (is (= 9 (:total (storage/verify-corpus! sm "fork" :workers 1)))))
+        (testing "a legacy order (keyed by its branch) is read from the source after a fork"
+          (k/assoc store [:decl-order "legacy" 0] (mapv str (storage/load-decl-order-names sm "lib")) {:sync? true})
+          (storage/store-put store [:branches "legacy"]
+                             (-> meta (dissoc :decl-order-digests) (assoc :decl-order-chunks 1)))
+          (storage/fork-branch sm "legacy" "legacy-fork")
+          (is (= 9 (count (storage/load-decl-order-names sm "legacy-fork")))))
+        (testing "a missing chunk is an error, not a shorter corpus"
+          (k/dissoc store [:decl-order-chunk (first (:decl-order-digests meta))] {:sync? true})
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"chunk missing"
+                                (storage/prepare-verify sm "lib" :log-file "/dev/null"))))
+        (testing "an order shorter than the branch's declaration count is refused"
+          (storage/store-put store [:branches "short"]
+                             (-> meta (dissoc :decl-order-digests :decl-order-total) (assoc :decl-order-chunks 1
+                                                                                            :decl-order-branch "short")))
+          (k/assoc store [:decl-order "short" 0] (vec (take 5 (map str (storage/load-decl-order-names sm "legacy"))))
+                   {:sync? true})
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"length differs"
+                                (storage/prepare-verify sm "short" :log-file "/dev/null"))))))))
+
+(deftest slice-checkpoints-merge-only-when-they-agree-and-cover
+  (with-imported
+    (fn [sm _]
+      (storage/verify-corpus! sm "lib" :workers 2 :slice 0)
+      (storage/verify-corpus! sm "lib" :workers 2 :slice 1)
+      (let [read #(#'storage/read-checkpoint sm "lib")
+            s1 (io/file (:path sm) "verify-lib-s1.edn")
+            good (slurp s1)]
+        (is (:done? (read)))
+        (doseq [[label change] [["mixed rules" #(assoc % :admission-rules "older")]
+                                ["mixed roots" #(assoc % :store-roots ["x" "y" "z" "w"])]]]
+          (spit s1 (pr-str (change (edn/read-string good))))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"different inputs" (read)) label))
+        (io/delete-file s1)
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not cover" (read)) "a missing slice")))))
+
+;; ------------------------------------------------------------------ the rest of the review
