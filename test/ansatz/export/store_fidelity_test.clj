@@ -270,3 +270,13 @@
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not cover" (read)) "a missing slice")))))
 
 ;; ------------------------------------------------------------------ the rest of the review
+
+(deftest rebuilt-lets-keep-nondep
+  (let [prop (Expr/sort Level/ZERO_LEVEL false)
+        lt (Expr/mkLet (n "x") prop (Expr/fvar 1) (Expr/bvar 0) true)]
+    (testing "a traversal that changes a child rebuilds the let with its flag"
+      (is (.isLetNondep ^Expr (fvar-subst/apply {1 prop} lt))))
+    (testing "the proof cache declines a statement it cannot write"
+      (binding [proof-cache/*dir* (str (temp-dir))]
+        (is (nil? (proof-cache/entry-key (n "t") lt [] [])))
+        (is (some? (proof-cache/entry-key (n "t") (Expr/mkLet (n "x") prop prop (Expr/bvar 0) false) [] [])))))))

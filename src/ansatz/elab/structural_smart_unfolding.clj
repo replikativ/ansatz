@@ -79,7 +79,7 @@
                 :let (let [value (visit (e/let-value x))
                            l (u/local-decl ctx (e/let-name x) (e/let-type x))
                            body (visit (e/instantiate1 (e/let-body x) l))]
-                       (e/let' (e/let-name x) (e/let-type x) value (e/abstract1 body (e/fvar-id l))))
+                       (e/update-let x (e/let-type x) value (e/abstract1 body (e/fvar-id l))))
                 :mdata (e/mdata (e/mdata-data x) (visit (e/mdata-expr x)))
                 :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (visit (e/proj-struct x)))
                 :app (let [process-app (fn []

@@ -618,7 +618,7 @@
                                             (identical? v (e/let-value expr))
                                             (identical? b (e/let-body expr)))
                                      expr
-                                     (e/let' (e/let-name expr) t v b)))
+                                     (e/update-let expr t v b)))
                             :mdata (let [x (go (e/mdata-expr expr))]
                                      (if-let [fvar-ids (::abstract-fvars (e/mdata-data expr))]
                                      ;; Abstract only once every mvar inside is
@@ -1854,7 +1854,7 @@
                                 :app (e/app (go (e/app-fn x)) (go (e/app-arg x)))
                                 :lam (e/lam (e/lam-name x) (go (e/lam-type x)) (go (e/lam-body x)) (e/lam-info x))
                                 :forall (e/forall' (e/forall-name x) (go (e/forall-type x)) (go (e/forall-body x)) (e/forall-info x))
-                                :let (e/let' (e/let-name x) (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
+                                :let (e/update-let x (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
                                 :mdata (e/mdata (e/mdata-data x) (go (e/mdata-expr x)))
                                 :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (go (e/proj-struct x)))
                                 x)]
@@ -1897,7 +1897,7 @@
                                 :app (e/app (go (e/app-fn x)) (go (e/app-arg x)))
                                 :lam (e/lam (e/lam-name x) (go (e/lam-type x)) (go (e/lam-body x)) (e/lam-info x))
                                 :forall (e/forall' (e/forall-name x) (go (e/forall-type x)) (go (e/forall-body x)) (e/forall-info x))
-                                :let (e/let' (e/let-name x) (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
+                                :let (e/update-let x (go (e/let-type x)) (go (e/let-value x)) (go (e/let-body x)))
                                 :mdata (e/mdata (e/mdata-data x) (go (e/mdata-expr x)))
                                 :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (go (e/proj-struct x)))
                                 x)]

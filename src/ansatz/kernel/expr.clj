@@ -72,6 +72,12 @@
   ([name ^Expr type ^Expr value ^Expr body nondep]
    (Expr/mkLet name type value body (boolean nondep))))
 
+(defn update-let
+  "Lean's update_let: the let `e` (its name and nondep flag) over new children; `e` itself when
+   they are unchanged. Use it to rebuild an existing let, never let' (which clears nondep)."
+  [^Expr e ^Expr type ^Expr value ^Expr body]
+  (Expr/updateLet e type value body))
+
 (defn let-nondep?
   "Lean's `nondep` flag of a let."
   [^Expr e]

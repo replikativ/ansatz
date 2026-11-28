@@ -148,7 +148,7 @@
                      scope' (cond-> (conj scope [id t])
                               (#{"Nat" "Int"} tn) (with-facts [(eq-at (if (= tn "Nat") NAT INT) (e/fvar id) v)]))
                      body (walk (e/instantiate1 (e/let-body x) (e/fvar id)) scope')]
-                 (e/let' (e/let-name x) t v (e/abstract-many body [id])))
+                 (e/update-let x t v (e/abstract-many body [id])))
 
                :app
                (let [[h as] (e/get-app-fn-args x)

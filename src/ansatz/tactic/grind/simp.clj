@@ -47,7 +47,7 @@
                              :app (reduce e/app a (rest changed))
                              :lam (e/lam (e/lam-name node) a b (e/lam-info node))
                              :forall (e/forall' (e/forall-name node) a b (e/forall-info node))
-                             :let (e/let' (e/let-name node) a b c)
+                             :let (e/update-let node a b c)
                              :proj (e/proj (e/proj-type-name node) (e/proj-idx node) a)
                              :mdata (e/mdata (e/mdata-data node) a) node))]
             (.put cache node (post result))

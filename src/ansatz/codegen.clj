@@ -693,8 +693,8 @@
                     (walk (step v))
                     (reduce e/app (walk h) (map walk as))))
                 (e/let? expr)
-                (e/let' (e/let-name expr) (e/let-type expr)
-                        (walk (e/let-value expr)) (walk (e/let-body expr)))
+                (e/update-let expr (e/let-type expr)
+                              (walk (e/let-value expr)) (walk (e/let-body expr)))
                 :else expr))]
       (walk (step expr)))))
 
@@ -797,7 +797,7 @@
         :app    (e/app (coll (e/app-fn expr)) (coll (e/app-arg expr)))
         :lam    (e/lam (e/lam-name expr) (coll (e/lam-type expr)) (coll (e/lam-body expr)) (e/lam-info expr))
         :forall (e/forall' (e/forall-name expr) (coll (e/forall-type expr)) (coll (e/forall-body expr)) (e/forall-info expr))
-        :let    (e/let' (e/let-name expr) (coll (e/let-type expr)) (coll (e/let-value expr)) (coll (e/let-body expr)))
+        :let    (e/update-let expr (coll (e/let-type expr)) (coll (e/let-value expr)) (coll (e/let-body expr)))
         :proj   (e/proj (e/proj-type-name expr) (e/proj-idx expr) (coll (e/proj-struct expr)))
         expr))))
 

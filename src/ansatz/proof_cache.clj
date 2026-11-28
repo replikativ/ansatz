@@ -162,7 +162,10 @@
           2 [(obj-ref e (.o0 x)) (mapv #(level-id e %) (seq (.o1 x)))]
           3 [(cid (.o0 x)) (cid (.o1 x))]
           (4 5) [(obj-ref e (.o0 x)) (cid (.o1 x)) (cid (.o2 x)) (obj-ref e (.o3 x))]
-          6 [(obj-ref e (.o0 x)) (cid (.o1 x)) (cid (.o2 x)) (cid (.o3 x))]
+          6 (if (.isLetNondep x)
+              ;; the record has no nondep flag: decline rather than drop it
+              (throw (ex-info "proof-cache: a nondep let it does not write" {:tag t}))
+              [(obj-ref e (.o0 x)) (cid (.o1 x)) (cid (.o2 x)) (cid (.o3 x))])
           7 (str (.o0 x))
           8 (.o0 x)
           10 [(obj-ref e (.o0 x)) (.longVal x) (cid (.o1 x))]
@@ -237,8 +240,9 @@
                   (case t
                     0 Level/ZERO_LEVEL
                     1 (Level/succ (lvl (.readInt in)))
-                    2 (let [a (lvl (.readInt in))] (Level/max a (lvl (.readInt in))))
-                    3 (let [a (lvl (.readInt in))] (Level/imax a (lvl (.readInt in))))
+                    ;; as written: raw, so an imported unnormalized level round-trips
+                    2 (let [a (lvl (.readInt in))] (Level/maxRaw a (lvl (.readInt in))))
+                    3 (let [a (lvl (.readInt in))] (Level/imaxRaw a (lvl (.readInt in))))
                     4 (Level/param (read-obj in names))))
             (recur thms))
           r-expr

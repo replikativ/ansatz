@@ -157,7 +157,7 @@
                                          (identical? v (e/let-value expr))
                                          (identical? b (e/let-body expr)))
                                   expr
-                                  (e/let' (e/let-name expr) t v b)))
+                                  (e/update-let expr t v b)))
                 (e/mdata? expr) (let [x (go (e/mdata-expr expr))]
                                   (if (identical? x (e/mdata-expr expr))
                                     expr
