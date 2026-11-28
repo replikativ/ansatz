@@ -2264,7 +2264,9 @@
         [head args] (e/get-app-fn-args expr)]
     (when (and (e/const? head) (seq args))
       (when-let [ci (env/lookup env (e/const-name head))]
-        (when-let [v (and (= 0 (.hints ^ConstantInfo ci)) (.getValue ^ConstantInfo ci))]   ; reducible (abbrev) def
+        ;; a reducible (abbrev) DEFINITION; a proof-field projection is a theorem (Lean's
+        ;; unfoldDefinition? excludes theorems)
+        (when-let [v (and (env/def? ci) (= 0 (.hints ^ConstantInfo ci)) (.getValue ^ConstantInfo ci))]
           (loop [body v np 0]
             (cond
               (e/lam? body) (recur (e/lam-body body) (inc np))
