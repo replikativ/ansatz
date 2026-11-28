@@ -1,0 +1,147 @@
+(ns ansatz.mutual-structural-fns-test
+  "Lean `mutual … end` for structurally recursive functions (a/mutual): every function is its
+   type's brecOn with the block's motives and functionals. Lean parity:
+   test/lean-parity/dsl/mutual_structural_fns.lean."
+  (:require [clojure.test :refer [deftest testing is use-fixtures]]
+            [ansatz.test-env :as test-env]
+            [ansatz.fixtures :as fixtures]
+            [ansatz.core :as a]
+            [ansatz.inductive :as ind]
+            [ansatz.kernel.env :as env]
+            [ansatz.kernel.expr :as e]
+            [ansatz.kernel.name :as name]))
+
+(defn- with-env [f]
+  (reset! a/ansatz-env @test-env/bundled-init-env)
+  (binding [a/*verbose* false *ns* (the-ns 'ansatz.mutual-structural-fns-test)]
+    (ind/define-mutual-inductive (a/env) []
+      [["MsTree" [['leaf []] ['node '[t MsTree f MsForest]]]]
+       ["MsForest" [['nil []] ['cons '[t MsTree f MsForest]]]]])
+    (eval '(ansatz.core/inductive MsRose [] (node [cs (List MsRose)])))
+    (f)))
+
+(use-fixtures :once fixtures/isolated-session with-env)
+
+(defn- ci [n] (env/lookup (a/env) (name/from-string n)))
+(defn- run [form] (binding [a/*verbose* false *ns* (the-ns 'ansatz.mutual-structural-fns-test)] (eval form)))
+
+(deftest a-mutual-block-over-a-mutual-inductive
+  (run '(ansatz.core/mutual
+         (ansatz.core/defn ms-tsize [t :- MsTree] Nat
+           (match t (MsTree.leaf) 1 (MsTree.node t f) (+ (+ (ms-tsize t) (ms-fsize f)) 1)))
+         (ansatz.core/defn ms-fsize [f :- MsForest] Nat
+           (match f (MsForest.nil) 0 (MsForest.cons t f) (+ (ms-tsize t) (ms-fsize f))))))
+  (testing "each function is its type's brecOn (Lean: fun x => x.brecOn Tree.size._f Forest.size._f)"
+    (is (re-find #"MsTree\.brecOn" (e/->string (.value (ci "ms-tsize")))))
+    (is (re-find #"MsForest\.brecOn" (e/->string (.value (ci "ms-fsize"))))))
+  (testing "the kernel computes them"
+    (run '(ansatz.core/theorem ms-tsize-3 []
+                               (= Nat (ms-tsize (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3) (rfl)))
+    (is (some? (ci "ms-tsize-3"))))
+  (testing "constructor equations for both functions, the sibling a constant on the right"
+    (doseq [n ["ms-tsize.eq_1" "ms-tsize.eq_2" "ms-fsize.eq_1" "ms-fsize.eq_2"]]
+      (is (some? (ci n)) n))
+    (is (re-find #"ms-tsize" (e/->string (.type (ci "ms-fsize.eq_2"))))))
+  (testing "both members record the block (Lean: all = [Tree.size, Forest.size])"
+    (is (= ["ms-tsize" "ms-fsize"] (mapv str (.all (ci "ms-tsize")))))
+    (is (= ["ms-tsize" "ms-fsize"] (mapv str (.all (ci "ms-fsize"))))))
+  (testing "the runtime is direct mutual recursion"
+    (run '(ansatz.core/defn ms-ex [u :- Nat] MsTree
+            (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))))
+    (is (= 3 ((resolve 'ansatz.mutual-structural-fns-test/ms-tsize)
+              ((resolve 'ansatz.mutual-structural-fns-test/ms-ex) 0))))))
+
+(deftest a-mutual-block-over-a-nested-inductive
+  (run '(ansatz.core/mutual
+         (ansatz.core/defn ms-rcount [r :- MsRose] Nat
+           (match r (MsRose.node cs) (+ (ms-lcount cs) 1)))
+         (ansatz.core/defn ms-lcount [cs :- (List MsRose)] Nat
+           (match cs (List.nil) 0 (List.cons c cs) (+ (ms-rcount c) (ms-lcount cs))))))
+  (testing "the list auxiliary's brecOn_1 (Lean: Rose.brecOn_1 x Rose.count._f countList._f)"
+    (is (re-find #"MsRose\.brecOn_1" (e/->string (.value (ci "ms-lcount"))))))
+  (run '(ansatz.core/theorem ms-rcount-3 []
+                             (= Nat (ms-rcount (MsRose.node (List.cons (MsRose.node List.nil) (List.cons (MsRose.node List.nil) List.nil)))) 3)
+                             (rfl)))
+  (is (some? (ci "ms-rcount-3"))))
+
+(deftest a-varying-argument
+  (run '(ansatz.core/mutual
+         (ansatz.core/defn ms-tdepth [t :- MsTree d :- Nat] Nat
+           (match t (MsTree.leaf) d (MsTree.node t f) (Nat.max (ms-tdepth t (+ d 1)) (ms-fdepth f (+ d 1)))))
+         (ansatz.core/defn ms-fdepth [f :- MsForest d :- Nat] Nat
+           (match f (MsForest.nil) d (MsForest.cons t f) (Nat.max (ms-tdepth t d) (ms-fdepth f d))))))
+  (run '(ansatz.core/theorem ms-tdepth-1 []
+                             (= Nat (ms-tdepth (MsTree.node MsTree.leaf MsForest.nil) 0) 1) (rfl)))
+  (is (some? (ci "ms-tdepth-1"))))
+
+(deftest a-non-structural-call-is-rejected
+  (let [before (a/env)
+        msg (try (run '(ansatz.core/mutual
+                        (ansatz.core/defn ms-bad-t [t :- MsTree] Nat
+                          (match t (MsTree.leaf) 0 (MsTree.node u f) (ms-bad-f (MsForest.cons u f))))
+                        (ansatz.core/defn ms-bad-f [f :- MsForest] Nat
+                          (match f (MsForest.nil) 0 (MsForest.cons t g) (ms-bad-f g)))))
+                 nil
+                 (catch Throwable ex (ex-message (last (take-while some? (iterate ex-cause ex))))))]
+    (is (re-find #"below dictionary" (str msg)))
+    (is (identical? before (a/env)) "nothing of the block is published")))
+
+(deftest review-cases
+  (testing "a result that is itself a product is not a dictionary"
+    (let [before (a/env)
+          msg (try (run '(ansatz.core/mutual
+                          (ansatz.core/defn ms-pt [t :- MsTree] (Prod Nat Nat)
+                            (match t (MsTree.leaf) (Prod.mk 0 0)
+                                   (MsTree.node u f) (Prod.mk (ms-pf MsForest.nil) 0)))
+                          (ansatz.core/defn ms-pf [f :- MsForest] Nat
+                            (match f (MsForest.nil) 1 (MsForest.cons t g) (ms-pf g)))))
+                   nil
+                   (catch Throwable ex (ex-message (last (take-while some? (iterate ex-cause ex))))))]
+      (is (re-find #"below dictionary|structural|terminat" (str msg)))
+      (is (identical? before (a/env)))
+      (is (nil? (resolve 'ansatz.mutual-structural-fns-test/ms-pt)) "no Var is left behind")))
+  (testing "an implicit argument passed through a sibling keeps one runtime convention"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-ot [t :- MsTree o :- Nat] Nat
+             (match t (MsTree.leaf) o (MsTree.node u f) (ms-of f o)))
+           (ansatz.core/defn ms-of [f :- MsForest o :- Nat] Nat
+             (match f (MsForest.nil) o (MsForest.cons t g) (+ (ms-ot t o) (ms-of g o))))))
+    (run '(ansatz.core/theorem ms-ot-4 []
+                               (= Nat (ms-ot (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil)) 2) 4) (rfl)))
+    (is (some? (ci "ms-ot-4")))
+    (run '(ansatz.core/defn ms-ex2 [u :- Nat] MsTree
+            (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))))
+    (is (= 4 ((resolve 'ansatz.mutual-structural-fns-test/ms-ot)
+              ((resolve 'ansatz.mutual-structural-fns-test/ms-ex2) 0) 2))))
+  (testing "dotted names: the sibling is called through its escaped Var"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn MsTree.cnt [t :- MsTree] Nat
+             (match t (MsTree.leaf) 1 (MsTree.node u f) (+ (MsTree.cnt u) (MsForest.cnt f))))
+           (ansatz.core/defn MsForest.cnt [f :- MsForest] Nat
+             (match f (MsForest.nil) 0 (MsForest.cons t g) (+ (MsTree.cnt t) (MsForest.cnt g))))))
+    (is (= 2 ((resolve 'ansatz.mutual-structural-fns-test/MsTree$dot$cnt)
+              ((resolve 'ansatz.mutual-structural-fns-test/ms-ex2) 0)))))
+  (testing "a member with several body forms is refused"
+    (is (thrown? Exception
+                 (macroexpand '(ansatz.core/mutual
+                                (ansatz.core/defn ms-bad [t :- MsTree] Nat 0 1)))))))
+
+(deftest verification-cases
+  (testing "positional typed binders [t MsTree] are accepted"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-pos-t [t MsTree] Nat (match t (MsTree.leaf) 1 (MsTree.node u f) (ms-pos-f f)))
+           (ansatz.core/defn ms-pos-f [f MsForest] Nat (match f (MsForest.nil) 0 (MsForest.cons t g) (ms-pos-t t)))))
+    (is (some? (ci "ms-pos-t"))))
+  (testing "duplicate runtime symbols are refused before anything is installed"
+    (let [before (a/env)]
+      (is (thrown-with-msg? Exception #"share a runtime symbol"
+                            (a/define-mutual-verified
+                              [{:name 'ms-d1 :params '[t :- MsTree] :ret 'Nat :body '0 :sym 'ansatz.mutual-structural-fns-test/ms-dup}
+                               {:name 'ms-d2 :params '[f :- MsForest] :ret 'Nat :body '0 :sym 'ansatz.mutual-structural-fns-test/ms-dup}])))
+      (is (identical? before (a/env)))
+      (is (nil? (resolve 'ansatz.mutual-structural-fns-test/ms-dup)))))
+  (testing "a private member's Var is private"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ^:private ms-priv-t [t :- MsTree] Nat (match t (MsTree.leaf) 1 (MsTree.node u f) (ms-priv-f f)))
+           (ansatz.core/defn ms-priv-f [f :- MsForest] Nat (match f (MsForest.nil) 0 (MsForest.cons t g) (ms-priv-t t)))))
+    (is (:private (meta (resolve 'ansatz.mutual-structural-fns-test/ms-priv-t))))))
