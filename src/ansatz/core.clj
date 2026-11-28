@@ -3603,56 +3603,57 @@
    Parent field names come from the structure-registry
    (the parent was defined via `a/structure`). Skips any field the child overrides (its own
    projection wins) and the already-generated `to{PARENT}` projection. `n-params` = carrier arity."
-  [child-str parent-str to-field n-params]
-  (let [env0 (env)
-        child-name (name/from-string child-str)
-        parent-fields (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
-                              [parent-str :fields])
-        ci (env/lookup env0 child-name)
-        lvl-params (vec (.levelParams ^ConstantInfo ci))
-        lvl-levels (mapv lvl/param lvl-params)
-        ind-type (.type ^ConstantInfo ci)
-        param-types (loop [t ind-type i 0 acc []]
-                      (if (and (< i n-params) (e/forall? t))
-                        (recur (e/forall-body t) (inc i) (conj acc (e/forall-type t)))
-                        acc))
+  ([child-str parent-str to-field n-params] (add-inherited-accessors! child-str parent-str to-field n-params false))
+  ([child-str parent-str to-field n-params class?]
+   (let [env0 (env)
+         child-name (name/from-string child-str)
+         parent-fields (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
+                               [parent-str :fields])
+         ci (env/lookup env0 child-name)
+         lvl-params (vec (.levelParams ^ConstantInfo ci))
+         lvl-levels (mapv lvl/param lvl-params)
+         ind-type (.type ^ConstantInfo ci)
+         param-types (loop [t ind-type i 0 acc []]
+                       (if (and (< i n-params) (e/forall? t))
+                         (recur (e/forall-body t) (inc i) (conj acc (e/forall-type t)))
+                         acc))
         ;; the parameters' binder kinds (an instance parameter stays instance-implicit)
-        param-infos (loop [t ind-type i 0 acc []]
-                      (if (and (< i n-params) (e/forall? t))
-                        (recur (e/forall-body t) (inc i)
-                               (conj acc (if (= :default (e/forall-info t)) :implicit (e/forall-info t))))
-                        acc))
+         param-infos (loop [t ind-type i 0 acc []]
+                       (if (and (< i n-params) (e/forall? t))
+                         (recur (e/forall-body t) (inc i)
+                                (conj acc (meta-structure/projection-binder-info (e/forall-info t) class?)))
+                         acc))
         ;; Self's type: CHILD p…, at depth n-params (self not yet bound) → param i = bvar(n-params-i-1)
-        ind-applied (reduce (fn [a i] (e/app a (e/bvar (- n-params i 1))))
-                            (e/const' child-name lvl-levels) (range n-params))
+         ind-applied (reduce (fn [a i] (e/app a (e/bvar (- n-params i 1))))
+                             (e/const' child-name lvl-levels) (range n-params))
         ;; Inside (λ {params} (self) => BODY): self = bvar 0, param i = bvar(n-params - i)
-        param-bvar (fn [i] (e/bvar (- n-params i)))
+         param-bvar (fn [i] (e/bvar (- n-params i)))
         ;; CHILD.to{PARENT} params self  : PARENT p…
-        to-name (name/from-string (str child-str "." to-field))
-        to-app (e/app (reduce (fn [a i] (e/app a (param-bvar i)))
-                              (e/const' to-name lvl-levels)
-                              (range n-params))
-                      (e/bvar 0))
+         to-name (name/from-string (str child-str "." to-field))
+         to-app (e/app (reduce (fn [a i] (e/app a (param-bvar i)))
+                               (e/const' to-name lvl-levels)
+                               (range n-params))
+                       (e/bvar 0))
         ;; The subobject's type `PARENT args` (`Child α extends Parent (List α)` gives
         ;; `Parent (List α)`): its arguments and levels, read off the projection's own type under
         ;; the binders {params} (self), whose bvars are the ones inside the accessor body.
-        [parent-head parent-args] (e/get-app-fn-args
-                                   (loop [t (.type ^ConstantInfo (env/lookup! env0 to-name)) k 0]
-                                     (if (<= k n-params) (recur (e/forall-body t) (inc k)) t)))]
-    (doseq [f parent-fields
-            :let [child-f (name/from-string (str child-str "." f))]
-            :when (not (env/lookup (env) child-f))]
-      (let [parent-f (reduce e/app (e/const' (name/from-string (str parent-str "." f))
-                                             (e/const-levels parent-head))
-                             parent-args)
-            body (e/app parent-f to-app)
-            val  (e/lam "self" ind-applied body :default)
-            val  (loop [i (dec n-params) b val]
-                   (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b (nth param-infos i)))))
-            ty   (tc/infer-type (tc/mk-tc-state (env)) val)
-            cidef (env/mk-def child-f lvl-params ty val :hints :abbrev)]
-        (reset! @(requiring-resolve 'ansatz.core/ansatz-env)
-                (env/check-constant (env) cidef))))))
+         [parent-head parent-args] (e/get-app-fn-args
+                                    (loop [t (.type ^ConstantInfo (env/lookup! env0 to-name)) k 0]
+                                      (if (<= k n-params) (recur (e/forall-body t) (inc k)) t)))]
+     (doseq [f parent-fields
+             :let [child-f (name/from-string (str child-str "." f))]
+             :when (not (env/lookup (env) child-f))]
+       (let [parent-f (reduce e/app (e/const' (name/from-string (str parent-str "." f))
+                                              (e/const-levels parent-head))
+                              parent-args)
+             body (e/app parent-f to-app)
+             val  (e/lam "self" ind-applied body :default)
+             val  (loop [i (dec n-params) b val]
+                    (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b (nth param-infos i)))))
+             ty   (tc/infer-type (tc/mk-tc-state (env)) val)
+             cidef (env/mk-def child-f lvl-params ty val :hints :abbrev)]
+         (reset! @(requiring-resolve 'ansatz.core/ansatz-env)
+                 (env/check-constant (env) cidef)))))))
 
 (clojure.core/defn rewrite-inherited-field-refs
   "Rewrite references to a parent's field names inside a child structure field-type form into
@@ -3824,13 +3825,13 @@
        ;; the constructor telescope, preserving them in dependent accessor types.
          (swap! ansatz-env meta-structure/mk-projections ~(str type-name)
                 ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)
-                ~(/ (count params) 2))
+                ~(/ (count params) 2) ~(boolean (:class opts)))
 
        ;; Inherited accessors for the embedded parent (Lean subobject `fromSubobject` access).
        ;; Runs after the projection loop so Child.to{Parent} exists.
          ~@(when extends-form
              [`(add-inherited-accessors! ~(str type-name) ~(str parent-sym)
-                                         ~(str to-field) ~(/ (count params) 2))])
+                                         ~(str to-field) ~(/ (count params) 2) ~(boolean (:class opts)))])
 
        ;; Lean: injectivity theorems for structures too (not for classes)
          ~@(when-not (:class opts)

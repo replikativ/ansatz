@@ -17,6 +17,9 @@
   (run '(ansatz.core/structure PbS [α Type ^:inst inst (Inhabited α)] (x α)))
   (run '(ansatz.core/structure PbP [] (n Nat) (h (< 0 n))))
   (run '(ansatz.core/structure PbQ [α Type ^:inst inst (Inhabited α)] :extends (PbS α inst) (y α)))
+  (run '(ansatz.core/structure PbK [α Type ^:inst inst (Inhabited α)] :class true (k α) (ok True)))
+  (run '(ansatz.core/structure PbStr [^:strict α Type] (x α)))
+  (run '(ansatz.core/structure PbB [] (p Prop) (h p)))
   (f))
 
 (use-fixtures :once fixtures/isolated-session with-env)
@@ -32,3 +35,13 @@
 (deftest proof-fields-are-theorems
   (is (.isThm (ci "PbP.h")))
   (is (.isDef (ci "PbP.n"))))
+
+(deftest review-cases
+  (testing "a class projection keeps its outer parameters implicit and stays a definition (also a proof field)"
+    (is (= [:implicit :implicit :default] (infos (.type (ci "PbK.k")))))
+    (is (.isDef (ci "PbK.ok"))))
+  (testing "a strict parameter is reset to implicit (Lean infers it again from the receiver)"
+    (is (= [:implicit :default] (infos (.type (ci "PbStr.x"))))))
+  (testing "boundary: a Prop-valued data field is a definition, its proof field a theorem"
+    (is (.isDef (ci "PbB.p")))
+    (is (.isThm (ci "PbB.h")))))
