@@ -764,11 +764,42 @@
             (a/prove-theorem 'ex-insert-preserves-grind
                              '[x :- Nat, l :- (List Nat), h :- (Sorted l)]
                              '(Sorted ((ex-insertSorted x) l))
+                             ;; the definition alone: grind activates the matchers' equations
+                             ;; when their applications reach the graph (Lean addMatchEqns)
                              '[(induction h)
-                               (grind "ex-insertSorted" "ex-insertSorted.match_1"
-                                      "ex-insertSorted.match_2")]
+                               (grind "ex-insertSorted")]
                              ctx)
             (is true "preservation proved by induction + grind"))
+          (finally
+            (reset! a/ansatz-env saved-env)
+            (reset! a/ansatz-instance-index saved-idx)))))))
+
+(deftest test-readme-insert-preserves-grind
+  (testing "README's insertSorted script: (induction h) (grind \"insertSorted\"), no matcher names"
+    (binding [a/*verbose* false]
+      (let [saved-env @a/ansatz-env
+            saved-idx @a/ansatz-instance-index]
+        (try
+          (reset! a/ansatz-env (env/fork @init-env))
+          (reset! a/ansatz-instance-index saved-idx)
+          (reset! @(resolve 'ansatz.tactic.simp/fun-info-cache) {})
+          (eval '(ansatz.core/defn insertSorted [x :- Nat, l :- (List Nat)] (List Nat)
+                   (match l
+                     nil (cons x nil)
+                     (cons hd tl) (match (<= x hd)
+                                    true (cons x l)
+                                    false (cons hd (insertSorted x tl))))))
+          (eval '(ansatz.core/inductive Sorted [] :in Prop :indices [l (List Nat)]
+                                        (nil :where [(nil)])
+                                        (single [a Nat] :where [(cons a nil)])
+                                        (cons_cons [a Nat] [b Nat] [tl (List Nat)]
+                                                   [hab (le a b)] [hsorted (Sorted (cons b tl))]
+                                                   :where [(cons a (cons b tl))])))
+          (eval '(ansatz.core/theorem insert-preserves
+                                      [x :- Nat, l :- (List Nat), h :- (Sorted l)]
+                                      (Sorted (insertSorted x l))
+                                      (induction h) (grind "insertSorted")))
+          (is (some? (env/lookup (a/env) (name/from-string "insert-preserves"))))
           (finally
             (reset! a/ansatz-env saved-env)
             (reset! a/ansatz-instance-index saved-idx)))))))

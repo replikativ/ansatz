@@ -219,6 +219,7 @@
         branch (normalize/propagate-ite branch truth)
         branch (normalize/activate-comparison-theorems branch)
         branch (split/activate-intro-theorems branch)
+        branch (theorem/activate-match-eqns branch)
         branch (if (and (not (:normalization-theorems-active branch))
                         (seq (get-in branch [:graph :app-map (name/from-string "Nat.le")])))
                  (-> branch (assoc :normalization-theorems-active true)
@@ -447,6 +448,62 @@
                        (e/lam "hnot" (neg target) (e/abstract1 hfalse id) :default)))]
      (proof/assign-mvar ps (:id goal) {:kind :exact :term term}))))
 
+(defn- matcher-names
+  "The `match` auxiliary functions occurring in `exprs` (Meta.Match matcher info)."
+  [env exprs]
+  (let [seen (java.util.IdentityHashMap.) found (volatile! #{})]
+    (letfn [(walk [x]
+              (when-not (.containsKey seen x)
+                (.put seen x true)
+                (case (e/tag x)
+                  :const (let [nm (name/->string (e/const-name x))]
+                           (when (matchers/matcher-info env nm) (vswap! found conj nm)))
+                  :app (do (walk (e/app-fn x)) (walk (e/app-arg x)))
+                  :lam (do (walk (e/lam-type x)) (walk (e/lam-body x)))
+                  :forall (do (walk (e/forall-type x)) (walk (e/forall-body x)))
+                  :let (do (walk (e/let-type x)) (walk (e/let-value x)) (walk (e/let-body x)))
+                  :mdata (walk (e/mdata-expr x))
+                  :proj (walk (e/proj-struct x))
+                  nil)))]
+      (run! walk exprs))
+    @found))
+
+(defn- prepare-match-eqns
+  "Internalize.lean addMatchEqns realizes a matcher's equations (Match.genMatchCongrEqns) when
+   its application is first internalized. Realizing extends the env, which a branch cannot do
+   mid-search, so the matchers that can reach the graph are realized on entry: those named as
+   hints and those occurring in the goals, their locals and the hint theorems, closed under the
+   matchers occurring in the generated equations. theorem/activate-match-eqns then activates
+   each one lazily, as Lean does, when its application is internalized."
+  [ps hints]
+  (let [hint-types (fn [env]
+                     (for [hint hints
+                           :let [nm (if (instance? ansatz.kernel.Name hint) hint (name/from-string (str hint)))
+                                 ci (env/lookup env nm)]
+                           :when ci
+                           n (cons nm (eqns/eqns-for env nm))
+                           :let [ci (env/lookup env n)] :when ci]
+                       (.type ^ansatz.kernel.ConstantInfo ci)))
+        goal-exprs (for [gid (:goals ps)
+                         :let [g (proof/mvar-decl ps gid)] :when g
+                         x (cons (:type g) (mapcat (fn [[_ d]] (remove nil? [(:type d) (:value d)]))
+                                                   (:lctx g)))]
+                     x)
+        get-eqns (requiring-resolve 'ansatz.tactic.match-eqns/get-equations-for)]
+    (loop [ps ps
+           pending (into (set (filter #(matchers/matcher-info (:env ps) %) (map str hints)))
+                         (matcher-names (:env ps) (concat goal-exprs (hint-types (:env ps)))))
+           done #{}]
+      (if-let [nm (first (remove done pending))]
+        (let [ps (if (and (not (contains? (env/get-extension (:env ps) :match-eqns {}) nm))
+                          (env/lookup @state/ansatz-env (name/from-string nm)))
+                   (do (get-eqns nm) (assoc ps :env @state/ansatz-env))
+                   ps)
+              eqn-types (keep #(some-> (env/lookup (:env ps) (name/from-string %)) (.type))
+                              (get-in (env/get-extension (:env ps) :match-eqns {}) [nm :eqn-names]))]
+          (recur ps (into pending (matcher-names (:env ps) eqn-types)) (conj done nm)))
+        ps))))
+
 (defn grind
   "Run the refutation engine independently on each open goal. The executable
    surface historically applies grind after induction to all generated goals;
@@ -460,17 +517,7 @@
              simp/*state* (simp/mk-state)]
      (let [ensure (requiring-resolve 'ansatz.tactic.simp/ensure-ble-eq)
            ps (if-let [env' (ensure (:env ps))] (assoc ps :env env') ps)
-           ;; Lean Grind/EMatchTheorem asks Meta.Match for matcher equations
-           ;; when a matcher definition is supplied as a hint.
-           ps (reduce (fn [ps hint]
-                        (let [nm (str hint)]
-                          (if (and (matchers/matcher-info (:env ps) nm)
-                                   (not (seq (eqns/eqns-for (:env ps) nm)))
-                                   (env/lookup @state/ansatz-env (name/from-string nm)))
-                            (do ((requiring-resolve 'ansatz.tactic.match-eqns/get-equations-for) nm)
-                                (assoc ps :env @state/ansatz-env))
-                            ps)))
-                      ps hints)]
+           ps (prepare-match-eqns ps hints)]
        (reduce (fn [ps gid]
                  (if (proof/mvar-assigned? ps gid) ps
                      (grind-goal (assoc ps :goals (into [gid] (remove #{gid} (:goals ps)))) hints options)))
