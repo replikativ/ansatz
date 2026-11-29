@@ -268,11 +268,16 @@
       (let [r (simp-with env [(inv "SimpInv.e_ab")] (c "SimpInv.b"))]
         (is (= (c "SimpInv.a") (:expr r)))
         (is (checks? env (c "SimpInv.b") r)))
-      (testing "also without any reducibility metadata (the abbrev hint decides)"
-        (let [bare (env/with-extension env :reducibility-status {})
-              r (simp-with bare [(inv "SimpInv.e_ab")] (c "SimpInv.b"))]
-          (is (= (c "SimpInv.a") (:expr r)))
-          (is (checks? bare (c "SimpInv.b") r)))))
+      (testing "without a status `E` is semireducible (Lean getReducibilityStatusCore): whnfR
+                does not unfold it, and the rule is a proposition rewritten to True"
+        (let [bare (env/with-extension env :reducibility-status {})]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Cannot be applied to a rule that rewrites to `True`"
+                                (simp-with bare [(inv "SimpInv.e_ab")] (c "SimpInv.b"))))
+          (testing "a legacy store (no statuses exported) keeps the abbrev-hint approximation"
+            (let [legacy (env/with-extension bare :reducibility-legacy true)
+                  r (simp-with legacy [(inv "SimpInv.e_ab")] (c "SimpInv.b"))]
+              (is (= (c "SimpInv.a") (:expr r)))
+              (is (checks? legacy (c "SimpInv.b") r)))))))
     (testing "a quantified conjunct keeps its binder: λ x. Eq.symm (h.1 x)"
       (let [rules (simp/make-simp-lemmas env [(inv "SimpInv.forall_and")])
             goal (e/app* (c "SimpInv.g") (c "SimpInv.x") (c "SimpInv.x"))
