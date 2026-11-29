@@ -605,7 +605,8 @@ declaration-order range admitted instead of relying on local additions.
 The kernel's job is narrow by design. It does **not**:
 
 - **Elaborate**: resolve implicit arguments, fill in universe levels, infer
-  type class instances. This is done by the elaborator in `ansatz.tactic`.
+  type class instances. This is done by the elaborator (`ansatz.surface.elaborate`) and
+  instance synthesis (`ansatz.tactic.instance`).
 - **Search**: find proofs, apply tactics, synthesize instances.
 - **Parse**: read surface syntax. Proofs arrive as fully explicit CIC terms.
 - **Pretty-print**: no display logic.
