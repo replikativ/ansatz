@@ -27,7 +27,7 @@ Decision (Option 2 + 3, no backwards compat): unify the schema bridge AND struct
 
 ## Cross-cutting decisions
 
-- **Install model**: `Value` is env-state → opt-in `ansatz.surface.data/install!` (today's `install-core!`),
+- **Install model**: `Value` is env-state → opt-in `ansatz.surface.data/install-core!`,
   NOT forced into base `init!`. wandler's `install!` calls it.
 - **Regex `:re`**: a SEAM — `ansatz.surface.data`/schema exposes a hook (`*re-conforms-leaf*`); `wandler.regex`
   fills it on install (Brzozowski matcher = verified library → stays wandler). Layering stays clean (ansatz

@@ -5,7 +5,8 @@
 ProofContext. It does not install that context or change the shipped legacy WF
 entry points. A caller must not infer frontend WF success from preparation alone.
 
-The checked-in schema-1 bundle remains on its existing legacy path. The strict
+Ordinary bundled activation keeps the existing legacy WF loader (the checked-in bundle
+itself has been schema 2 since #230). The strict
 entry requires an actual verified schema-2 snapshot with companion provenance;
 a sentinel or descriptive artifact profile cannot establish that authority.
 Existing base trust is retained: exact overlap does not kernel-check the base.

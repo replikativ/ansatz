@@ -14,7 +14,10 @@ from an existing inductive and its recursor in an `ansatz.kernel.Env`:
 ```
 
 Construction and admission are separate. Construction returns a complete
-`ConstantInfo`; it does not add declarations. Existing lookup memo caches may be
+`ConstantInfo`; it does not add declarations. An environment that already holds
+`MyType.casesOn` (every imported inductive and every `a/inductive` has one) refuses the
+duplicate at admission, so admit into an environment without it, or compare the
+constructed declaration with the existing one. Existing lookup memo caches may be
 populated. The caller supplies an environment whose declaration data stays stable
 throughout the call and decides whether to admit the result.
 
