@@ -14,6 +14,7 @@ test-data/*
 !test-data/lean-sources/
 !test-data/arena/
 !test-data/kernel-reference/
+!test-data/store-fixtures/
 
 # Generated resources (reproducible via setup-mathlib.sh)
 resources/instances.tsv

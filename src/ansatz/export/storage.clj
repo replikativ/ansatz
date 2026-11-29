@@ -1628,6 +1628,50 @@
                            "; start a fresh run (:resume? false) or remove the checkpoint")
                       {:saved (select-keys saved identity-keys) :current (select-keys identity identity-keys)})))))
 
+(defn- summarize-checkpoint
+  "The checkpoint's totals and completion, derived from its slices on every write (a saved
+   :done? is never trusted)."
+  [cp]
+  (let [ss (:slices cp)]
+    (assoc cp :ok (reduce + (map #(:ok % 0) ss)) :errors (reduce + (map #(:errors % 0) ss))
+           :error-names (into [] (mapcat :error-names) ss)
+           :done? (boolean (and (seq ss) (every? #(>= (:idx %) (:end %)) ss))))))
+
+(defn- mutable-records?
+  "A legacy flat-DAG branch (dag-storage without an :exprs-root) resolves its expressions from
+   live, overwritable [:expr id] keys: its verdicts cannot be bound to an immutable input."
+  [branch-meta]
+  (boolean (and (:dag-storage? branch-meta) (nil? (:exprs-root branch-meta)))))
+
+(defn- validate-checkpoint!
+  "The one check every reuse of a checkpoint passes — direct resume, seeding a slice from the
+   combined file, and retry: the identity of `identity` (rules, roots, order digest, settings),
+   its worker count and the snapshot's actual total, exactly the `expected` slice bounds (all
+   slices, or the one a process-per-worker run owns), and every cursor within its slice.
+   Returns the checkpoint with totals and completion derived from the validated cursors.
+   A branch whose records are mutable (mutable-records?) refuses every reuse."
+  [cp identity expected snapshot]
+  (when (mutable-records? (:branch-meta snapshot))
+    (throw (ex-info (str "This branch stores expressions under mutable keys (legacy flat DAG, no "
+                         ":exprs-root); its verification checkpoints cannot be reused — run "
+                         "with :resume? false, or re-import the store")
+                    {:branch (:branch snapshot)})))
+  (check-resumable! cp identity)
+  (when (not= (select-keys cp [:workers :total]) (select-keys identity [:workers :total]))
+    (throw (ex-info (str "The verification checkpoint was written for " (:workers cp) " workers over "
+                         (:total cp) " declarations, not " (:workers identity) " over " (:total identity)
+                         "; resume with the same worker count, or start a fresh run (:resume? false)")
+                    {:saved (select-keys cp [:workers :total]) :current (select-keys identity [:workers :total])})))
+  (let [ss (vec (sort-by :start (:slices cp)))
+        bounds #(mapv (fn [sl] (select-keys sl [:start :end])) %)]
+    (when (not= (bounds expected) (bounds ss))
+      (throw (ex-info "The saved checkpoint's slices differ from this run's slicing"
+                      {:saved (bounds ss) :expected (bounds expected)})))
+    (when-not (every? #(and (integer? (:idx %)) (<= (:start %) (:idx %) (:end %))) ss)
+      (throw (ex-info "A slice cursor of the verification checkpoint lies outside its slice"
+                      {:slices (mapv #(select-keys % [:start :end :idx]) ss)})))
+    (summarize-checkpoint (assoc cp :slices ss))))
+
 (defn- check-slices!
   "The slices of a checkpoint cover the corpus exactly: `workers` contiguous slices from 0 to
    `total`, in order."
@@ -1686,14 +1730,24 @@
                                            java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
 
 (defn- slice-starts
-  "Contiguous slice boundaries over `total` declarations, each start moved FORWARD off an
-   inductive bundle's constructors/recursors: a bundle is checked as one unit by the worker
-   that owns its head, and a worker starting on a member alone would report an error."
+  "Contiguous slice boundaries over `total` declarations, each start moved FORWARD off every
+   non-head member of an inductive bundle — its constructors and recursors, and the second,
+   third … types of a mutual block: a bundle is checked as one unit by the worker that owns its
+   head (see collect-inductive-bundle), so a slice may begin only where a bundle could."
   [decl-order resolve-fn workers]
   (let [total (count decl-order)
         size (quot total workers)
-        head? (fn [j] (let [^ConstantInfo ci (resolve-fn (nth decl-order j))]
-                        (not (and ci (or (.isCtor ci) (.isRecursor ci))))))
+        ci-at (fn [j] (resolve-fn (nth decl-order j)))
+        head? (fn [j]
+                (let [^ConstantInfo ci (ci-at j)]
+                  (cond
+                    (nil? ci) true
+                    (or (.isCtor ci) (.isRecursor ci)) false
+                    ;; a type continuing the block of the declaration before it
+                    (and (.isInduct ci) (pos? j))
+                    (let [^ConstantInfo prev (ci-at (dec j))]
+                      (not (and prev (inductive-bundle-member? (bundle-all-names ci) prev))))
+                    :else true)))
         align (fn [j] (loop [j j] (if (and (< j total) (not (head? j))) (recur (inc j)) j)))]
     (mapv (fn [i] (if (zero? i) 0 (align (* i size)))) (range workers))))
 
@@ -1721,8 +1775,7 @@
                 (cond (.exists f) (edn/read-string (slurp f))
                       slice (let [c (checkpoint-file store-map branch)]
                               (when (.exists c)
-                                (let [all (edn/read-string (slurp c))]
-                                  (assoc all :slices [(nth (:slices all) slice)]))))))
+                                (with-meta (edn/read-string (slurp c)) {:seeded-from-combined true})))))
         worker-ids (if slice [slice] (range workers))
         worker-log (fn [i] (io/file (:path store-map) (str "verify-" branch "-w" i ".log")))
         ;; ONE snapshot of the branch for every worker, every epoch and the identity
@@ -1734,27 +1787,17 @@
         ends (conj (subvec starts 1) total)
         all-slices (mapv (fn [s e] {:start s :end e :idx s :ok 0 :errors 0 :error-names []}) starts ends)
         identity (checkpoint-identity snapshot workers total)
-        _ (check-resumable! saved identity)
-        ;; a saved slice must be the slice this run computes (same bounds)
-        _ (when (and saved (= (select-keys saved [:workers :total]) {:workers workers :total total}))
-            (let [expected (if slice [(nth all-slices slice)] all-slices)]
-              (when (not= (mapv #(select-keys % [:start :end]) expected)
-                          (mapv #(select-keys % [:start :end]) (:slices saved)))
-                (throw (ex-info "The saved checkpoint's slices differ from this run's slicing"
-                                {:saved (mapv #(select-keys % [:start :end]) (:slices saved))
-                                 :expected (mapv #(select-keys % [:start :end]) expected)})))))
-        fresh (merge identity {:done? false :slice slice
-                               :slices (if slice [(nth all-slices slice)] all-slices)})
-        cp (atom (if (and saved (= (select-keys saved [:branch :workers :total])
-                                   (select-keys fresh [:branch :workers :total])))
-                   (assoc saved :done? false :slice slice)
-                   fresh))
+        own (if slice [(nth all-slices slice)] all-slices)
+        ;; the combined file seeding a slice is validated whole, then narrowed to that slice
+        saved (when saved
+                (if (:seeded-from-combined (meta saved))
+                  (let [all (validate-checkpoint! saved identity all-slices snapshot)]
+                    (assoc all :slices [(nth (:slices all) slice)]))
+                  (validate-checkpoint! saved identity own snapshot)))
+        fresh (merge identity {:done? false :slice slice :slices own})
+        cp (atom (if saved (assoc saved :slice slice) fresh))
         t0 (System/currentTimeMillis)
-        summarize (fn [c] (let [ss (:slices c)]
-                            (assoc c :ok (reduce + (map :ok ss)) :errors (reduce + (map :errors ss))
-                                   :error-names (into [] (mapcat :error-names) ss)
-                                   :done? (every? #(>= (:idx %) (:end %)) ss)
-                                   :elapsed-ms (- (System/currentTimeMillis) t0))))
+        summarize (fn [c] (assoc (summarize-checkpoint c) :elapsed-ms (- (System/currentTimeMillis) t0)))
         save! (fn [] (locking f (save-checkpoint! f (summarize @cp))))
         ;; A worker's context is rebuilt every `epoch-batches` batches: the store loader and the
         ;; env's shared reduction cache keep everything they ever resolved, and over a 700k-
@@ -1802,13 +1845,28 @@
   [store-map branch & {:keys [fuel timeout-ms] :or {fuel (* 10 default-fuel) timeout-ms 600000}}]
   (let [f (checkpoint-file store-map branch)
         cp (read-checkpoint store-map branch)
+        _ (when-not cp
+            (throw (ex-info "No verification checkpoint to retry" {:branch branch})))
         snapshot (branch-snapshot store-map branch)
-        _ (check-resumable! cp (checkpoint-identity snapshot (:workers cp) (:total cp)))
-        _ (when-let [bad (seq (remove #(integer? (:rank %)) (:error-names cp)))]
-            (throw (ex-info "Recorded failures without an admission rank cannot be retried"
-                            {:examples (vec (take 3 bad))})))
         ctx (prepare-verify store-map branch :snapshot snapshot
                             :log-file (io/file (:path store-map) (str "verify-" branch "-retry.log")))
+        ;; the same validation as a resume, against this snapshot's order and slicing
+        cp (try
+             (let [total (count (:decl-order snapshot))
+                   workers (:workers cp)
+                   _ (when-not (and (integer? workers) (pos? workers))
+                       (throw (ex-info "The verification checkpoint names no worker count" {:workers workers})))
+                   starts (slice-starts (:decl-order snapshot) (:resolve-fn ctx) workers)
+                   expected (mapv (fn [s e] {:start s :end e}) starts (conj (subvec starts 1) total))
+                   cp' (assoc (validate-checkpoint! cp (checkpoint-identity snapshot workers total) expected snapshot)
+                              :files (:files cp))]
+               (when-let [bad (seq (remove #(integer? (:rank %)) (:error-names cp')))]
+                 (throw (ex-info "Recorded failures without an admission rank cannot be retried"
+                                 {:examples (vec (take 3 bad))})))
+               cp')
+             (catch Throwable t
+               (.close ^java.io.Writer (:log-writer ctx))
+               (throw t)))
         ^java.util.Map ranks (:decl-ranks ctx)
         ;; A constructor or recursor is only ever checked as part of its inductive's BUNDLE:
         ;; retry the bundle head, and let its verdict stand for every member recorded. Failures
@@ -1850,17 +1908,14 @@
                                                                              fixed (- (count (:error-names sl)) (count keep))]
                                                                          (assoc sl :error-names keep :errors (count keep)
                                                                                 :ok (+ (:ok sl 0) fixed))))
-                                                                     ss)))
-                               all (into [] (mapcat :error-names) (:slices cp'))]
-                           (assoc cp' :error-names all :errors (count all)
-                                  :ok (reduce + (map :ok (:slices cp'))))))
+                                                                     ss)))]
+                           (summarize-checkpoint cp')))
         save! (fn [cp']
                 ;; write back to what was read: each per-slice file keeps its own slice, and
                 ;; the combined file the merged view
                 (doseq [[^java.io.File sf sl] (map vector (:files cp') (:slices cp'))]
-                  (save-checkpoint! sf (assoc (dissoc cp' :files) :slices [sl]
-                                              :error-names (:error-names sl) :errors (:errors sl))))
-                (locking f (save-checkpoint! f (dissoc cp' :files))))
+                  (save-checkpoint! sf (summarize-checkpoint (assoc (dissoc cp' :files) :slices [sl]))))
+                (locking f (save-checkpoint! f (summarize-checkpoint (dissoc cp' :files)))))
         state (atom cp)
         save-interval-ns (* 30 1000000000)
         last-save (atom (System/nanoTime))

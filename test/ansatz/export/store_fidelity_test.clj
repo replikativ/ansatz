@@ -332,3 +332,89 @@
             (is (contains? names "L")))
           (finally (storage/close-store sm))))
       (finally (delete-tree! dir)))))
+
+;; ------------------------------------------------------------------ round two
+
+;; test-data/store-fixtures:
+;; - frozen-store-format-{1,2}.tar.gz: stores written by the pre-format-3 code (00915be5) from
+;;   test-data/Nat.add_succ.ndjson (open-store under a {:store/format N} manifest, then
+;;   import-ndjson-streaming! into branch "main"); read here, never rewritten.
+;; - mutual-block.ndjson: exported from mutual-block.lean (see its header); MOdd, the second
+;;   type of a mutual block, sits at rank 34 of 68.
+(def ^:private fixtures "test-data/store-fixtures")
+
+(defn- with-fixture-store
+  "Import `ndjson-path` into a fresh store (branch \"lib\") and call (f sm)."
+  [ndjson-path f]
+  (let [dir (temp-dir) store (io/file dir "store")]
+    (try
+      (let [sm (storage/open-store (.getPath store))]
+        (try (storage/import-ndjson-streaming! sm ndjson-path "lib"
+                                               :log-file (.getPath (io/file dir "import.log")))
+             (finally (storage/close-store sm))))
+      (let [sm (storage/open-store (.getPath store))]
+        (try (f sm) (finally (storage/close-store sm))))
+      (finally (delete-tree! dir)))))
+(deftest slices-never-split-a-mutual-block
+  (with-fixture-store (str fixtures "/mutual-block.ndjson")
+    (fn [sm]
+      (let [order (storage/load-decl-order-names sm "lib")
+            total (count order)
+            after-block (.indexOf ^java.util.List (mapv str order) "MEven.two")]
+        (is (= "MOdd" (str (nth order (quot total 2)))) "an unaligned split starts on the block's second type")
+        (let [r (storage/verify-corpus! sm "lib" :workers 2 :checkpoint-every 5)]
+          (is (:done? r))
+          (is (zero? (:errors r)))
+          (is (= total (:ok r)))
+          (is (= [[0 after-block] [after-block total]] (mapv (juxt :start :end) (:slices r)))
+              "the second slice starts after the whole block"))
+        (testing "the checkpoint the run wrote is accepted by resume and retry"
+          (is (:done? (storage/verify-corpus! sm "lib" :workers 2)))
+          (is (= {:fixed [] :still-failing []} (storage/reverify-errors! sm "lib"))))))))
+
+(deftest every-reuse-validates-the-cursors
+  (with-imported
+    (fn [sm _]
+      (storage/verify-corpus! sm "lib" :workers 2)
+      (let [f (io/file (:path sm) "verify-lib.edn")
+            done (edn/read-string (slurp f))
+            rewound (assoc-in done [:slices 1 :idx] (get-in done [:slices 1 :start]))]
+        (is (:done? done))
+        (testing "a retry derives completion from the cursors, never from the saved :done?"
+          (spit f (pr-str (assoc rewound :done? true)))
+          (storage/reverify-errors! sm "lib")
+          (is (false? (:done? (edn/read-string (slurp f))))))
+        (testing "resume finishes the rewound slice"
+          (spit f (pr-str (assoc rewound :done? true)))
+          (is (:done? (storage/verify-corpus! sm "lib" :workers 2))))
+        (testing "a cursor outside its slice is refused by resume and by retry"
+          (let [bad (assoc-in done [:slices 0 :idx] (inc (get-in done [:slices 0 :end])))]
+            (spit f (pr-str bad))
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"outside its slice|does not cover"
+                                  (storage/verify-corpus! sm "lib" :workers 2)))
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"outside its slice|does not cover"
+                                  (storage/reverify-errors! sm "lib")))))
+        (testing "another worker count is refused, not silently restarted"
+          (spit f (pr-str done))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"same worker count"
+                                (storage/verify-corpus! sm "lib" :workers 3))))
+        (testing "a recorded failure without its rank is not retried"
+          (spit f (pr-str (update done :slices
+                                  (fn [ss] (mapv (fn [sl] (update sl :error-names #(mapv (fn [e] (dissoc e :rank)) %)))
+                                                 ss)))))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"without an admission rank"
+                                (storage/reverify-errors! sm "lib"))))))))
+
+(deftest flat-dag-checkpoints-are-not-reused
+  (with-imported
+    (fn [sm _]
+      (storage/verify-corpus! sm "lib" :workers 1)
+      (let [kstore (:store sm)
+            meta (storage/store-get kstore [:branches "lib"])]
+        ;; the legacy flat layout: expressions under live [:expr id] keys, no :exprs-root
+        (storage/store-put kstore [:branches "flat"] (dissoc meta :exprs-root))
+        (io/copy (io/file (:path sm) "verify-lib.edn") (io/file (:path sm) "verify-flat.edn"))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"mutable keys"
+                              (storage/verify-corpus! sm "flat" :workers 1)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"mutable keys"
+                              (storage/reverify-errors! sm "flat")))))))

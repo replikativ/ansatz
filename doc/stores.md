@@ -68,7 +68,15 @@ Format 3 makes the store faithful to the export:
   the digest of the admission order verified and the verdict-affecting branch settings, all
   from one branch snapshot taken at the start of the run. A checkpoint written for other
   rules, another import or another order is refused; per-slice files are merged only when
-  they agree and cover the corpus. A recorded failure carries its admission rank (`:rank`);
+  they agree and cover the corpus. Resume, seeding a slice from the combined file and
+  `reverify-errors!` all pass one validation: the same identity, the same worker count, the
+  snapshot's actual total, exactly the slice bounds this run computes (slices never start
+  inside an inductive bundle, mutual blocks included) and every cursor within its slice;
+  totals and `:done?` are derived from the cursors on every write.
+- **Legacy flat-DAG branches** (`:dag-storage? true` without an `:exprs-root`) resolve
+  expressions from overwritable `[:expr id]` keys, so their verdicts cannot be bound to an
+  immutable input: their checkpoints are never reused (run with `:resume? false`, or
+  re-import the store). A recorded failure carries its admission rank (`:rank`);
   `reverify-errors!` retries by rank, never by the rendered name.
 - **String-keyed derived indexes** (recall, simp, facts, catalogue) look each declaration up
   by its Name; a rendering shared by two declarations is left out of them and logged.
