@@ -1,6 +1,6 @@
 # CljCore: a formal core of Clojure, and λK on top of it (M1 design)
 
-**Status: design proposal for review, revision 2. Nothing here is implemented.**
+**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8).**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
 Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
@@ -570,6 +570,27 @@ So S1 starts with a **1–2 day spike** (§8):
 3. Choose. Fall back to chains only if Ansatz struggles. Either way, file what was missing as an
    Ansatz gap (for example, an `a/inductive` surface for mutual blocks).
 
+**Decided by the S1a spike: variant (M), the mutual block `{Tm, Arity, Entry, Catch}`, with records,
+not `Prod`.** Branch `clj-core/s1a-spike`, `dev/clj_core_spike/RESULTS.md`. Key numbers (fresh JVM,
+minimum of 3 runs, all 23 constructors of §3.3):
+
+| | (M) mutual block | (P) `Prod` nesting |
+|---|---:|---:|
+| type(s) with recursors, `below`/`brecOn`, `SizeOf`, injectivity | 1.5 s | 1.7 s |
+| one 12-function `a/mutual` traversal (`subst`) | 1.5 s | 1.2 s |
+| all definitions and lemmas (`subst-id`, `ws-weaken`, `ws-subst`, `isVal-lift`, β) | 17.0 s | 16.0 s |
+| of which kernel | 0.9 s | 1.0 s |
+| compiled `subst` on 65,536-leaf trees | 168 ms | 178 ms |
+
+- Cost and proof effort are the same within the noise; elaboration and tactics take about 95 %, the
+  kernel about 5 %. Typed children cost about 4–5× per definition over λK's chains (λK's `Tm`
+  0.34 s), which is seconds for the whole term layer.
+- M wins on readability: its types, equations and rules read as Clojure records (`Arity.mk n rest
+  body`, `List Arity`); P reads as tuples, and pays one extra recursor motive per `Prod` level.
+- Convention kept for S1b: binder offsets are added on the left, `(+ k j)`, so `k + (j + 1)` and
+  `(k + j) + 1` meet under `Nat.add_assoc` and `simp_all` uses the induction hypotheses directly.
+- The Ansatz gaps it found (G1–G8) and their status are listed in §8.
+
 ### 3.2 L0: atoms, kinds, names, selectors
 
 ```clojure
@@ -613,11 +634,11 @@ So S1 starts with a **1–2 day spike** (§8):
 
 ### 3.3 Terms (values are terms; typed children)
 
-Sketch of the mutual-records variant. The `Prod` variant only changes the record fields.
+The mutual-records variant (M), as S1b implements it (`resources/ansatz/clj_core/types.edn`).
 
 ```clojure
-;; mutual block {Tm, Arity, Entry, Catch}
-;; (ansatz.inductive/define-mutual-inductive; the spike decides the surface)
+;; mutual block {Tm, Arity, Entry, Catch} (variant M, decided by the S1a spike, §3.1);
+;; defined through ansatz.inductive/define-mutual-inductive until the a/mutual surface lands (G1)
 
 (a/inductive CljCore.Tm []
   ;; values
@@ -662,13 +683,18 @@ Sketch of the mutual-records variant. The `Prod` variant only changes the record
 | `let_ e b` | 1 in `b` |
 | `Catch` | 1 in `h` |
 
-Substitution and well-scopedness recurse through the lists by nested structural recursion
-(`List.map`, `List.all`).
+Substitution, well-scopedness and the other traversals are each **one `a/mutual` block with a
+function per container type** (`Tm`, `Arity`, `Entry`, `Catch`, `List Tm`, `List Entry`,
+`List Arity`, `List (List Arity)`, `List Catch`, `Option Tm`, `List (Prod (List Nat) Tm)`,
+`Prod (List Nat) Tm`), or for the part of them a traversal visits. That is Lean's structural form
+for nested types. Recursion "through `List.map`/`List.all`" is not structural, in Lean as in Ansatz
+(gap G8, §8).
 
 **Values.**
 
 - `isVal t` holds for `lit`, `fnv`, `grp`, `vref` and `cell`.
-- It holds for `coll`, `hmap`, `ent` and `exn` when every part is a value (`List.all isVal`).
+- It holds for `coll`, `hmap`, `ent` and `exn` when every part is a value (`isValL`, `isValEs`:
+  the block's functions for `List Tm` and `List Entry`).
   As in λK, valuehood of collections is recursive (`lk/term.clj:109-112`).
 - `isData t` holds for values built only from `lit`, `coll`, `hmap`, `ent` and `vref`.
 - `CljM.V` and λK's `Datum` embed into data (§3.4).
@@ -1362,7 +1388,7 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
 | Step | Content | Exit criterion | Size | Time |
 |---|---|---|---|---|
 | **S0** | Ratify revision 2. The Klara questions (Q1–Q5, Q11) can wait until S6 | decided | — | — |
-| **S1a: spike** | Define `Tm` with typed children in two variants: a mutual block `{Tm, Arity, Entry, Catch}`, and `Prod` nesting. Add `subst`, `isVal` and 3–5 lemmas (closed-value substitution, `WS` preservation, one `ev` case) | Measured elaboration and kernel time and proof effort; a variant chosen; fallback to chains only if Ansatz struggles; Ansatz gaps filed. **If the mutual-block variant wins**, a Lean-faithful surface for mutual inductives (Lean's `mutual inductive … end`) is added to Ansatz: an Ansatz task, budgeted into S1a, in its own PR, and not CljCore code | 300–500 (+ the Ansatz surface if needed) | 1–2 days (+ 2–3 days for the surface, a guess) |
+| **S1a: spike** (**done**: variant M, §3.1; branch `clj-core/s1a-spike`) | Define `Tm` with typed children in two variants: a mutual block `{Tm, Arity, Entry, Catch}`, and `Prod` nesting. Add `subst`, `isVal` and 3–5 lemmas (closed-value substitution, `WS` preservation, one `ev` case) | Measured elaboration and kernel time and proof effort; a variant chosen; fallback to chains only if Ansatz struggles; Ansatz gaps filed. **If the mutual-block variant wins**, a Lean-faithful surface for mutual inductives (Lean's `mutual inductive … end`) is added to Ansatz: an Ansatz task, budgeted into S1a, in its own PR, and not CljCore code | 300–500 (+ the Ansatz surface if needed) | 1–2 days (+ 2–3 days for the surface, a guess) |
 | **S1b** | L0 and types (`Atom` with bit doubles, `Kind`, `Ord`, `ErrKind`, `Sel`, `Tm`, `PrimOp`, `PrimRes`, `Host`, `Oracle`, `VarCell`/`World`/`Heap`/`Config`/`Out`/`Result`); `subst`, `inst` with stamping, `isVal`, `isData`, `WS`; `ansatz.clj-core.embed` with `ιV`/`πV`/`ιM`/`πM` and their round-trip theorems under the stated preconditions; lazy `install!` | Kernel-checked; codegen'd round trips under unit tests; nothing AOT'd | 900–1,200 | 4–5 days |
 | **S2** | Evaluator and front end, pure part: `ev`/`move`/`step`/`run` over `lit coll hmap ent fnv grp app let_ if_ letfn_ glob prim throw_ try_ def_ vref`; a minimal primitive table; the loader with stamping; the front end (1.12 macroexpansion with intercepts, resolution, `loop*`/`recur` desugaring with tail and arity checks, `destructure-bindings`, `:inline` arities) | M0 "3.1 special forms core" (24) and "3.1 arity errors" (5): no `model-bug` for jvm112 against clj-1.12 and bb, nor for the js profile against cljs/nbb; probes 3, 7, 8, 9 of §7.3 | 1,300–1,600 | 1.5–2 weeks |
 | **S3** | State: interning, stamps, `binding_`/`bound`/`setv`, `alter-var-root`, atoms, volatiles, `quiet`; oracle choice points for hashed iteration and large map literals (output is M2, D8) | M0 "3.1 vars and dynamic binding" (13), "3.1 argument and let evaluation order" (20), "3.1 map/set literal evaluation order" (6), the atom/volatile rows: no `model-bug`; §7.3 probes 2, 4, 5, 6, 16 | 600–800 | 1 week |
@@ -1381,6 +1407,20 @@ Laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of sco
   `:lazy*`/`:chunk*` probes stay mostly no claim.
 
 **The first two steps are S1 (spike, then types) and S2 (evaluator and front end)**, both in M1a.
+
+**Ansatz gaps found by S1a** (`dev/clj_core_spike/RESULTS.md` on `clj-core/s1a-spike`):
+
+| # | Gap | Status |
+|---|---|---|
+| G1 | No `a/`-level surface for a mutual inductive block (Lean's `mutual inductive … structure … end`); only the builder `ansatz.inductive/define-mutual-inductive` | **in progress** (branch `dsl/mutual-inductive-blocks`). S1b uses the builder behind one local function |
+| G2 | `define-mutual-inductive` does not derive `C.inj`/`C.injEq` | workaround: `a/derive-injectivity!` per type; belongs in G1's PR |
+| G3 | `induction` on a nested/mutual type fails (Lean also refuses); no `induction … using T.rec (motive_2 := …)` | workaround: `apply @T.rec` with all motives |
+| G4 | `simp`/`simp_all` could not discharge a side condition matched only by unfolding an earlier hypothesis | **fixed** in #490 |
+| G5 | A deep nested pattern over the 23-constructor `Tm` does not finish compiling to Clojure (codegen re-infers types per minor premise) | **in progress**. Workaround: one constructor level per `match` |
+| G6 | `@T.rec` cannot be written in Clojure source (the reader makes it a `deref`) | workaround: the spelling `at!T.rec`, rewritten when the forms are read |
+| G7 | `apply` with explicit motives leaves beta-redexes in the new goals | cosmetic since G4 |
+| G8 | Recursion "through `List.map`/`List.all`" is not structural (as in Lean) | by design: one `a/mutual` block with a function per container type (§3.3) |
+
 
 **Risks.**
 
