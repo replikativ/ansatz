@@ -209,6 +209,10 @@ Ansatz adds these primitives to Clojure:
 
 4. **`a/structure`** — defines record types that compile to Clojure `defrecord`. Fields are accessible via keywords: `(:x point)`. Kernel-verified projections are auto-generated.
 
+5. **`a/foreign ^:model`** and **`a/defmodel`** — bring plain Clojure in. The function's source is translated into a kernel model of clojure.core, so it becomes a definition you can prove things about instead of a trusted axiom; `(a/conforms f)` proves it answers on every input of its declared types, and `(a/port f g)` replaces it by a DSL function `g` proved equal. See [Clojure semantics in Ansatz](doc/clojure-semantics.md).
+
+`a/defn` bodies are Clojure syntax with Lean's meaning: every accepted Clojure spelling computes what clojure.core computes, and a spelling whose Lean reading would differ (Nat subtraction, truthiness, `nil` at a non-list type) is refused with a hint — the [contract](doc/clojure-contract.md) lists each form, checked against clojure.core.
+
 The key idea: Lean 4's Mathlib library has 500,000+ proved theorems about math (algebra, analysis, topology). Ansatz lets you USE those theorems in your Clojure proofs. When you write `(apply mul_le_of_le_one_left)`, you're applying a theorem that was proved in Mathlib and verified by the kernel. Proofs are portable — Lean 4 proofs are imported into Ansatz, and Ansatz declarations can be [exported and re-checked by Lean 4's kernel](doc/kernel-validation.md#re-checking-in-lean-4s-kernel).
 
 ## Features
@@ -218,6 +222,7 @@ The key idea: Lean 4's Mathlib library has 500,000+ proved theorems about math (
 - **Grind tactic** — automated reasoning via persistent E-graph with congruence closure, propositional propagators (And/Or/Not/Eq/ite), E-matching for lemma instantiation, constructor injection/discrimination, and theory solver integration
 - **Kernel-enforced termination** — every recursive definition carries its termination proof in the kernel term: structural recursion, `:termination-by` measures (scalar, **lexicographic** `[m n]` — Ackermann verifies, `(sizeOf xs)` over data structures), automatic measure guessing, and `loop`/`recur`; non-terminating definitions are rejected with actionable errors (`^:partial` is the explicit trusted escape)
 - **One lean4-shaped elaborator** — fvar/metavar elaboration with implicit + universe inference for bodies, signatures, measures, theorem statements, and tactic arguments; Clojure macros (`->`, `when`, `and`/`or`, yours) expand by default and compose
+- **Plain Clojure, modelled** — `a/foreign ^:model` / `a/defmodel` translate ordinary Clojure (maps, keywords, destructuring, sequences, higher-order functions, recursion) into a kernel model of clojure.core that answers only what clojure.core returns; conformance is tested, then proved (`a/conforms`), then ported to the DSL (`a/port`); `a/trust-report` shows what a theorem rests on ([Clojure semantics](doc/clojure-semantics.md), [model contract](doc/clojure-model-contract.md))
 - **Structures** — `a/structure` compiles to `defrecord` with keyword access and pretty-printing
 - **Generic types** — implicit type parameter inference via auto-elaborate (polymorphic constructors work without explicit type annotations)
 - **Lean 4 Mathlib + CSLib** — 739k Mathlib v4.36.0 declarations (all kernel-verified) + CSLib verified algorithms
