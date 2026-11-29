@@ -299,6 +299,13 @@ in M1.** It comes in M2; until then printing is no claim, and M0 probes that pri
 
 ### 1.6 Excluded, and why
 
+**Coverage is partial by design.** CljCore does not try to cover every edge case of every dialect.
+Behaviour that is neither specified in the model nor recorded as a host choice is **no claim**: the
+model promises nothing there, and no host result can contradict it. The quirks found so far are
+registered in `tools/clj-hosts/QUIRKS.md`, one row each with its probes and its treatment (Host,
+Oracle, Model, No claim, Host bug, Out of scope). A quirk moves from no claim to a modelled treatment
+only when a use needs it. The register grows with each new probe.
+
 | Excluded | Why | When |
 |---|---|---|
 | Interop beyond the primitive table | The hosts' object models are out of reach: no maintained JVM model covers `invokedynamic` (see the JVM survey). They are also the source of most host-dependent (H) rows | L6, as oracle calls with facts (klara-b2 `host.spec` shape) |
