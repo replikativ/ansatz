@@ -68,7 +68,7 @@
                            (map #(build-below-minor-premise ctx rlvl motives (u/infer-type ctx %)) minors)
                            ism))]
     (u/add-reducible-definition env ctx below-name (vec (.levelParams rec))
-                      (vec (concat params motives ism)) (e/sort' rlvl) val)))
+                                (vec (concat params motives ism)) (e/sort' rlvl) val)))
 
 (defn build-brec-on-minor-premise [ctx rlvl motives belows fs minor-type]
   (let [[args t] (u/forall-telescope ctx minor-type)]

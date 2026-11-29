@@ -48,7 +48,7 @@
         idx (u/local-decl ctx "ctorIdx" (u/const' "Nat" []))
         val (mk-nat-lookup-table-lifting ctx idx (mapv #(u/infer-type ctx %) alts))]
     (u/add-reducible-definition env ctx (str n ".ctorElimType") (vec (.levelParams cases))
-                      (vec (concat params [motive idx])) nil val)))
+                                (vec (concat params [motive idx])) nil val)))
 
 (defn mk-ind-ctor-elim [env n]
   (let [{:keys [info cases ctx params motive ism ls us]} (cases-data env n)
@@ -67,7 +67,7 @@
                        (u/mk-lambda-fvars ctx (conj zs h) e))) (range) (.ctors info))
         val (u/app (u/const' (str n ".casesOn") ls) (concat params [motive'] ism alts [h]))]
     (u/add-reducible-definition env ctx (str n ".ctorElim") (vec (.levelParams cases))
-                      (vec (concat params [motive idx] ism [h k])) nil val)))
+                                (vec (concat params [motive idx] ism [h k])) nil val)))
 
 (defn mk-constructor-elim [env n]
   (reduce
@@ -81,7 +81,7 @@
            val (u/app (u/const' (str n ".ctorElim") ls)
                       (concat params [motive (e/lit-nat i)] ism [symm (with-mk-pulift-up ctx kt (fn [_] alt))]))]
        (u/add-reducible-definition env ctx (str ctor ".elim") (vec (.levelParams cases))
-                         (vec (concat params [motive] ism [h alt])) nil val)))
+                                   (vec (concat params [motive] ism [h alt])) nil val)))
    env (range (count (.ctors (env/lookup! env (name/from-string (str n))))))))
 
 (defn mk-ctor-elim [env n]

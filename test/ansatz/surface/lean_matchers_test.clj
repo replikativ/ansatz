@@ -28,7 +28,7 @@
           ;; The declaration export carries no attributes: give it Init's, as Lean's environment
           ;; has them (`DecidableEq` is reducible, so synthesis sees `Decidable (s = "yes")`).
           (instance/add-instance (a/with-bundled-metadata
-                                  (:env (replay/replay (:decls parsed) :stop-on-error? true)))
+                                   (:env (replay/replay (:decls parsed) :stop-on-error? true)))
                                  (name/from-string "instDecidableEqString")))))))
 (use-fixtures :each
   (fn [f]

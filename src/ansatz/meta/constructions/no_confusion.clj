@@ -134,7 +134,7 @@
                         (u/mk-lambda-fvars ctx zs1 body))) (range) alts)
          val (u/app cs (concat xs1 [m1] ys1 alts))]
      (u/add-reducible-definition env ctx target (vec (.levelParams cases))
-                       (vec (concat [p] xs1 ys1 xs2 ys2)) nil val))))
+                                 (vec (concat [p] xs1 ys1 xs2 ys2)) nil val))))
 
 (defn mk-no-confusion-core-imp
   ([env n] (mk-no-confusion-core-imp env n (str n ".noConfusion") (str n ".noConfusionType")))
@@ -213,7 +213,7 @@
                                     (if (e/forall? t) (recur (e/forall-body t) (inc n)) n))]
                        (env/update-extension
                         (u/add-reducible-definition env ctx (str ctor ".noConfusion") (vec (.levelParams cases))
-                                          binders p val)
+                                                    binders p val)
                         :no-confusion {} assoc (str ctor ".noConfusion")
                         {:kind :per-ctor :arity (dec (count binders)) :num-fields fields}))))))))) env (.ctors info))))
 
@@ -263,7 +263,7 @@
         val (if single? (let [q (u/local-decl ctx "p" p)] (u/mk-lambda-fvars ctx [q] q))
                 (enum-helper-app ctx "noConfusionEnum" {"α" t "f" tag "P" p "x" x "y" y "h" h}))]
     (u/add-reducible-definition env ctx (str n ".noConfusion") lps [p x y h]
-                      (u/app (u/const' (str n ".noConfusionType") ls) [p x y]) val)))
+                                (u/app (u/const' (str n ".noConfusionType") ls) [p x y]) val)))
 
 (defn mk-no-confusion-enum
   "Lean 4.36 mkNoConfusionEnum: the enum shortcut needs both the prelude helper and `T.ctorIdx`
