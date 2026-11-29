@@ -45,10 +45,13 @@
              :main-opts ["-m" "cognitect.test-runner" "-d" "test"]}
 
   ;; datahike-backed indices (optional module; own src path so the core build never sees it).
-  ;; Core now pins the same konserve/persistent-sorted-set datahike does, so nothing is
-  ;; overridden. Point at the released datahike once its version is known.
+  ;; Released datahike 0.8.1862 (commit b5fa6061, #1054): the catalogue's discrimination index
+  ;; (src-datahike/ansatz/index/discr.clj) implements datahike.index.secondary's
+  ;; IVersionedSecondaryIndex, which datahike #1012 removed — later releases do not load it until
+  ;; that index is ported. It pins persistent-sorted-set 0.5.144 like core; core's konserve
+  ;; 0.9.398 (top-level) wins over its 0.9.391.
   :datahike {:extra-paths ["src-datahike" "test-datahike"]
-             :extra-deps {org.replikativ/datahike {:local/root "../datahike"}}}
+             :extra-deps {org.replikativ/datahike {:mvn/version "0.8.1862"}}}
 
   ;; Tests
   :test {:extra-paths ["test"]
