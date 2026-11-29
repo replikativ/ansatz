@@ -1169,6 +1169,19 @@
                         (apply sub_le_self) (apply mul_nonneg) (assumption) (assumption)])
      (is true))))
 
+(deftest test-enum-inductive-over-mathlib
+  ;; Enum noConfusion applies the prelude's noConfusionTypeEnum/noConfusionEnum by position, as
+  ;; Lean's mkAppM does: the v4.36 store keeps the compiled helper's hygienic last binder name
+  ;; (a._@._internal._hyg.0), which a lookup by binder name rejected. examples/rbtree.clj's
+  ;; RBColor is this shape.
+  (when-mathlib
+   (testing "an enumeration type defines over Mathlib and its constructors are distinct"
+     (eval '(ansatz.core/inductive ExMathlibColor [] (red) (black)))
+     (is (env/lookup (a/env) (name/from-string "ExMathlibColor.noConfusion")))
+     (a/prove-theorem 'ex-mathlib-red-ne-black [] '(Not (= ExMathlibColor ExMathlibColor.red ExMathlibColor.black))
+                      '[(intro h) (exact (ExMathlibColor.noConfusion h))])
+     (is (env/lookup (a/env) (name/from-string "ex-mathlib-red-ne-black"))))))
+
 (deftest test-perm-symm-thin
   ;; Thin PERM-cluster proof (the #146/#157 migration payoff): no hand-built List.Perm proof term,
   ;; just `induction` + `solve_by_elim` over the Perm constructors. Exercises the univ-poly apply
