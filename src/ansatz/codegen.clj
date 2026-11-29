@@ -920,78 +920,78 @@
             call-names (set/map-invert calls)
             lower-member
             (fn [n c]
-                 (let [t (gensym "t_")
-                       clauses
-                       (mapv
-                        (fn [rule]
-                          (let [ctor (env/lookup env (.ctor rule))
-                                ind (name/->string (.inductName ^ConstantInfo ctor))
-                                nf (.nfields rule)
-                                fields (mapv (fn [_] (gensym "field_")) (range nf))
-                                tagged? (tagged-inductive? env ind)
-                                structure (get @structure-registry ind)
-                                bindings (vec (mapcat
-                                               (fn [i]
-                                                 [(nth fields i)
-                                                  (cond
-                                                    (native/native-inductive ind)
-                                                    ((:field (native/native-inductive ind)) i t)
-                                                    (native/native-structure env ind)
-                                                    ((:field (native/native-structure env ind)) i t)
-                                                    (= ind "Nat") (list 'dec t)
-                                                    (= ind "List") (list (if (zero? i) 'first 'rest) t)
-                                                    structure (list (keyword (nth (:fields structure) i)) t)
-                                                    :else (list 'nth t (+ i (if tagged? 1 0))))])
-                                               (range nf)))
-                                rhs (beta-apply (.rhs rule)
-                                                (concat (map #(e/lift % nf 0) (take prefix-count args))
-                                                        (map #(e/bvar (- nf % 1)) (range nf))))
-                                [minor actuals] (e/get-app-fn-args rhs)
-                                actual-syms (mapv (fn [_] (gensym "arg_")) actuals)
-                                ctx (loop [ctx names
-                                           t (reduce (fn [t arg]
-                                                       (e/instantiate1 (e/forall-body t) arg))
-                                                     (.type ctor) (take (.numParams ctor) args))
-                                           fs fields]
-                                      (if (empty? fs) ctx
-                                          (recur (types/bind-type ctx (str (first fs)) (e/forall-type t))
-                                                 (e/forall-body t) (rest fs))))
-                                compiled (compile-minor
-                                          env minor ctx actual-syms
-                                          (keep-indexed
-                                           (fn [i actual]
-                                             (when (some #(and (e/const? %)
-                                                               (contains? group (name/->string (e/const-name %))))
-                                                         (tree-seq #(seq (children %)) children actual))
-                                               i)) actuals)
-                                          n)
+              (let [t (gensym "t_")
+                    clauses
+                    (mapv
+                     (fn [rule]
+                       (let [ctor (env/lookup env (.ctor rule))
+                             ind (name/->string (.inductName ^ConstantInfo ctor))
+                             nf (.nfields rule)
+                             fields (mapv (fn [_] (gensym "field_")) (range nf))
+                             tagged? (tagged-inductive? env ind)
+                             structure (get @structure-registry ind)
+                             bindings (vec (mapcat
+                                            (fn [i]
+                                              [(nth fields i)
+                                               (cond
+                                                 (native/native-inductive ind)
+                                                 ((:field (native/native-inductive ind)) i t)
+                                                 (native/native-structure env ind)
+                                                 ((:field (native/native-structure env ind)) i t)
+                                                 (= ind "Nat") (list 'dec t)
+                                                 (= ind "List") (list (if (zero? i) 'first 'rest) t)
+                                                 structure (list (keyword (nth (:fields structure) i)) t)
+                                                 :else (list 'nth t (+ i (if tagged? 1 0))))])
+                                            (range nf)))
+                             rhs (beta-apply (.rhs rule)
+                                             (concat (map #(e/lift % nf 0) (take prefix-count args))
+                                                     (map #(e/bvar (- nf % 1)) (range nf))))
+                             [minor actuals] (e/get-app-fn-args rhs)
+                             actual-syms (mapv (fn [_] (gensym "arg_")) actuals)
+                             ctx (loop [ctx names
+                                        t (reduce (fn [t arg]
+                                                    (e/instantiate1 (e/forall-body t) arg))
+                                                  (.type ctor) (take (.numParams ctor) args))
+                                        fs fields]
+                                   (if (empty? fs) ctx
+                                       (recur (types/bind-type ctx (str (first fs)) (e/forall-type t))
+                                              (e/forall-body t) (rest fs))))
+                             compiled (compile-minor
+                                       env minor ctx actual-syms
+                                       (keep-indexed
+                                        (fn [i actual]
+                                          (when (some #(and (e/const? %)
+                                                            (contains? group (name/->string (e/const-name %))))
+                                                      (tree-seq #(seq (children %)) children actual))
+                                            i)) actuals)
+                                       n)
                                 ;; Lower only the fields and induction hypotheses the minor uses.
-                                used (set (filter symbol? (tree-seq coll? seq compiled)))
-                                body (share-lazy-arguments
-                                      compiled
-                                      (into {} (keep (fn [[s actual]]
-                                                       (when (used s) [s (ansatz->clj env actual ctx)])))
-                                            (map vector actual-syms actuals)))]
-                            {:cidx (.cidx ctor) :ind ind :tagged? tagged? :nf nf
-                             :body (if (seq bindings) (list 'let bindings body) body)}))
-                        (.rules ^ConstantInfo c))
-                       {:keys [ind tagged?]} (first clauses)
-                       body (cond
-                              tagged? (list* 'case (list 'nth t 0)
-                                             (mapcat #(vector (:cidx %) (:body %)) clauses))
-                              (every? #(zero? (:nf %)) clauses)
-                              (enum-dispatch env c t (mapv :body clauses) args names)
-                              (= 1 (count clauses)) (:body (first clauses))
-                              (and (= 2 (count clauses)) (zero? (:nf (first clauses))))
-                              (list 'if (cond (= ind "Nat") (list 'zero? t)
-                                              (= ind "List") (list 'not (list 'seq t))
-                                              (native/native-inductive ind)
-                                              ((:none? (native/native-inductive ind)) t)
-                                              :else (list 'nil? t))
-                                    (:body (first clauses)) (:body (second clauses)))
-                              :else (throw (ex-info "Codegen: unsupported recursor shape"
-                                                    {:kind :codegen-error :recursor n})))]
-                   (list (calls n) [t] body)))
+                             used (set (filter symbol? (tree-seq coll? seq compiled)))
+                             body (share-lazy-arguments
+                                   compiled
+                                   (into {} (keep (fn [[s actual]]
+                                                    (when (used s) [s (ansatz->clj env actual ctx)])))
+                                         (map vector actual-syms actuals)))]
+                         {:cidx (.cidx ctor) :ind ind :tagged? tagged? :nf nf
+                          :body (if (seq bindings) (list 'let bindings body) body)}))
+                     (.rules ^ConstantInfo c))
+                    {:keys [ind tagged?]} (first clauses)
+                    body (cond
+                           tagged? (list* 'case (list 'nth t 0)
+                                          (mapcat #(vector (:cidx %) (:body %)) clauses))
+                           (every? #(zero? (:nf %)) clauses)
+                           (enum-dispatch env c t (mapv :body clauses) args names)
+                           (= 1 (count clauses)) (:body (first clauses))
+                           (and (= 2 (count clauses)) (zero? (:nf (first clauses))))
+                           (list 'if (cond (= ind "Nat") (list 'zero? t)
+                                           (= ind "List") (list 'not (list 'seq t))
+                                           (native/native-inductive ind)
+                                           ((:none? (native/native-inductive ind)) t)
+                                           :else (list 'nil? t))
+                                 (:body (first clauses)) (:body (second clauses)))
+                           :else (throw (ex-info "Codegen: unsupported recursor shape"
+                                                 {:kind :codegen-error :recursor n})))]
+                (list (calls n) [t] body)))
             ;; Lower the members reachable from the root's code, not the whole group: a
             ;; casesOn (ToLCNF visitCases) never calls the auxiliary recursors, and every
             ;; other member's minors would be lowered only to be discarded.
@@ -1060,23 +1060,23 @@
   [expr idx]
   (let [cache (java.util.IdentityHashMap.)]
     (letfn [(go [x d]
-              (if (<= (e/bvar-range x) (+ idx d))
-                0
-                (let [^java.util.HashMap m (or (.get cache x)
-                                               (let [m (java.util.HashMap.)] (.put cache x m) m))]
-                  (or (.get m (int d))
-                      (let [n (case (e/tag x)
-                                :bvar (if (= (e/bvar-idx x) (+ idx d)) 1 0)
-                                :app (+ (go (e/app-fn x) d) (go (e/app-arg x) d))
-                                :lam (+ (go (e/lam-type x) d) (go (e/lam-body x) (inc d)))
-                                :forall (+ (go (e/forall-type x) d) (go (e/forall-body x) (inc d)))
-                                :let (+ (go (e/let-type x) d) (go (e/let-value x) d)
-                                        (go (e/let-body x) (inc d)))
-                                :mdata (go (e/mdata-expr x) d)
-                                :proj (go (e/proj-struct x) d)
-                                0)]
-                        (.put m (int d) n)
-                        n)))))]
+                (if (<= (e/bvar-range x) (+ idx d))
+                  0
+                  (let [^java.util.HashMap m (or (.get cache x)
+                                                 (let [m (java.util.HashMap.)] (.put cache x m) m))]
+                    (or (.get m (int d))
+                        (let [n (case (e/tag x)
+                                  :bvar (if (= (e/bvar-idx x) (+ idx d)) 1 0)
+                                  :app (+ (go (e/app-fn x) d) (go (e/app-arg x) d))
+                                  :lam (+ (go (e/lam-type x) d) (go (e/lam-body x) (inc d)))
+                                  :forall (+ (go (e/forall-type x) d) (go (e/forall-body x) (inc d)))
+                                  :let (+ (go (e/let-type x) d) (go (e/let-value x) d)
+                                          (go (e/let-body x) (inc d)))
+                                  :mdata (go (e/mdata-expr x) d)
+                                  :proj (go (e/proj-struct x) d)
+                                  0)]
+                          (.put m (int d) n)
+                          n)))))]
       (go expr 0))))
 
 (clojure.core/defn- small-alt?
