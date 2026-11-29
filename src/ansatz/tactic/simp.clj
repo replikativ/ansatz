@@ -514,6 +514,23 @@
   (try (meta/whnf-at meta/empty-context st x :reducible (constantly false))
        (catch clojure.lang.ExceptionInfo _ x)))
 
+(defn- simp-whnf-opts
+  "whnfCore options for simp's meta configuration: a projection's structure is reduced at
+   reducible transparency (see simp-whnf-core)."
+  [st]
+  {:proj-whnf-fn (fn [_ y] (reducible-whnf st y))})
+
+(defn- simp-whnf-core
+  "Lean `whnfCore` under simp's meta configuration (Simp/Types.lean mkMetaConfig:
+   `proj := .yesWithDelta`, `transparency := .reducible`): beta, iota, zeta and projection
+   steps without unfolding the head. A projection's structure (and a quotient major) is
+   reduced by `whnf` at the CURRENT transparency (Meta/WHNF.lean whnfCore, `.proj _ i c`
+   with `.yesWithDelta`), which in simp is reducible: `(f x).1` with an ordinary
+   definition `f` stays stuck, as in Lean. `red/whnf-no-delta` alone reduces that
+   structure at default transparency."
+  [st x]
+  (red/whnf-no-delta (:env st) x (:lctx st) (simp-whnf-opts st)))
+
 (defn- inverse-error! [what n]
   (tactic-error! (str "Invalid `←` modifier: " what) {:name n}))
 
@@ -844,14 +861,18 @@
   (let [subst (atom {})
         ok (atom true)
         env (:env st)
+        ;; Lean tryTheoremCore unifies under simp's meta configuration: a projection's
+        ;; structure is reduced at reducible transparency, so `(f x).1` with an ordinary
+        ;; definition `f` matches only itself.
+        whnf-opts (simp-whnf-opts st)
         defeq? (fn [x y] (reducible-defeq? st x y))]
     (letfn [(go [p t depth]
                 (with-inc-rec-depth 1 p
                   (when @ok
                   ;; Lean tryTheoremCore matches with reducible isDefEq. Normalize
                   ;; both heads with the same reduction used by the index first.
-                    (let [p (dt/reduce-dt env p false)
-                          t (dt/reduce-dt env t false)]
+                    (let [p (dt/reduce-dt env p false whnf-opts)
+                          t (dt/reduce-dt env t false whnf-opts)]
                       (cond
                         (and (e/bvar? p) (>= (e/bvar-idx p) depth))
                         (let [param-idx (- (e/bvar-idx p) depth)]
@@ -1274,8 +1295,9 @@
             (when-let [matched (when seeded (binding [meta/*transparency* :reducible]
                               ;; Keep the index's raw-Nat.add/accessor normalization on
                               ;; both inputs (older exports use the raw spelling).
-                                              (meta/is-def-eq seeded st (dt/reduce-dt env lhs false)
-                                                              (dt/reduce-dt env expr false))))]
+                                              (meta/is-def-eq seeded st
+                                                              (dt/reduce-dt env lhs false (simp-whnf-opts st))
+                                                              (dt/reduce-dt env expr false (simp-whnf-opts st)))))]
               (reset! mctx matched)
               (when (synthesize-args mctx st env lemma-index config xs bis)
                 (let [rhs (instantiate (:rhs lemma))
@@ -2280,7 +2302,7 @@
                     ;; `Add.add→Nat.add`, `OfNat.ofNat→lit` etc., which strips the
                     ;; typeclass forms that downstream decision procedures (omega) match
                     ;; on and exposes a buggy `Nat.lt` equation lemma (malformed `1`).
-                    sw (red/whnf-no-delta (:env st) struct-arg (:lctx st))
+                    sw (simp-whnf-core st struct-arg)
                     [sh sargs] (e/get-app-fn-args sw)]
                 (when (e/const? sh)
                   (when-let [cci (env/lookup env (e/const-name sh))]
@@ -2753,7 +2775,7 @@
   ;; (Main.lean:222 "TODO: eta reduction"); contracting `fun x => F x` early made rules
   ;; indexed under the lambda unreachable.
   (or (when-let [expanded (try-reduce-fvar st expr)] (mk-result expanded))
-      (let [reduced (red/whnf-no-delta (:env st) expr (:lctx st))]
+      (let [reduced (simp-whnf-core st expr)]
         (when-not (= reduced expr) (mk-result reduced)))))
 
 ;; ============================================================
@@ -2798,9 +2820,8 @@
                 (with-inc-rec-depth 1 expr
                   (if-not (instance? ansatz.kernel.Expr expr)
                     expr
-                    (let [lctx (:lctx st)
-                          original expr
-                          reduced (red/whnf-no-delta env expr lctx)
+                    (let [original expr
+                          reduced (simp-whnf-core st expr)
                           expr (if (= reduced expr) expr reduced)
                           result
                           (case (e/tag expr)
@@ -2809,7 +2830,7 @@
                                        rebuilt (if (and (identical? f (e/app-fn expr))
                                                         (identical? a (e/app-arg expr)))
                                                  expr (e/app f a))
-                                       reduced (red/whnf-no-delta env rebuilt lctx)]
+                                       reduced (simp-whnf-core st rebuilt)]
                                    ;; Lean's dsimpReduce also fires a matcher iota
                                    ;; step on a constructor discriminant. Keep the
                                    ;; selected branch opaque until selection, as simp's
@@ -2821,9 +2842,9 @@
                             :let (visit st (e/instantiate1 (e/let-body expr) (e/let-value expr)))
                             :proj (let [v (visit st (e/proj-struct expr))]
                                     (if (identical? v (e/proj-struct expr)) expr
-                                        (red/whnf-no-delta env
-                                                           (e/proj (e/proj-type-name expr)
-                                                                   (e/proj-idx expr) v) lctx)))
+                                        (simp-whnf-core st
+                                                        (e/proj (e/proj-type-name expr)
+                                                                (e/proj-idx expr) v))))
                             :mdata (visit st (e/mdata-expr expr))
                             expr)]
                       (.put cache original result)
