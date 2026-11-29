@@ -14,7 +14,7 @@ connects them with checked codecs:
 Both contract documents are generated from their test tables: every row in them is run against
 clojure.core on generated inputs. This page explains how the pieces fit together; the tables
 are the precise reference. The worked example is [`examples/clojure_model.clj`](../examples/clojure_model.clj),
-loaded by `test/ansatz/clojure_model_doc_test.clj`.
+loaded by `ansatz.examples-test` (`test/ansatz/examples_test.clj`).
 
 ## 1. The DSL: Lean semantics with a clojure.core contract
 

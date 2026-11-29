@@ -3,8 +3,8 @@
 
    Plain Clojure functions become kernel definitions from their source (a/foreign ^:model,
    a/defmodel), are checked against clojure.core, proved to conform to their declared types
-   (a/conforms) and ported to the DSL (a/port). Every step asserts what the doc shows; the
-   test ansatz.clojure-model-doc-test loads this file.
+   (a/conforms) and ported to the DSL (a/port). Every step asserts what the doc shows;
+   ansatz.examples-test loads this file.
 
    Run: clj -M -i examples/clojure_model.clj"
   (:require [ansatz.core :as a]
