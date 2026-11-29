@@ -1097,6 +1097,9 @@
    such alternatives are substituted directly, so only the shared ones become a `let`.
    Clojure has no join points: an alternative that calls a constant compiled by direct
    recursion stays substituted, keeping its self-calls in tail position for `recur`.
+   A `let` evaluates its value, so only an alternative written as a lambda over all its
+   parameters (at least one) is bound; anything else is substituted, so binding never
+   changes evaluation order.
    Returns nil when no alternative is shared; the caller then beta-reduces as before."
   [env ^ConstantInfo ci head args]
   (when-let [info (matcher-info/get-matcher-info-core? env (e/const-name head))]
@@ -1114,6 +1117,13 @@
                        (vec (keep (fn [[pos np]]
                                     (let [alt (nth args pos)]
                                       (when (and (> (bvar-uses body (- arity pos 1)) 1)
+                                                 ;; `let` evaluates its value: bind only a literal
+                                                 ;; lambda over the alternative's parameters, whose
+                                                 ;; value is a closure (Lean gives a fieldless
+                                                 ;; alternative a Unit parameter, so np > 0)
+                                                 (pos? np)
+                                                 (loop [b alt i np]
+                                                   (or (zero? i) (and (e/lam? b) (recur (e/lam-body b) (dec i)))))
                                                  (not (small-alt? alt np))
                                                  (not-any? #(e/uses-const? alt %) raw))
                                         pos)))
