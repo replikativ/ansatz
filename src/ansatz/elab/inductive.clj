@@ -150,14 +150,34 @@
   (let [header (elab-headers environment param-pairs index-pairs result-level)]
     (assoc header :ctors (elab-ctors environment family header ctors-spec self-const))))
 
+(defn- check-headers
+  "Lean MutualInductive.lean checkHeaders (forallTelescopeCompatible over the parameters): every
+   header of a block has the first one's parameter names, binder kinds and types."
+  [specs headers]
+  (let [[s0 h0] [(first specs) (first headers)]]
+    (doseq [[s h] (rest (map vector specs headers))
+            [p0 p] (map vector (:params h0) (:params h))]
+      (let [fail (fn [msg] (throw (ex-info (str "Invalid mutually inductive types: " msg)
+                                           {:inductive (:name s) :preceding (:name s0) :parameter (:name p)})))]
+        (when-not (= (binder-info (:sym p0)) (binder-info (:sym p)))
+          (fail (str "Binder annotations for parameter `" (:name p) "` must match")))
+        (when-not (= (:name p0) (:name p))
+          (fail (str "Parameter names `" (:name p) "` and `" (:name p0) "` differ but were expected to match")))
+        ;; (the binders before it agree, so their de Bruijn indices do)
+        (when-not (= (:compiled-type p0) (:compiled-type p))
+          (fail (str "Parameter `" (:name p) "` has type " (e/->string (:compiled-type p))
+                     " but is expected to have type " (e/->string (:compiled-type p0)))))))))
+
 (defn elab-mutual
-  "Lean elabInductiveViews for a mutual block sharing `param-pairs`: `specs` is a vector of
-   {:name :index-pairs :ctors-spec :result-level :self-const}; returns per family
-   {:params :indices :type :ctors}."
+  "Lean elabInductiveViews for a block (one or several types) sharing `param-pairs`: `specs` is a
+   vector of {:name :index-pairs :ctors-spec :result-level :self-const}, each optionally with its
+   own `:param-pairs` (a `mutual` member writes its parameters; they must agree with the first
+   member's, Lean checkHeaders); returns per family {:params :indices :type :ctors}."
   [environment param-pairs specs]
-  (let [headers (mapv (fn [{:keys [index-pairs result-level]}]
-                        (elab-headers environment param-pairs index-pairs result-level))
+  (let [headers (mapv (fn [{:keys [index-pairs result-level] :as spec}]
+                        (elab-headers environment (or (:param-pairs spec) param-pairs) index-pairs result-level))
                       specs)
+        _ (check-headers specs headers)
         families (mapv (fn [spec header] {:name (:name spec) :type (:type header)
                                           :self-const (:self-const spec) :header header})
                        specs headers)]
