@@ -136,7 +136,7 @@ function values in verified bodies.
   (omega))
 
 ;; The following proofs use definitions from examples/ (llen, lmap, Sorted,
-;; insertSorted, balance1, ValidRB — see verified_list.clj, sorting.clj, rbtree.clj).
+;; insertSorted, balance1s, ValidRB — see verified_list.clj, sorting.clj, rbtree.clj).
 
 ;; Induction + grind: the standard pattern for list properties.
 ;; (induction l) splits into two goals:
@@ -161,24 +161,28 @@ function values in verified bodies.
   (Sorted (insertSorted x l))
   (induction h) (grind "insertSorted"))
 
-;; balance1 has 7 branches (from nested pattern matching on color + subtree shape).
+;; balance1s (rbtree.clj) is Okasaki's balance restricted to the left-left rotation:
+;; 5 branches, from nested pattern matching on color + subtree shape.
 ;; (cases hl) splits ValidRB(l) into leaf/node.
-;; (simp [balance1]) uses balance1's equation theorems to unfold it for each branch.
+;; (simp [balance1s]) uses balance1s's equation theorems to unfold it for each branch.
 ;; (grind) then applies ValidRB constructors and matches sub-proofs from context.
-;; The middle lines split further on color, subtree shape, and inner color
-;; to expose the left-left rotation case (the only one that restructures the tree).
-(a/theorem balance1-preserves-valid
+;; The fields cases generates are inaccessible, as in Lean, so (rename_i …) names them
+;; before the next split. The middle lines split further on color, subtree shape and
+;; inner color to expose the left-left rotation case (the one that restructures the tree).
+(a/theorem balance1s-preserves-valid
   [l :- (RBTree Nat), v :- Nat, r :- (RBTree Nat),
    hl :- (ValidRB l), hr :- (ValidRB r)]
-  (ValidRB (balance1 l v r))
+  (ValidRB (balance1s l v r))
   (cases hl)                           ;; leaf or node?
-  (all_goals (try (simp [balance1])))  ;; unfold via equation theorems
+  (all_goals (try (simp [balance1s]))) ;; unfold via equation theorems
   (all_goals (try (grind)))            ;; close the easy cases
+  (rename_i c l k r_l hl hr_l)         ;; name the node case's fields
   (all_goals (try (cases c)))          ;; red or black?
   (all_goals (try (cases l)))          ;; left subtree shape
+  (all_goals (try (rename_i color left key right)))
   (all_goals (try (cases color)))      ;; inner node color (detects LL rotation)
   (all_goals (try (cases hl)))         ;; decompose inner ValidRB proof
-  (all_goals (try (simp [balance1])))  ;; unfold the rotation case
+  (all_goals (try (simp [balance1s]))) ;; unfold the rotation case
   (all_goals (try (grind))))           ;; close all remaining goals
 ```
 
@@ -205,7 +209,7 @@ Ansatz adds these primitives to Clojure:
 
 4. **`a/structure`** — defines record types that compile to Clojure `defrecord`. Fields are accessible via keywords: `(:x point)`. Kernel-verified projections are auto-generated.
 
-The key idea: Lean 4's Mathlib library has 210,000+ proved theorems about math (algebra, analysis, topology). Ansatz lets you USE those theorems in your Clojure proofs. When you write `(apply mul_le_of_le_one_left)`, you're applying a theorem that was proved in Mathlib and verified by the kernel. Proofs are portable — Lean 4 proofs are imported into Ansatz, and Ansatz declarations can be [exported and re-checked by Lean 4's kernel](doc/kernel-validation.md#re-checking-in-lean-4s-kernel).
+The key idea: Lean 4's Mathlib library has 500,000+ proved theorems about math (algebra, analysis, topology). Ansatz lets you USE those theorems in your Clojure proofs. When you write `(apply mul_le_of_le_one_left)`, you're applying a theorem that was proved in Mathlib and verified by the kernel. Proofs are portable — Lean 4 proofs are imported into Ansatz, and Ansatz declarations can be [exported and re-checked by Lean 4's kernel](doc/kernel-validation.md#re-checking-in-lean-4s-kernel).
 
 ## Features
 
@@ -238,7 +242,7 @@ That is all: the Mathlib store is downloaded on first use. Lean 4 (elan) is need
 Add to `deps.edn`:
 
 ```clojure
-{:deps {org.replikativ/ansatz {:mvn/version "0.2.112"}}}  ; latest release: see the Clojars badge
+{:deps {org.replikativ/ansatz {:mvn/version "0.2.683"}}}  ; latest release: see the Clojars badge
 ```
 
 ### Startup time
@@ -285,7 +289,10 @@ name up in that repository's index, downloads the parts (resuming if interrupted
 against its SHA-256 and installs the store under the durable store root
 (`$ANSATZ_STORE_DIR` → `$XDG_DATA_HOME/ansatz/stores` → `~/.local/share/ansatz/stores`). It
 unpacks to about 5 GB and is used from then on; nothing is downloaded again. Because the index
-is read at fetch time, a new compatible import reaches you without a new ansatz release.
+is read at fetch time, a new compatible import reaches you without a new ansatz release — on a
+machine that has no store yet: an existing store at `<store root>/mathlib` is always used as it
+is, so to move to a newer import, rename or remove that directory (or point
+`ANSATZ_STORE_DIR` elsewhere) and `init!` fetches the current one.
 New imports write format 3 (lossless names, complete expressions); this build also reads
 format-1 and format-2 stores. A build that reads only format 1 is served the earlier
 `mathlib-v4.33.1-f1` import.
@@ -309,9 +316,11 @@ or to be independent of us:
 ./scripts/setup-mathlib.sh
 ```
 
-This clones `lean4export` and `mathlib4` (if not present), exports Mathlib to NDJSON
-with `mdata` preserved, dumps the instance registry and the `@[simp]`/`@[csimp]`/`@[extern]`
-attributes from the same toolchain, and runs the importer (`ansatz.import`), which produces a
+This clones `lean4export` and `mathlib4` (if not present), checks out the pinned release tags
+(`MATHLIB_TAG`, default `v4.36.0`; `LEAN4EXPORT_TAG`), fetches Mathlib's olean cache, exports
+Mathlib to NDJSON with `mdata` preserved, dumps the instance registry, the
+`@[simp]`/`@[csimp]`/`@[extern]` attributes and the module/docstring table from the same
+toolchain, and runs the importer (`ansatz.import`), which produces a
 **complete** store in one pass — the declaration trees, the attributes, the instance index,
 the matcher corpus, the recall keys, the `@[simp]` index and the catalogue — under the durable
 store root (`$ANSATZ_STORE_DIR` → `$XDG_DATA_HOME/ansatz/stores` → `~/.local/share/ansatz/stores`;
@@ -339,8 +348,10 @@ clj -M -e '
 '
 ```
 
-The authoritative full-corpus check uses the PSS-backed store. The imported-store
-verifier uses a higher fuel default than interactive tactic calls because full
+This checks the declarations one after another in one JVM. The authoritative full-corpus
+check, `./scripts/verify-mathlib.sh` (one JVM per slice, resumable from versioned
+checkpoints), uses the same PSS-backed store; see [doc/kernel-validation.md](doc/kernel-validation.md).
+The imported-store verifier uses a higher fuel default than interactive tactic calls because full
 Mathlib contains legitimate declarations above 20M kernel steps. For trace-level
 comparison against a patched Lean 4 build, see
 [doc/kernel-validation.md](doc/kernel-validation.md).
@@ -350,8 +361,16 @@ comparison against a patched Lean 4 build, see
 If you prefer step-by-step:
 
 ```bash
-# 1. Clone and build lean4export (https://github.com/leanprover/lean4export)
+# 0. Pin ONE Mathlib release and run every Lean step on its toolchain
+#    (the tags scripts/setup-mathlib.sh pins: MATHLIB_TAG, LEAN4EXPORT_TAG)
+git clone https://github.com/leanprover-community/mathlib4.git ../mathlib4
+git -C ../mathlib4 checkout v4.36.0
+export ELAN_TOOLCHAIN="$(cat ../mathlib4/lean-toolchain)"
+(cd ../mathlib4 && lake exe cache get)
+
+# 1. Clone and build lean4export (https://github.com/leanprover/lean4export) at the matching tag
 git clone https://github.com/leanprover/lean4export.git ../lean4export
+git -C ../lean4export checkout v4.36.0-rc1
 cd ../lean4export && lake build
 
 # 2. Export Mathlib to NDJSON (~5 min, ~5GB)
@@ -369,11 +388,18 @@ mv ../ansatz/test-data/mathlib-instances.tsv.partial ../ansatz/test-data/mathlib
 # 4. Dump the attributes (co-generated with the export)
 lake env lean --run ../ansatz/scripts/dump_attrs.lean Mathlib | gzip -c > ../ansatz/test-data/mathlib-attrs.ndjson.gz
 
-# 5. Import — one command, complete store (~30 min on 8 cores; keying runs on every core)
+# 5. Dump modules + docstrings (the catalogue's :decl/module and :decl/doc)
+lake env lean --run ../ansatz/scripts/dump_modules.lean Mathlib | gzip -c > ../ansatz/test-data/mathlib-modules.ndjson.gz
+
+# 6. Import — one command, complete store (keying runs on every core)
+#    ansatz.import <store> <ndjson> [branch] [attrs] [instances] [modules] [key=value …]
+#    (`-` for an absent optional file)
 cd ../ansatz
 clj -J-Xmx8g -M:datahike -m ansatz.import "$(clj -M -e '(print ((requiring-resolve (quote ansatz.store/store-dir)) "mathlib"))')" \
     test-data/mathlib.ndjson mathlib test-data/mathlib-attrs.ndjson.gz test-data/mathlib-instances.tsv \
-    "lean/toolchain=$(cat ../mathlib4/lean-toolchain)" "library/rev=$(git -C ../mathlib4 rev-parse HEAD)"
+    test-data/mathlib-modules.ndjson.gz \
+    "lean/toolchain=$ELAN_TOOLCHAIN" "library/tag=v4.36.0" "library/rev=$(git -C ../mathlib4 rev-parse HEAD)" \
+    "lean4export/rev=$(git -C ../lean4export rev-parse HEAD)"
 ```
 
 ### Setup CSLib Store (Verified Algorithms)
@@ -572,14 +598,31 @@ right-nested, as Lean's `→`. `->` is always Clojure's threading macro, never a
 ;; Creates: (->Point 3 4) => #user.Point{:x 3, :y 4}
 ;; Access: (:x p), (:y p)
 
+;; Structure inheritance (Lean's `extends`): the parent is the packed field toPoint,
+;; and the inherited accessors Point3.x, Point3.y are generated
+(a/structure Point3 [] :extends (Point) (z Nat))
+;; (->Point3 (->Point 1 2) 3) => #user.Point3{:toPoint #user.Point{:x 1, :y 2}, :z 3}
+
 ;; Inductive type
 (a/inductive Color [] (red) (green) (blue))
 (a/inductive MyList [α Type] (nil) (cons [head α] [tail (MyList α)]))
+
+;; deriving, as Lean's `deriving DecidableEq` (DecidableEq is the derivable class)
+(a/inductive Suit [] (hearts) (spades) :deriving [DecidableEq])
+(a/theorem hearts-ne-spades [] (Not (= Suit.hearts Suit.spades)) (decide))
 
 ;; Indexed inductive family (length-indexed vector)
 (a/inductive Vec [α Type] :indices [n Nat]
   (nil :where [0])
   (cons [a α] [m Nat] [tail (Vec α m)] :where [(+ m 1)]))
+
+;; Nested inductive type + mutual structural recursion (Lean's `mutual … end`)
+(a/inductive Rose [] (node [kids (List Rose)]))
+(a/mutual
+  (a/defn rose-size [r :- Rose] Nat
+    (match r (node kids) (+ (forest-size kids) 1)))
+  (a/defn forest-size [rs :- (List Rose)] Nat
+    (match rs nil 0 (cons r rs) (+ (rose-size r) (forest-size rs)))))
 ```
 
 Verified structural and well-founded definitions execute their predefinition bodies,
@@ -663,7 +706,7 @@ type when a branch such as an empty list needs an expected element type.
 | `(rfl)` | Close `a = a` goals |
 | `(intro h)` / `(intros h1 h2)` | Introduce forall binders / implication premises under the given names |
 | `(intro)` / `(intros)` | Introduce one / all binders with inaccessible names (`a✝…`); supply names when later tactics refer to them |
-| `(induction n)` | Structural induction; hypotheses that depend on `n` are reverted and re-introduced in each case, so the IH covers them (Lean's `induction`). Cases come in constructor order, fields named after the constructor's (`head`, `tail`, IH `ih_tail`) |
+| `(induction n)` | Structural induction; hypotheses that depend on `n` are reverted and re-introduced in each case, so the IH covers them (Lean's `induction`). Cases come in constructor order; their fields carry the constructor's field names (`head`, `tail`, IH `ih_tail`) but, as in Lean, are inaccessible until named with `rename_i`, `next`, `case` or `:with` |
 | `(induction n generalizing acc)` | Also generalize `acc` and its dependent hypotheses |
 | `(cases h)` | Case analysis, substituting constructors in dependent hypotheses as well as the goal |
 | `(induction xs :with [nil (rfl)] [(cons h t ih) (simp [ih])])` | Constructor alternatives with user-named fields and induction hypotheses; `cases` accepts the same `:with` syntax |
@@ -702,10 +745,9 @@ type when a branch such as an empty list needs an expected element type.
 | `(first (tac1) (tac2))` | Try tactics in order |
 | `(and_then (tac1) (tac2))` | Lean's `tac1 <;> tac2`: run `tac2` on every goal `tac1` produces; nest for `a <;> b <;> c` |
 
-`rw` and `rewrite` currently use unrestricted kernel definitional equality for
-metavariable-free matching comparisons. Ordinary definitions can therefore unfold inside
-matching arguments. This differs from Lean's `.reducible` default. For example, ansatz
-currently accepts:
+`rw` and `rewrite` match the pattern at reducible transparency, Lean's `Rewrite.Config`
+default: an ordinary definition does not unfold inside a matching argument. As in Lean,
+this is rejected ("Did not find an occurrence of the pattern"):
 
 ```clojure
 (a/defn hidden-id [n :- Nat] Nat n)
@@ -715,11 +757,10 @@ currently accepts:
   (rw [h]))
 ```
 
-Lean rejects the corresponding `rw [h]`; it needs `rw (transparency := .default) [h]`.
-Restricted matching is a known gap, tracked by a `:wip` regression. The rewrite
-configuration supports only `:occs`; `:transparency` and `:instances` settings are
-rejected until their semantics can be honored. Implicit instance arguments of rewrite
-lemmas are still synthesized automatically.
+Lean needs `rw (transparency := .default) [h]` here. The rewrite configuration supports
+only `:occs`; `:transparency` and `:instances` settings are rejected until their semantics
+can be honored. Implicit instance arguments of rewrite lemmas are still synthesized
+automatically.
 
 A Lean script translates line by line. Lean's
 
@@ -736,7 +777,8 @@ is
 ```clojure
 (induction op)
 (simp [memq])                                   ;; nil
-(intro hm) (intro hne)                          ;; cons: fields head, tail, ih_tail
+(rename_i head tail ih_tail)                    ;; cons: name its fields (Lean's `| cons h t ih`)
+(intro hm) (intro hne)
 (and_then (and_then (cases hh (Nat.beq head sc)) (cases hx (Nat.beq x head)))
           (simp_all [memq drop-nat Nat.beq_eq]))
 ```
@@ -757,7 +799,9 @@ reordering its patterns changes the generated declarations.
 - **Never mention compiled forms** (`Bool.rec`, `X.rec` applications, `_match_` auxiliaries) in
   statements or tactic arguments.
 - **Keep scripts close to the Lean script you would write.** The conformance suites pair
-  Ansatz proofs with their Lean counterparts in `test/lean/*.lean`.
+  Ansatz proofs with their Lean counterparts in `test/lean/*.lean`, and the
+  [Lean parity corpus](test/lean-parity/README.md) pins what Lean v4.36.0 itself does for the
+  simp, kernel and DSL behaviour the tests assert (`test/lean-parity/run.sh`).
 
 ## Configuration
 
@@ -784,14 +828,16 @@ All limits are configurable via dynamic vars in `ansatz.config`:
 | `*default-fuel*` | 20M | Interactive tactic/typechecker fuel per operation |
 | `*high-fuel*` | 50M | Fuel for deep instance chains |
 | `*max-whnf-depth*` | 512 | Maximum WHNF reduction depth |
-| `*max-synth-depth*` | 16 | Instance synthesis recursion depth |
-| `*max-candidates*` | 32 | Instance candidates tried per class |
+| `*synth-max-result-size*` | 128 | Instances in one synthesized answer (Lean's `synthInstance.maxSize`) |
+| `*synth-max-steps*` | 10000 | Tabled-resolution steps per synthesis problem; exceeding it is an error |
 | `*max-simp-steps*` | 100k | Maximum simp rewrite steps |
-| `*verbose*` | true | Print proof/definition results |
 | `*grind-debug*` | false | Log grind tactic exceptions |
 | `*grind-splits*` | 9 | Case splits per grind proof branch (Lean's `splits`) |
 | `*grind-timeout-ms*` | 20000 | Wall-clock budget per `grind` call; nil disables |
 | `*simprocs*` | [] | User-registered simplification procedures |
+| `*clj-surface*` | true | `a/defn` bodies keep `clojure.core`'s meaning or are refused (see [doc/clojure-contract.md](doc/clojure-contract.md)); `^:lean` on a name or `:ansatz/lean` on the namespace selects Lean style |
+
+`ansatz.core/*verbose*` (default true) prints each definition and proof result.
 
 ## Extending Ansatz
 
