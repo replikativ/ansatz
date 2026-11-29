@@ -3,7 +3,8 @@
    lowering tables (`builtin-app`/`builtin-value`). Extracted from ansatz.core. Reads the shared
    registries in ansatz.surface.ingest (structure/codegen/arity) and the structural ctor/recursor/
    arity machinery; the runtime (wandler) augments lowering via `codegen-registry`."
-  (:require [clojure.walk :as walk]
+  (:require [clojure.set :as set]
+            [clojure.walk :as walk]
             [ansatz.codegen.numeric]
             [ansatz.codegen.native :as native]
             [ansatz.kernel.expr :as e]
@@ -916,53 +917,46 @@
                           (recur (into (pop pending) (references c)) (assoc found n c))))
                       found))
             calls (into {} (map (fn [[n _]] [n (gensym "rec_")]) group))
-            defs
-            (binding [*recursor-calls*
-                      (reduce-kv (fn [m n sym]
-                                   (update m n (fnil conj [])
-                                           {:sym sym :prefix (vec (take prefix-count args))
-                                            :depth (count names)}))
-                                 *recursor-calls* calls)]
-              (mapv
-               (fn [[n c]]
-                 (let [t (gensym "t_")
-                       clauses
-                       (mapv
-                        (fn [rule]
-                          (let [ctor (env/lookup env (.ctor rule))
-                                ind (name/->string (.inductName ^ConstantInfo ctor))
-                                nf (.nfields rule)
-                                fields (mapv (fn [_] (gensym "field_")) (range nf))
-                                tagged? (tagged-inductive? env ind)
-                                structure (get @structure-registry ind)
-                                bindings (vec (mapcat
-                                               (fn [i]
-                                                 [(nth fields i)
-                                                  (cond
-                                                    (native/native-inductive ind)
-                                                    ((:field (native/native-inductive ind)) i t)
-                                                    (native/native-structure env ind)
-                                                    ((:field (native/native-structure env ind)) i t)
-                                                    (= ind "Nat") (list 'dec t)
-                                                    (= ind "List") (list (if (zero? i) 'first 'rest) t)
-                                                    structure (list (keyword (nth (:fields structure) i)) t)
-                                                    :else (list 'nth t (+ i (if tagged? 1 0))))])
-                                               (range nf)))
-                                rhs (beta-apply (.rhs rule)
-                                                (concat (map #(e/lift % nf 0) (take prefix-count args))
-                                                        (map #(e/bvar (- nf % 1)) (range nf))))
-                                [minor actuals] (e/get-app-fn-args rhs)
-                                actual-syms (mapv (fn [_] (gensym "arg_")) actuals)
-                                ctx (loop [ctx names
-                                           t (reduce (fn [t arg]
-                                                       (e/instantiate1 (e/forall-body t) arg))
-                                                     (.type ctor) (take (.numParams ctor) args))
-                                           fs fields]
-                                      (if (empty? fs) ctx
-                                          (recur (types/bind-type ctx (str (first fs)) (e/forall-type t))
-                                                 (e/forall-body t) (rest fs))))
-                                body (share-lazy-arguments
-                                      (compile-minor
+            call-names (set/map-invert calls)
+            lower-member
+            (fn [n c]
+              (let [t (gensym "t_")
+                    clauses
+                    (mapv
+                     (fn [rule]
+                       (let [ctor (env/lookup env (.ctor rule))
+                             ind (name/->string (.inductName ^ConstantInfo ctor))
+                             nf (.nfields rule)
+                             fields (mapv (fn [_] (gensym "field_")) (range nf))
+                             tagged? (tagged-inductive? env ind)
+                             structure (get @structure-registry ind)
+                             bindings (vec (mapcat
+                                            (fn [i]
+                                              [(nth fields i)
+                                               (cond
+                                                 (native/native-inductive ind)
+                                                 ((:field (native/native-inductive ind)) i t)
+                                                 (native/native-structure env ind)
+                                                 ((:field (native/native-structure env ind)) i t)
+                                                 (= ind "Nat") (list 'dec t)
+                                                 (= ind "List") (list (if (zero? i) 'first 'rest) t)
+                                                 structure (list (keyword (nth (:fields structure) i)) t)
+                                                 :else (list 'nth t (+ i (if tagged? 1 0))))])
+                                            (range nf)))
+                             rhs (beta-apply (.rhs rule)
+                                             (concat (map #(e/lift % nf 0) (take prefix-count args))
+                                                     (map #(e/bvar (- nf % 1)) (range nf))))
+                             [minor actuals] (e/get-app-fn-args rhs)
+                             actual-syms (mapv (fn [_] (gensym "arg_")) actuals)
+                             ctx (loop [ctx names
+                                        t (reduce (fn [t arg]
+                                                    (e/instantiate1 (e/forall-body t) arg))
+                                                  (.type ctor) (take (.numParams ctor) args))
+                                        fs fields]
+                                   (if (empty? fs) ctx
+                                       (recur (types/bind-type ctx (str (first fs)) (e/forall-type t))
+                                              (e/forall-body t) (rest fs))))
+                             compiled (compile-minor
                                        env minor ctx actual-syms
                                        (keep-indexed
                                         (fn [i actual]
@@ -971,32 +965,61 @@
                                                       (tree-seq #(seq (children %)) children actual))
                                             i)) actuals)
                                        n)
-                                      (zipmap actual-syms (map #(ansatz->clj env % ctx) actuals)))]
-                            {:cidx (.cidx ctor) :ind ind :tagged? tagged? :nf nf
-                             :body (if (seq bindings) (list 'let bindings body) body)}))
-                        (.rules ^ConstantInfo c))
-                       {:keys [ind tagged?]} (first clauses)
-                       body (cond
-                              tagged? (list* 'case (list 'nth t 0)
-                                             (mapcat #(vector (:cidx %) (:body %)) clauses))
-                              (every? #(zero? (:nf %)) clauses)
-                              (enum-dispatch env c t (mapv :body clauses) args names)
-                              (= 1 (count clauses)) (:body (first clauses))
-                              (and (= 2 (count clauses)) (zero? (:nf (first clauses))))
-                              (list 'if (cond (= ind "Nat") (list 'zero? t)
-                                              (= ind "List") (list 'not (list 'seq t))
-                                              (native/native-inductive ind)
-                                              ((:none? (native/native-inductive ind)) t)
-                                              :else (list 'nil? t))
-                                    (:body (first clauses)) (:body (second clauses)))
-                              :else (throw (ex-info "Codegen: unsupported recursor shape"
-                                                    {:kind :codegen-error :recursor n})))]
-                   (list (calls n) [t] body)))
-               group))
+                                ;; Lower only the fields and induction hypotheses the minor uses.
+                             used (set (filter symbol? (tree-seq coll? seq compiled)))
+                             body (share-lazy-arguments
+                                   compiled
+                                   (into {} (keep (fn [[s actual]]
+                                                    (when (used s) [s (ansatz->clj env actual ctx)])))
+                                         (map vector actual-syms actuals)))]
+                         {:cidx (.cidx ctor) :ind ind :tagged? tagged? :nf nf
+                          :body (if (seq bindings) (list 'let bindings body) body)}))
+                     (.rules ^ConstantInfo c))
+                    {:keys [ind tagged?]} (first clauses)
+                    body (cond
+                           tagged? (list* 'case (list 'nth t 0)
+                                          (mapcat #(vector (:cidx %) (:body %)) clauses))
+                           (every? #(zero? (:nf %)) clauses)
+                           (enum-dispatch env c t (mapv :body clauses) args names)
+                           (= 1 (count clauses)) (:body (first clauses))
+                           (and (= 2 (count clauses)) (zero? (:nf (first clauses))))
+                           (list 'if (cond (= ind "Nat") (list 'zero? t)
+                                           (= ind "List") (list 'not (list 'seq t))
+                                           (native/native-inductive ind)
+                                           ((:none? (native/native-inductive ind)) t)
+                                           :else (list 'nil? t))
+                                 (:body (first clauses)) (:body (second clauses)))
+                           :else (throw (ex-info "Codegen: unsupported recursor shape"
+                                                 {:kind :codegen-error :recursor n})))]
+                (list (calls n) [t] body)))
+            ;; Lower the members reachable from the root's code, not the whole group: a
+            ;; casesOn (ToLCNF visitCases) never calls the auxiliary recursors, and every
+            ;; other member's minors would be lowered only to be discarded.
+            defs
+            (binding [*recursor-calls*
+                      (reduce-kv (fn [m n sym]
+                                   (update m n (fnil conj [])
+                                           {:sym sym :prefix (vec (take prefix-count args))
+                                            :depth (count names)}))
+                                 *recursor-calls* calls)]
+              (loop [pending [root] lowered {} order []]
+                (if-let [n (first pending)]
+                  (if (contains? lowered n)
+                    (recur (rest pending) lowered order)
+                    (let [d (lower-member n (group n))]
+                      (recur (concat (rest pending)
+                                     (keep call-names (tree-seq coll? seq (nth d 2))))
+                             (assoc lowered n d) (conj order n))))
+                  (mapv lowered order))))
             eta? (<= (count args) major-idx)
             t (gensym "major_")
-            result (list 'letfn defs
-                         (list (calls root) (if eta? t (ansatz->clj env (nth args major-idx) names))))
+            major (if eta? t (ansatz->clj env (nth args major-idx) names))
+            [_ [param] body] (first defs)
+            result (if (and (= 1 (count defs))
+                            (not-any? #{(calls root)} (tree-seq coll? seq body)))
+                     ;; Non-recursive (a casesOn): bind the major, as the single-motive path does.
+                     (list 'let [param major] body)
+                     (list 'letfn defs (list (calls root) major)))
             result (reduce (fn [f x] (list f (ansatz->clj env x names))) result
                            (drop (inc major-idx) args))]
         (if eta? (list 'fn [t] result) result)))))
@@ -1016,7 +1039,7 @@
     (with-meta form (assoc (meta form) ::resolved-head head))
     form))
 
-(clojure.core/defn- visit-no-confusion [env args ca names {:keys [arity num-fields]}]
+(clojure.core/defn- visit-no-confusion [env args cad names {:keys [arity num-fields]}]
   ;; ToLCNF.visitNoConfusion / expandNoConfusionMajor (.perCtor): discard
   ;; equality proofs before visiting the continuation. Erased proof arguments
   ;; use Unit.unit's nil runtime representation; no kernel term is admitted here.
@@ -1025,10 +1048,97 @@
                  (beta-apply (nth args arity)
                              (concat (repeat num-fields (e/const' (name/from-string "Unit.unit") []))
                                      (drop (inc arity) args))) names)
-    (let [missing (vec (repeatedly (- (inc arity) (count ca)) #(gensym "nc_arg_")))
-          major (nth (into (vec ca) missing) arity)
+    (let [missing (vec (repeatedly (- (inc arity) (count cad)) #(gensym "nc_arg_")))
+          major (if (< arity (count cad)) @(nth cad arity) (peek missing))
           body (reduce (fn [f _] (list f nil)) major (range num-fields))]
       (reduce (fn [body arg] (list 'fn [arg] body)) body (reverse missing)))))
+
+(clojure.core/defn- bvar-uses
+  "How often loose bvar `idx` occurs in `expr`, counting each occurrence in the tree (a
+   shared subterm counts once per occurrence, as after substitution). Memoized per shared
+   subterm and binder depth."
+  [expr idx]
+  (let [cache (java.util.IdentityHashMap.)]
+    (letfn [(go [x d]
+                (if (<= (e/bvar-range x) (+ idx d))
+                  0
+                  (let [^java.util.HashMap m (or (.get cache x)
+                                                 (let [m (java.util.HashMap.)] (.put cache x m) m))]
+                    (or (.get m (int d))
+                        (let [n (case (e/tag x)
+                                  :bvar (if (= (e/bvar-idx x) (+ idx d)) 1 0)
+                                  :app (+ (go (e/app-fn x) d) (go (e/app-arg x) d))
+                                  :lam (+ (go (e/lam-type x) d) (go (e/lam-body x) (inc d)))
+                                  :forall (+ (go (e/forall-type x) d) (go (e/forall-body x) (inc d)))
+                                  :let (+ (go (e/let-type x) d) (go (e/let-value x) d)
+                                          (go (e/let-body x) (inc d)))
+                                  :mdata (go (e/mdata-expr x) d)
+                                  :proj (go (e/proj-struct x) d)
+                                  0)]
+                          (.put m (int d) n)
+                          n)))))]
+      (go expr 0))))
+
+(clojure.core/defn- small-alt?
+  "LCNF Simp shouldInlineLocal's isSmall (smallThreshold 1): under its parameters the
+   alternative is one constant/variable/literal or one application of such atoms."
+  [alt num-params]
+  (let [atom? #(or (e/bvar? %) (e/const? %) (e/lit-nat? %) (e/lit-str? %) (e/sort? %))
+        body (loop [b alt k num-params]
+               (if (and (pos? k) (e/lam? b)) (recur (e/lam-body b) (dec k)) b))
+        [f xs] (e/get-app-fn-args body)]
+    (and (atom? f) (every? atom? xs))))
+
+(clojure.core/defn- inline-matcher
+  "Lean ToDecl.lean inlineMatchers: bind each alternative to a local before beta-reducing
+   the matcher's definition, so an alternative the matcher reaches from several branches
+   (a wildcard after nested constructor patterns) is lowered once, not once per branch.
+   LCNF then inlines a local function used once or small (Simp shouldInlineLocal); here
+   such alternatives are substituted directly, so only the shared ones become a `let`.
+   Clojure has no join points: an alternative that calls a constant compiled by direct
+   recursion stays substituted, keeping its self-calls in tail position for `recur`.
+   Returns nil when no alternative is shared; the caller then beta-reduces as before."
+  [env ^ConstantInfo ci head args]
+  (when-let [info (matcher-info/get-matcher-info-core? env (e/const-name head))]
+    (let [arity (matcher-info/arity info)
+          lparams (.levelParams ci)
+          levels (e/const-levels head)]
+      (when (and (>= (count args) arity) (= (count lparams) (count levels)))
+        (let [subst (zipmap lparams levels)
+              value (e/instantiate-level-params (.value ci) subst)
+              body (loop [b value k arity]
+                     (cond (zero? k) b
+                           (e/lam? b) (recur (e/lam-body b) (dec k))))
+              raw (map #(name/from-string %) *raw-constants*)
+              shared (when body
+                       (vec (keep (fn [[pos np]]
+                                    (let [alt (nth args pos)]
+                                      (when (and (> (bvar-uses body (- arity pos 1)) 1)
+                                                 (not (small-alt? alt np))
+                                                 (not-any? #(e/uses-const? alt %) raw))
+                                        pos)))
+                                  (map vector (matcher-info/get-alt-range info)
+                                       (matcher-info/alt-num-params info)))))]
+          (when (seq shared)
+            (let [k (count shared)
+                  slot (zipmap shared (range))
+                  ;; the alternatives' binder types, from the matcher's own telescope
+                  alt-types (loop [t (e/instantiate-level-params (.type ci) subst)
+                                   i 0 acc {}]
+                              (if (> i (peek shared))
+                                acc
+                                (recur (e/instantiate1 (e/forall-body t) (nth args i))
+                                       (inc i)
+                                       (if (slot i) (assoc acc i (e/forall-type t)) acc))))
+                  inner (beta-apply value
+                                    (map-indexed (fn [i arg]
+                                                   (if-let [j (slot i)]
+                                                     (e/bvar (- k j 1))
+                                                     (e/lift arg k 0)))
+                                                 args))]
+              (reduce (fn [b [j pos]]
+                        (e/let' "_alt" (e/lift (alt-types pos) j 0) (e/lift (nth args pos) j 0) b))
+                      inner (reverse (map-indexed vector shared))))))))))
 
 (clojure.core/defn- let-local-name
   "The Clojure local a let binds: its user name when that is a plain one-component name not
@@ -1108,22 +1218,29 @@
                                          (ansatz->clj env arg names))))
               cad (mapv (fn [i arg] (delay (compile-arg i arg))) (range) args)
               ca (delay (mapv deref cad))]
-          (if-let [bi (or (when-let [entry
-                                     (some (fn [{:keys [prefix depth] :as entry}]
-                                             (when (and (>= (count names) depth)
-                                                        (= (mapv #(e/lift % (- (count names) depth) 0) prefix)
-                                                           (vec (take (count prefix) args))))
-                                               entry))
-                                           (get *recursor-calls* h))]
-                            (fn [env head _ ca _]
-                              (let [ci (env/lookup env (e/const-name head))
-                                    idx (+ (.numParams ci) (.numMotives ci) (.numMinors ci) (.numIndices ci))]
-                                (reduce (fn [f a] (list f a)) (list (:sym entry) (nth ca idx)) (drop (inc idx) ca)))))
-                          (when-let [info (get (env/get-extension env :no-confusion {}) h)]
-                            (when (= :per-ctor (:kind info))
-                              (fn [env _ args ca names] (visit-no-confusion env args ca names info))))
-                          (builtin-app h))]
-            (bi env head args @ca names)
+          ;; Each handler takes the per-argument delays and forces only what it emits. A call
+          ;; of a recursor being lowered (an induction hypothesis) needs its major premise and
+          ;; any over-applied arguments, never its motives and minors: forcing them lowered the
+          ;; enclosing recursor's minors once per induction hypothesis, so each nested-type
+          ;; pattern level multiplied the work by the group's IH count (#G5).
+          (if-let [lower (or (when-let [entry
+                                        (some (fn [{:keys [prefix depth] :as entry}]
+                                                (when (and (>= (count names) depth)
+                                                           (= (mapv #(e/lift % (- (count names) depth) 0) prefix)
+                                                              (vec (take (count prefix) args))))
+                                                  entry))
+                                              (get *recursor-calls* h))]
+                               (fn []
+                                 (let [ci (env/lookup env (e/const-name head))
+                                       idx (+ (.numParams ci) (.numMotives ci) (.numMinors ci) (.numIndices ci))]
+                                   (reduce (fn [f a] (list f @a))
+                                           (list (:sym entry) @(nth cad idx)) (drop (inc idx) cad)))))
+                             (when-let [info (get (env/get-extension env :no-confusion {}) h)]
+                               (when (= :per-ctor (:kind info))
+                                 (fn [] (visit-no-confusion env args cad names info))))
+                             (when-let [bi (builtin-app h)]
+                               (fn [] (bi env head args @ca names))))]
+            (lower)
             ;; Constructor application
             ;; For structures (defrecord): use ->RecordName constructor
             ;; For other inductives: tagged vector [field1 field2 ...]
@@ -1332,7 +1449,8 @@
                       (when (or (match-aux? h) (matcher-info/is-matcher-core env h))
                         (when-let [ci (env/lookup env (e/const-name head))]
                           (when-let [v (.value ^ConstantInfo ci)]
-                            (ansatz->clj env (beta-apply v args) names))))
+                            (ansatz->clj env (or (inline-matcher env ci head args) (beta-apply v args))
+                                         names))))
             ;; Structure OWN-field projection {Struct}.{field}: keyword access on the self argument,
             ;; applied FLAT to any extra args. This is the Lean-faithful instance-projection lowering
             ;; (mirrors the e/proj? path) — a binary op field like `add` lowers to `((:add rec) x y)`
