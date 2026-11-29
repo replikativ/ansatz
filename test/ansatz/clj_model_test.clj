@@ -8,6 +8,8 @@
             [ansatz.clj-model :as m]
             [ansatz.clj-model.translate :as tr]
             [ansatz.clj-model.boundary :as b]
+            [ansatz.clj-core :as core]
+            [ansatz.clj-core.embed :as emb]
             [ansatz.codegen :as cg]
             [ansatz.surface.data :as data]
             [ansatz.surface.ingest :as ingest]
@@ -254,3 +256,160 @@
     (is (thrown? ArithmeticException (doall (use-succ-map [Long/MAX_VALUE]))))
     (is (proves? '(= Int (succ-int 9223372036854775807) 0) '[(rfl)])
         "the :tested gap, visible: the kernel's value where the model has no claim")))
+
+;; ── CljCore S1b (ansatz.clj-core): types, syntax operations, the embedding chain ─────────────
+;; The round trips πV ∘ ιV and πM ∘ ιM are theorems (resource ansatz/clj_core/embed.edn); here
+;; the compiled functions run on generated values, doubles included (not provable: Lean's Float
+;; is opaque), and the generators are checked to stay in the theorems' domain (wfV, wfM).
+
+(defn- clj-core! []
+  (binding [a/*verbose* false] (emb/install!)))
+
+(def ^:private clj-core-theorems
+  ["CljCore.subst_id" "CljCore.ws_weaken" "CljCore.ws_closed" "CljCore.ws_subst" "CljCore.isVal_lift"
+   "CljCore.isData_isVal" "CljCore.erase_subst" "CljCore.erase_stamp" "CljCore.wsb_stamp" "CljCore.isVal_stamp"
+   "CljCore.erase_substAll" "CljCore.erase_inst" "CljCore.erase_inst_subst" "CljCore.ws_substAll" "CljCore.ws_inst"
+   "CljCore.char_ofNat_toNat" "CljCore.unutf16_utf16" "CljCore.joinNs_splitNs" "CljCore.piM_iotaM"
+   "CljCore.dedupe_nodup" "CljCore.piV_iotaV"])
+
+(deftest clj-core-is-kernel-checked
+  (clj-core!)
+  (doseq [n clj-core-theorems]
+    (let [^ansatz.kernel.ConstantInfo ci (env/lookup (a/env) (name/from-string n))]
+      (is (and ci (.isThm ci)) n)))
+  (is (.isOpaq ^ansatz.kernel.ConstantInfo (env/lookup (a/env) (name/from-string "CljCore.dblBits")))
+      "the double bits are an opaque constant, as Lean's Float.toBits")
+  (is (= 12 (.numMotives ^ansatz.kernel.ConstantInfo (env/lookup (a/env) (name/from-string "CljCore.Tm.rec"))))
+      "one mutual block {Tm, Arity, Entry, Catch}, with its 8 nested container types")
+  (testing "the trust base is Lean's standard axioms"
+    (doseq [n ["CljCore.piM_iotaM" "CljCore.piV_iotaV" "CljCore.ws_inst" "CljCore.erase_inst"]]
+      (let [r ((requiring-resolve 'ansatz.clj-model.proof/trust-report) (symbol n))]
+        (is (empty? (get-in r [:axioms :other])) n)))))
+
+;; Runtime terms in the tagged representation [ctor-index field…] (Tm: lit 0, coll 1, fnv 4,
+;; var 9, app 10, let_ 11); an Arity is [n rest body]; lists are Clojure lists.
+(defn- tvar [i] [9 i])
+(def ^:private tnil [0 [0]])
+(defn- tapp [f & xs] [10 f (apply list xs)])
+(defn- tfn [id body] [4 id false (list [1 false body])])
+(defn- tvec [& xs] [1 [1] (apply list xs)])
+(defn- tlet [e b] [11 e b])
+
+(deftest clj-core-syntax-at-runtime
+  (clj-core!)
+  (let [f core/core-fn
+        ;; (let [x (fn [y] (fn [z] z))] [(fn [w] w) x <free 0>])
+        body (tlet (tfn 0 (tfn 0 (tvar 0))) (tvec (tfn 0 (tvar 0)) (tvar 0) (tvar 1)))]
+    (testing "subst, wsb, isVal, isData"
+      (is (= (tapp tnil (tvar 0)) ((f "CljCore.subst") 0 tnil (tapp (tvar 0) (tvar 1)))))
+      (is (true? ((f "CljCore.wsb") 1 body)))
+      (is (false? ((f "CljCore.wsb") 0 body)))
+      (is (true? ((f "CljCore.isVal") (tvec tnil (tfn 3 (tvar 0))))))
+      (is (false? ((f "CljCore.isVal") (tapp (tvar 0)))))
+      (is (false? ((f "CljCore.isData") (tfn 0 (tvar 0)))))
+      (is (true? ((f "CljCore.isData") (tvec tnil tnil)))))
+    (testing "stamping: the body's own fn* nodes get fresh ids, nested bodies wait for their activation"
+      (let [[a t] ((f "CljCore.stamp") 5 body)]
+        (is (= 7 a))
+        (is (= (tlet (tfn 6 (tfn 0 (tvar 0))) (tvec (tfn 7 (tvar 0)) (tvar 0) (tvar 1))) t))
+        (is (= [7 t] ((f "CljCore.stamp") 7 t)) "stamped nodes are left alone")))
+    (testing "inst: stamp, then substitute the arguments (head = index 0)"
+      (let [[a t] ((f "CljCore.inst") 5 (list tnil) body)]
+        (is (= 7 a))
+        (is (= (tlet (tfn 6 (tfn 0 (tvar 0))) (tvec (tfn 7 (tvar 0)) (tvar 0) tnil)) t))
+        (is (true? ((f "CljCore.wsb") 0 t)))
+        (is (= ((f "CljCore.erase") t) ((f "CljCore.erase") ((f "CljCore.substAll") (list tnil) body)))
+            "erase ∘ inst = subst (CljCore.erase_inst_subst)")))))
+
+;; ── Generators (seeded) ──────────────────────────────────────────────────────────────────────
+
+(defn- gen-str [^java.util.Random r]
+  (apply str (repeatedly (.nextInt r 4)
+                         #(case (.nextInt r 4)
+                            0 "a" 1 "/" 2 "é" 3 (String. (Character/toChars (+ 0x1F600 (.nextInt r 64))))))))
+
+(defn- gen-name [^java.util.Random r]
+  (let [s (str (gen-str r) "x")] (if (zero? (.nextInt r 2)) s (str (gen-str r) "y/" s))))
+
+(def ^:private sample-doubles [0.0 -0.0 1.5 -2.25 ##NaN ##Inf ##-Inf Double/MIN_VALUE Double/MAX_VALUE 1e-310])
+
+(defn- gen-cljm
+  "A Clojure value CljM models (doubles included), depth-bounded; maps of up to 12 entries."
+  [^java.util.Random r depth]
+  (let [atom* #(case (.nextInt r 9)
+                 0 nil 1 (zero? (.nextInt r 2)) 2 (- (.nextInt r 2000) 1000)
+                 3 (rand-nth [Long/MIN_VALUE Long/MAX_VALUE 9223372036854775808N -9223372036854775809N])
+                 4 (nth sample-doubles (.nextInt r (count sample-doubles)))
+                 5 (char (+ 32 (.nextInt r 90))) 6 (gen-str r)
+                 7 (keyword (gen-name r)) 8 (symbol (gen-name r)))]
+    (if (or (zero? depth) (< (.nextInt r 3) 1))
+      (atom*)
+      (let [xs (vec (repeatedly (.nextInt r 4) #(gen-cljm r (dec depth))))]
+        (case (.nextInt r 6)
+          0 xs 1 (apply list xs) 2 (seq (map identity (cons 0 xs))) 3 (set xs)
+          4 (into {} (map (fn [x] [x (gen-cljm r (dec depth))]) xs))
+          5 (zipmap (range (+ 9 (.nextInt r 4))) (range)))))))
+
+(defn- gen-value
+  "A well-formed DSL Value (CljCore.wfV): longs in range, maps of at most 8 entries and sets of
+   at most one element; doubles included."
+  [^java.util.Random r depth]
+  (if (or (zero? depth) (< (.nextInt r 3) 1))
+    (case (.nextInt r 6)
+      0 nil 1 (zero? (.nextInt r 2)) 2 (- (.nextInt r 2000) 1000) 3 (gen-str r)
+      4 (keyword (gen-name r)) 5 (nth sample-doubles (.nextInt r (count sample-doubles))))
+    (case (.nextInt r 3)
+      0 (vec (repeatedly (.nextInt r 4) #(gen-value r (dec depth))))
+      1 (into {} (map (fn [i] [(keyword (str "k" i)) (gen-value r (dec depth))]) (range (.nextInt r 9))))
+      2 (if (zero? (.nextInt r 2)) #{} #{(gen-value r (dec depth))}))))
+
+(defn- rt=
+  "Structural equality of runtime representations, doubles by their bits (NaN = NaN)."
+  [x y]
+  (cond (and (double? x) (double? y)) (= (Double/doubleToRawLongBits x) (Double/doubleToRawLongBits y))
+        (and (sequential? x) (sequential? y)) (and (= (count x) (count y)) (every? true? (map rt= x y)))
+        :else (= x y)))
+
+(deftest clj-core-embedding-round-trips
+  (clj-core!)
+  (let [f core/core-fn
+        iotaM (f "CljCore.iotaM") piM (f "CljCore.piM") wfM (f "CljCore.wfM")
+        iotaV (f "CljCore.iotaV") piV (f "CljCore.piV") wfV (f "CljCore.wfV")
+        r (java.util.Random. 20261129)]
+    (testing "πM (ιM x) = some x on generated CljM values, doubles included (theorem: CljCore.piM_iotaM)"
+      (let [xs (repeatedly 300 #(gen-cljm r 3))
+            no-double? (fn [x] (not-any? double? (tree-seq coll? seq x)))]
+        (doseq [x xs]
+          (let [v (m/edn->cljv x)
+                back (m/opt-value (piM (iotaM v)))]
+            (is (and back (rt= v (:some back))) (pr-str x))
+            ;; (EDN maps with NaN inside a key cannot be looked up: compared above, by bits)
+            (when-not (some #(and (double? %) (Double/isNaN %)) (tree-seq coll? seq x))
+              (is (m/strict= x (m/cljv->edn (:some back))) (pr-str x)))
+            (is (= (no-double? x) (wfM 0 v)) (str "in the theorem's domain exactly when double-free: " (pr-str x)))))
+        (is (< 30 (count (filter no-double? xs))) "the generator reaches the theorem's domain")))
+    (testing "the embedding's choices"
+      (let [lit (fn [x] (nth (iotaM (m/edn->cljv x)) 1))]
+        (is (= [2 1] (lit 1)) "a long")
+        (is (= [3 9223372036854775808N] (lit 9223372036854775808N)) "out of range: a BigInt atom")
+        (is (= [6 '(55357 56832)] (lit "😀")) "strings are UTF-16 units")
+        (is (= [7 '(97) '(98 47 99)] (lit :a/b/c)) "the namespace splits at the first /")
+        (is (= [7 nil '(47)] (lit (keyword "/"))) "the name / has no namespace")
+        (is (= [4 (emb/float-bits -0.0)] (lit -0.0)) "a double is its bit pattern")
+        (is (= nil (nth (iotaM (m/edn->cljv {1 2})) 1)) "a small map is an array map (Ord.ins)")
+        (is (= 1 (nth (iotaM (m/edn->cljv (zipmap (range 9) (range 9)))) 1)) "9 entries: hashed (Ord.hashed)")
+        (is (nil? (m/opt-value (piM [2 1 (list [tnil tnil])])))
+            "a hashed map of at most 8 entries has no CljM counterpart")))
+    (testing "πV (ιV v) = some v on generated well-formed Values (theorem: CljCore.piV_iotaV)"
+      (doseq [x (repeatedly 300 #(gen-value r 3))]
+        (let [v (data/edn->value x)
+              back (m/opt-value (piV (iotaV v)))]
+          (is (true? (wfV 0 v)) (pr-str x))
+          (is (and back (rt= v (:some back))) (pr-str x))
+          (testing "the whole chain Value → CljM.V → Tm → CljM.V → Value"
+            (let [m (m/opt-value (piM (iotaM (iotaV v))))
+                  back2 (some-> m :some piV m/opt-value)]
+              (is (and back2 (rt= v (:some back2))) (pr-str x)))))))
+    (testing "outside the conventions: a set of two elements iterates in hash order, πV refuses it"
+      (is (nil? (m/opt-value (piV (iotaV (data/edn->value #{1 2}))))))
+      (is (false? (wfV 0 (data/edn->value #{1 2})))))))
