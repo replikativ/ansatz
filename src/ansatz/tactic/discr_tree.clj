@@ -111,30 +111,33 @@
    before a bad root key. Class projections retain their accessor key.
    Retain compatibility with raw Nat.add in older declarations by folding it
    to Lean's mkAddNat form, which surface addition now uses too."
-  [env expr root?]
-  (loop [expr (red/whnf-no-delta env expr) depth 0]
-    (when (>= depth 512)
-      (throw (ex-info "Tactic error: discrimination tree maxRecDepth exceeded"
-                      {:kind :tactic-error :limit :max-rec-depth :max-rec-depth 512})))
-    (let [[head args] (e/get-app-fn-args expr)
-          ci (when (e/const? head) (env/lookup env (e/const-name head)))
-          projection (when ci (red/accessor->stuck-proj env expr))
-          next-expr (when (and ci (= :abbrev (env/get-reducibility-hints ci)))
-                      (if projection
-                        ;; Kernel abbrev hints alone do not distinguish class
-                        ;; projections (Lean explicitly keeps these irreducible).
-                        (when (ansatz-structure? (e/proj-type-name (e/get-app-fn projection))) projection)
-                        (red/unfold-head-once env expr)))]
-      (cond
-        (and (e/const? head) (= (e/const-name head) (name/from-string "Nat.add"))
-             (= 2 (count args)))
-        (mk-add-nat (first args) (second args))
+  ([env expr root?] (reduce-dt env expr root? nil))
+  ([env expr root? whnf-opts]
+   ;; `whnf-opts` reach whnfCore (e.g. `:proj-whnf-fn`): a matcher passes its own
+   ;; transparency; index keys use the default, which persisted keys were built with.
+   (loop [expr (red/whnf-no-delta env expr nil whnf-opts) depth 0]
+     (when (>= depth 512)
+       (throw (ex-info "Tactic error: discrimination tree maxRecDepth exceeded"
+                       {:kind :tactic-error :limit :max-rec-depth :max-rec-depth 512})))
+     (let [[head args] (e/get-app-fn-args expr)
+           ci (when (e/const? head) (env/lookup env (e/const-name head)))
+           projection (when ci (red/accessor->stuck-proj env expr))
+           next-expr (when (and ci (= :abbrev (env/get-reducibility-hints ci)))
+                       (if projection
+                         ;; Kernel abbrev hints alone do not distinguish class
+                         ;; projections (Lean explicitly keeps these irreducible).
+                         (when (ansatz-structure? (e/proj-type-name (e/get-app-fn projection))) projection)
+                         (red/unfold-head-once env expr nil whnf-opts)))]
+       (cond
+         (and (e/const? head) (= (e/const-name head) (name/from-string "Nat.add"))
+              (= 2 (count args)))
+         (mk-add-nat (first args) (second args))
 
-        (and next-expr (not= next-expr expr)
-             (not (and root? (bad-key? next-expr))))
-        (recur next-expr (inc depth))
+         (and next-expr (not= next-expr expr)
+              (not (and root? (bad-key? next-expr))))
+         (recur next-expr (inc depth))
 
-        :else expr))))
+         :else expr)))))
 
 ;; ============================================================
 ;; Expression → Key sequence (Lean 4's mkPath / pushArgs)
