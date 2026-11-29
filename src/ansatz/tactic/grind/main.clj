@@ -8,7 +8,6 @@
             [ansatz.kernel.reduce :as red]
             [ansatz.eqns :as eqns]
             [ansatz.matchers :as matchers]
-            [ansatz.state :as state]
             [ansatz.tactic.basic :as basic]
             [ansatz.tactic.proof :as proof]
             [ansatz.tactic.grind.action :as action]
@@ -473,8 +472,11 @@
    its application is first internalized. Realizing extends the env, which a branch cannot do
    mid-search, so the matchers that can reach the graph are realized on entry: those named as
    hints and those occurring in the goals, their locals and the hint theorems, closed under the
-   matchers occurring in the generated equations. theorem/activate-match-eqns then activates
-   each one lazily, as Lean does, when its application is internalized."
+   matchers occurring in the generated equations. They are realized in the proof's own env
+   (match-eqns/realize-equations), never by adopting the session env, so a forked or extended
+   proof env keeps its declarations; the final theorem is admitted into that env.
+   theorem/activate-match-eqns then activates each one lazily, as Lean does, when its
+   application is internalized."
   [ps hints]
   (let [hint-types (fn [env]
                      (for [hint hints
@@ -489,15 +491,14 @@
                          x (cons (:type g) (mapcat (fn [[_ d]] (remove nil? [(:type d) (:value d)]))
                                                    (:lctx g)))]
                      x)
-        get-eqns (requiring-resolve 'ansatz.tactic.match-eqns/get-equations-for)]
+        realize (requiring-resolve 'ansatz.tactic.match-eqns/realize-equations)]
     (loop [ps ps
            pending (into (set (filter #(matchers/matcher-info (:env ps) %) (map str hints)))
                          (matcher-names (:env ps) (concat goal-exprs (hint-types (:env ps)))))
            done #{}]
       (if-let [nm (first (remove done pending))]
-        (let [ps (if (and (not (contains? (env/get-extension (:env ps) :match-eqns {}) nm))
-                          (env/lookup @state/ansatz-env (name/from-string nm)))
-                   (do (get-eqns nm) (assoc ps :env @state/ansatz-env))
+        (let [ps (if (env/lookup (:env ps) (name/from-string nm))
+                   (update ps :env realize nm)
                    ps)
               eqn-types (keep #(some-> (env/lookup (:env ps) (name/from-string %)) (.type))
                               (get-in (env/get-extension (:env ps) :match-eqns {}) [nm :eqn-names]))]

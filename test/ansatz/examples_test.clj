@@ -804,6 +804,47 @@
             (reset! a/ansatz-env saved-env)
             (reset! a/ansatz-instance-index saved-idx)))))))
 
+(deftest test-grind-matcher-eqns-keep-proof-env
+  (testing "grind realizes matcher equations in the proof's own env, keeping declarations the session env lacks"
+    (binding [a/*verbose* false]
+      (let [saved-env @a/ansatz-env
+            saved-idx @a/ansatz-instance-index]
+        (try
+          (reset! a/ansatz-env (env/fork @init-env))
+          (reset! a/ansatz-instance-index saved-idx)
+          (reset! @(resolve 'ansatz.tactic.simp/fun-info-cache) {})
+          (eval '(ansatz.core/defn insertSorted [x :- Nat, l :- (List Nat)] (List Nat)
+                   (match l
+                     nil (cons x nil)
+                     (cons hd tl) (match (<= x hd)
+                                    true (cons x l)
+                                    false (cons hd (insertSorted x tl))))))
+          (eval '(ansatz.core/inductive Sorted [] :in Prop :indices [l (List Nat)]
+                                        (nil :where [(nil)])
+                                        (single [a Nat] :where [(cons a nil)])
+                                        (cons_cons [a Nat] [b Nat] [tl (List Nat)]
+                                                   [hab (le a b)] [hsorted (Sorted (cons b tl))]
+                                                   :where [(cons a (cons b tl))])))
+          ;; a declaration only the proof's env holds; the statement mentions it, so the
+          ;; kernel admits the theorem only into an env that kept it
+          (let [only (name/from-string "grind-proof-env-only")
+                proof-env (env/check-constant (a/env)
+                                              (env/mk-def only [] (e/sort' lvl/zero)
+                                                          (e/const' (name/from-string "True") [])))
+                ctx (a/make-context proof-env @a/ansatz-instance-index)
+                session-match-eqns (env/get-extension @a/ansatz-env :match-eqns {})]
+            (is (nil? (env/lookup @a/ansatz-env only)))
+            (a/prove-theorem 'grind-in-proof-env
+                             '[x :- Nat, l :- (List Nat), h :- (Sorted l), hc :- grind-proof-env-only]
+                             '(Sorted (insertSorted x l))
+                             '[(induction h) (grind "insertSorted")]
+                             ctx)
+            ;; realized in the proof's env only: the session env is untouched
+            (is (= session-match-eqns (env/get-extension @a/ansatz-env :match-eqns {}))))
+          (finally
+            (reset! a/ansatz-env saved-env)
+            (reset! a/ansatz-instance-index saved-idx)))))))
+
 ;; ============================================================
 ;; Indexed family infrastructure tests
 ;; Regression tests for: indexed motive construction, IH ordering,
