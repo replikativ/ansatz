@@ -219,3 +219,69 @@
     (is (not (contains? (:lctx (proof/current-goal after)) major))))
   (is (proves '[x :- Nat, h :- (= x x), hh :- (= h h)] '(= h h)
               '[(cases h) (exact hh)])))
+
+;; Lean pair: test/lean/cases_with_fields.lean (Lean v4.36.0).
+(defn- rejects [params target tactics]
+  (try (binding [a/*verbose* false]
+         (a/prove-theorem (gensym "cases_reject_") params target tactics))
+       nil
+       ;; The message's first line; the goal display follows it.
+       (catch clojure.lang.ExceptionInfo ex (first (clojure.string/split-lines (ex-message ex))))))
+
+(def ^:private fields-binders
+  '[w :- Nat, s :- Nat, n :- Nat, t :- CwTm, e :- Nat])
+
+(defn- cw-families!
+  "The Lean pair's declarations, once per environment."
+  []
+  (when-not (env/lookup (a/env) (name/from-string "CwPromoted"))
+    (binding [a/*verbose* false]
+      (a/inductive CwTm [] (v [n Nat]) (ap [a CwTm] [b CwTm]))
+      (a/inductive CwRes [] (ok [n Nat]) (err [e Nat]))
+      (a/defn cw-ev [w :- Nat, s :- Nat, t :- CwTm] CwRes
+        (match t (v n) (CwRes.ok (+ n (+ w s))) (ap x y) (CwRes.err w)))
+      ;; `ok` fixes the first index: nothing is promoted, `err` has 8 fields.
+      (a/inductive CwCorrect [] :in Prop :indices [w Nat s Nat n Nat t CwTm r CwRes]
+                   (ok [s Nat] [t CwTm] [k Nat] [h (= CwRes (cw-ev 0 s t) (CwRes.ok k))]
+                       :where [0 s 0 t (CwRes.ok k)])
+                   (err [w Nat] [s Nat] [n Nat] [t CwTm] [t2 CwTm] [e Nat] [h (> e 0)]
+                        [hs (= CwRes (cw-ev w n t2) (CwRes.err e))]
+                        :where [w s n t (CwRes.err e)]))
+      ;; Every constructor starts with `w s n t`: Lean promotes them to parameters.
+      (a/inductive CwPromoted [] :in Prop :indices [w Nat s Nat n Nat t CwTm r CwRes]
+                   (ok [w Nat] [s Nat] [n Nat] [t CwTm] [k Nat] [h (= CwRes (cw-ev w s t) (CwRes.ok k))]
+                       :where [w s n t (CwRes.ok k)])
+                   (err [w Nat] [s Nat] [n Nat] [t CwTm] [t2 CwTm] [e Nat] [h (> e 0)]
+                        [hs (= CwRes (cw-ev w n t2) (CwRes.err e))]
+                        :where [w s n t (CwRes.err e)])))))
+
+(deftest cases-with-names-every-explicit-field
+  ;; Lean Elab/Tactic/Induction.lean evalAlts.applyAltStx: one name per explicit
+  ;; field after the parameters, in order; index variables and fields that
+  ;; unification eliminates consume their names.
+  (cw-families!)
+  (let [correct (conj fields-binders 'hr :- '(CwCorrect w s n t (CwRes.err e)))
+        promoted (conj fields-binders 'hr :- '(CwPromoted w s n t (CwRes.err e)))]
+    (is (proves correct '(> e 0)
+                '[(cases hr :with [(err a b0 b c t3 d h3 hs3) (exact h3)])]))
+    ;; Three names go to w s n (eliminated); t2 h hs stay inaccessible.
+    (is (proves correct '(> e 0)
+                '[(cases hr :with [(err t3 h3 hs3) (rename_i h _) (exact h)])]))
+    (is (re-find #"h3" (str (rejects correct '(> e 0)
+                                     '[(cases hr :with [(err t3 h3 hs3) (exact h3)])]))))
+    (is (= "Tactic error: Too many variable names provided at alternative `err`: 9 provided, but 8 expected"
+           (rejects correct 'True '[(cases hr :with [(err a b0 b c t3 d h3 hs3 x) (exact True.intro)])])))
+    ;; t3 names t2, h3 names e (eliminated), hs3 names h.
+    (is (proves promoted '(> e 0) '[(cases hr :with [(err t3 h3 hs3) (exact hs3)])]))
+    (is (= "Tactic error: Too many variable names provided at alternative `err`: 8 provided, but 4 expected"
+           (rejects promoted 'True '[(cases hr :with [(err a b0 b c t3 d h3 hs3) (exact True.intro)])])))))
+
+(deftest bare-cases-fields-are-inaccessible
+  ;; Lean Meta/Tactic/Cases.lean introduces the fields with inaccessible names:
+  ;; `exact h` cannot refer to `h✝`; rename_i names it.
+  (cw-families!)
+  (let [correct (conj fields-binders 'hr :- '(CwCorrect w s n t (CwRes.err e)))]
+    (is (some? (rejects correct '(> e 0) '[(cases hr) (exact h)])))
+    (is (proves correct '(> e 0) '[(cases hr) (rename_i h _) (exact h)]))
+    (is (= "Tactic error: too many variable names provided"
+           (rejects '[p :- Prop] '(=> p p) '[(intro) (rename_i x y) (exact y)])))))
