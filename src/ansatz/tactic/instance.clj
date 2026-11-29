@@ -98,15 +98,21 @@
    Within a class the candidates are in Lean's try order: HIGHER priority first (`instance
    (priority := low)` is tried last), the most recently registered first among equals.
    `present?` (name-string → bool) drops instances the env does not have, so a registry dumped
-   from full Init serves a smaller bundled tier."
+   from full Init serves a smaller bundled tier. `name-of` (rendering → Name, or nil) resolves
+   the TSV's rendered class and instance names against a store's declarations, so a name that
+   does not survive reparsing keeps its identity and a row naming a rendering the store cannot
+   identify (absent, or shared by two declarations) is dropped; without it names are reparsed."
   ([lines] (parse-instance-tsv lines nil))
-  ([lines present?]
+  ([lines present?] (parse-instance-tsv lines present? nil))
+  ([lines present? name-of]
    (let [seen (java.util.HashMap.)
+         ->nm (or name-of name/from-string)
          idx (reduce (fn [idx [line-no line]]
                        (let [parts (str/split line #"\t")]
                          (if (and (>= (count parts) 2)
-                                  (or (nil? present?) (present? (nth parts 1))))
-                           (let [cls (name/from-string (nth parts 0))
+                                  (or (nil? present?) (present? (nth parts 1)))
+                                  (or (nil? name-of) (and (name-of (nth parts 0)) (name-of (nth parts 1)))))
+                           (let [cls (->nm (nth parts 0))
                                  prio (if (>= (count parts) 3) (Long/parseLong (nth parts 2)) 1000)
                                  k [(nth parts 0) (nth parts 1)]]
                              (if-let [pos (.get seen k)]
@@ -118,17 +124,19 @@
                                (assoc-in idx [cls pos :priority] prio)
                                (do (.put seen k (count (get idx cls [])))
                                    (update idx cls (fnil conj [])
-                                           {:name (name/from-string (nth parts 1)) :priority prio
+                                           {:name (->nm (nth parts 1)) :priority prio
                                             :order line-no}))))
                            idx)))
                      {} (map-indexed vector lines))]
      (into {} (map (fn [[k vs]] [k (try-order vs)])) idx))))
 
 (defn load-instance-tsv
-  "Load Lean's instance registry from a TSV file (see parse-instance-tsv)."
-  [path]
-  (with-open [rdr (io/reader path)]
-    (parse-instance-tsv (doall (line-seq rdr)))))
+  "Load Lean's instance registry from a TSV file (see parse-instance-tsv; `:name-of` resolves its
+   rendered names)."
+  ([path] (load-instance-tsv path nil))
+  ([path {:keys [name-of]}]
+   (with-open [rdr (io/reader path)]
+     (parse-instance-tsv (doall (line-seq rdr)) nil name-of))))
 
 (def ^:private bundled-instances-resource "ansatz/init-instances.tsv.gz")
 
@@ -137,11 +145,11 @@
    by scripts/regen-bundled-attrs.sh), intersected with the env through `present?` — the zero-config
    `load-init!` tier's counterpart of the store's derived `:instances` blob. Missing or inconsistent resources fail
    before installation."
-  [{:keys [present?]}]
+  [{:keys [present? name-of]}]
   (let [payload (bundle/verified-bytes bundled-instances-resource)]
     (let [lines (with-open [in (java.util.zip.GZIPInputStream. (java.io.ByteArrayInputStream. payload))]
                   (str/split-lines (slurp in)))]
-      (parse-instance-tsv lines present?))))
+      (parse-instance-tsv lines present? name-of))))
 
 (defn index-for
   "The environment's registered instances (Lean Meta/Instances.lean:getGlobalInstancesIndex).

@@ -14,7 +14,8 @@
             [ansatz.kernel.expr :as e]
             [ansatz.meta.fvar-subst :as fvar-subst]
             [ansatz.import :as imp]
-            [ansatz.proof-cache :as proof-cache])
+            [ansatz.proof-cache :as proof-cache]
+            [ansatz.tactic.instance])
   (:import [ansatz.kernel Name Level Expr ExprStore LeanExprKey TypeChecker]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
@@ -355,6 +356,7 @@
       (let [sm (storage/open-store (.getPath store))]
         (try (f sm) (finally (storage/close-store sm))))
       (finally (delete-tree! dir)))))
+
 (deftest slices-never-split-a-mutual-block
   (with-fixture-store (str fixtures "/mutual-block.ndjson")
     (fn [sm]
@@ -418,3 +420,78 @@
                               (storage/verify-corpus! sm "flat" :workers 1)))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"mutable keys"
                               (storage/reverify-errors! sm "flat")))))))
+
+(defn- extract! [^String tarball ^java.io.File dir]
+  (.mkdirs dir)
+  (let [p (.start (ProcessBuilder. ^java.util.List ["tar" "-xzf" tarball "-C" (.getPath dir)]))]
+    (is (zero? (.waitFor p)) (str "extract " tarball))))
+
+(deftest frozen-legacy-stores-still-serve-and-verify
+  (doseq [fmt [1 2]]
+    (let [dir (temp-dir) store (io/file dir "store")]
+      (try
+        (extract! (str fixtures "/frozen-store-format-" fmt ".tar.gz") store)
+        (let [manifest (slurp (io/file store "manifest.edn"))
+              sm (storage/open-store (.getPath store))]
+          (try
+            (testing (str "format " fmt ": lookup")
+              (let [env (storage/load-env sm "main")]
+                (is (some? (env/lookup env (n "Nat.add_succ"))))
+                (is (some? (env/lookup env (n "Nat.rec"))))))
+            (testing (str "format " fmt ": verification, resume and retry")
+              (let [r (storage/verify-corpus! sm "main" :workers 2)]
+                (is (:done? r))
+                (is (zero? (:errors r)))
+                (is (= 32 (:total r) (:ok r))))
+              (is (:done? (storage/verify-corpus! sm "main" :workers 2)))
+              (is (= {:fixed [] :still-failing []} (storage/reverify-errors! sm "main"))))
+            (is (= manifest (slurp (io/file store "manifest.edn"))) "the store is not rewritten")
+            (finally (storage/close-store sm))))
+        (finally (delete-tree! dir))))))
+
+(deftest persist-all-refuses-a-repeated-name
+  (let [state (parser/parse-ndjson-string ndjson)
+        state (update state :decls #(conj (vec %) (first %)))
+        dir (temp-dir)]
+    (try
+      (let [sm (storage/open-store (.getPath (io/file dir "store")))]
+        (try
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"repeats a name"
+                                (storage/persist-all! sm state nil "dup")))
+          (is (nil? (storage/store-get (:store sm) [:branches "dup"])) "nothing is published")
+          (finally (storage/close-store sm))))
+      (finally (delete-tree! dir)))))
+
+(deftest string-literals-use-the-checked-reader
+  (let [bb (fn [^bytes bs] (java.nio.ByteBuffer/wrap bs))]
+    (is (thrown? IllegalArgumentException
+                 (ExprStore/readUtf8 (bb (byte-array [0 0 0 2 (unchecked-byte 0xC3) (unchecked-byte 0x28)]))))
+        "invalid UTF-8")
+    (is (thrown? IllegalArgumentException (ExprStore/readUtf8 (bb (byte-array [0x3B 0x9A (unchecked-byte 0xCA) 0 65]))))
+        "a length the bytes cannot back, refused before allocating")
+    (is (= "é" (ExprStore/readUtf8 (bb (byte-array [0 0 0 2 (unchecked-byte 0xC3) (unchecked-byte 0xA9)])))))))
+
+(deftest instance-registry-names-resolve-by-rendering
+  (let [{:keys [by-rendering ambiguous]} (storage/rendering-index [one-component-ab two-component-ab
+                                                                   (Name/mkStr (n "Foo") "x.y") (n "C")])
+        idx (ansatz.tactic.instance/parse-instance-tsv ["C\ta.b\t1000" "C\tFoo.x.y\t1000" "C\tAbsent\t1000"]
+                                                       nil by-rendering)]
+    (is (= #{"a.b"} ambiguous))
+    (is (= [(Name/mkStr (n "Foo") "x.y")] (mapv :name (get idx (n "C"))))
+        "a dotted component keeps its Name; a shared or absent rendering is dropped")))
+
+(deftest nine-key-mdata-through-the-store-and-the-writer
+  (let [keys (mapv #(str "k" %) [9 3 7 1 8 2 6 4 5])
+        data (str "{" (clojure.string/join "," (map #(str "\"" % "\":\"v" % "\"") keys)) "}")
+        text (clojure.string/replace ndjson "{\"key\":\"Lean.DataValue.ofBool true\"}" data)
+        md-keys (fn [ci] (mapv first (.o0 ^Expr (.getValue ^ansatz.kernel.ConstantInfo ci))))]
+    (with-imported text
+      (fn [sm _]
+        (let [env (storage/load-env sm "lib")
+              ci (env/lookup env (n "M"))]
+          (is (= keys (md-keys ci)) "the store keeps the member order")
+          (let [w (java.io.StringWriter.)]
+            ((requiring-resolve 'ansatz.export.writer/write-closure!) env ["M"] w)
+            (let [ci' (some #(when (= (n "M") (.name ^ansatz.kernel.ConstantInfo %)) %)
+                            (:decls (parser/parse-ndjson-string (str w))))]
+              (is (= keys (md-keys ci')) "the writer emits it, and the parser reads it back, in order"))))))))

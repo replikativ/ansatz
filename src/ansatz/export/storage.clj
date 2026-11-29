@@ -313,6 +313,13 @@
    branch-name: string name for this branch (e.g. \"main\")"
   [store-map parser-state env branch-name]
   (require-format-3! store-map)
+  ;; a name is declared once (Lean's check_name), checked as the streaming importer does —
+  ;; before anything is published, not when verification builds its rank map
+  (let [seen (java.util.HashSet.)]
+    (doseq [^ConstantInfo ci (:decls parser-state)]
+      (when-not (.add seen (.name ci))
+        (throw (ex-info (str "Declaration order repeats a name: " (.name ci))
+                        {:name (str (.name ci))})))))
   (let [{:keys [storage]} store-map
         ^ArrayList names-al (:names parser-state)
         ^ArrayList levels-al (:levels parser-state)
@@ -786,10 +793,7 @@
                                    bytes (byte-array len)]
                                (.get bb bytes)
                                [(Expr/litNat (java.math.BigInteger. bytes)) nil])
-                      8 (let [len (.getInt bb)
-                              bytes (byte-array len)]
-                          (.get bb bytes)
-                          [(Expr/litStr (String. bytes java.nio.charset.StandardCharsets/UTF_8)) nil])
+                      8 [(Expr/litStr (ExprStore/readUtf8 bb)) nil]
                       9 (let [inner-id (long (.getInt bb))]
                           [nil [:mdata inner-id nil]])
                       15 (let [inner-id (long (.getInt bb))]

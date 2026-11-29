@@ -9,7 +9,6 @@
   (:import [ansatz.kernel Name Level Expr ConstantInfo ExprStore]
            [ansatz.export.types CIShell]
            [java.nio ByteBuffer]
-           [java.nio.charset StandardCharsets CodingErrorAction]
            [java.util IdentityHashMap HashMap ArrayDeque]))
 
 (def ^:private limit-keys
@@ -60,12 +59,6 @@
     (fail "Invalid stored DAG id" {:id id}))
   (long id))
 
-(defn- strict-text [^bytes raw]
-  (str (.decode (doto (.newDecoder StandardCharsets/UTF_8)
-                  (.onMalformedInput CodingErrorAction/REPORT)
-                  (.onUnmappableCharacter CodingErrorAction/REPORT))
-                (ByteBuffer/wrap raw))))
-
 (defn- shared-check
   "Run one of ExprStore's record checks (shared with the ordinary decoder) as an evidence failure."
   [f]
@@ -106,7 +99,7 @@
                         (when (or (zero? (alength bs)) (neg? (aget bs 0)))
                           (fail "Invalid stored natural literal" {}))
                         {:tag 7 :literal bs})
-               8 {:tag tag :literal (strict-text (read-bytes (.getInt bb)))}
+               8 {:tag tag :literal (shared-check #(ExprStore/readUtf8 bb))}
                9 {:tag tag :children [(read-id)]}
                15 (let [child (read-id)]
                     {:tag 9 :children [child] :mdata (shared-check #(ExprStore/readMdataPayload bb))})

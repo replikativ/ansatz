@@ -363,17 +363,21 @@ public final class ExprStore implements Closeable {
         }
     }
 
+    /** A string field: a checked 32-bit byte length, then strict UTF-8 (string literals and
+     *  mdata keys and values). */
+    public static String readUtf8(java.nio.ByteBuffer bb) {
+        int len = checkedCount(bb.getInt(), bb, 1);
+        byte[] b = new byte[len];
+        bb.get(b);
+        return strictUtf8(b);
+    }
+
     /** The KVMap of an MDATA_W record, read from `bb` after its expression id: a checked entry
      *  count, then checked-length strict UTF-8 keys and values. */
     public static Object readMdataPayload(java.nio.ByteBuffer bb) {
         int entries = checkedCount(bb.getInt(), bb, 8);
         String[] kv = new String[2 * entries];
-        for (int i = 0; i < kv.length; i++) {
-            int len = checkedCount(bb.getInt(), bb, 1);
-            byte[] b = new byte[len];
-            bb.get(b);
-            kv[i] = strictUtf8(b);
-        }
+        for (int i = 0; i < kv.length; i++) kv[i] = readUtf8(bb);
         return mdataPayload(kv);
     }
 
@@ -506,10 +510,9 @@ public final class ExprStore implements Closeable {
                 break;
             }
             case TAG_LIT_STR: {
-                int len = reader.readInt();
-                byte[] bytes = new byte[len];
-                reader.readFully(bytes);
-                result = Expr.litStr(new String(bytes, StandardCharsets.UTF_8));
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(readRaw(id));
+                bb.get();                                   // tag
+                result = Expr.litStr(readUtf8(bb));
                 break;
             }
             case TAG_MDATA: {

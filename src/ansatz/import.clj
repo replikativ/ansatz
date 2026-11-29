@@ -162,8 +162,11 @@
             ;; 3. instances: Lean's TSV registry, else the bundled Init registry
             inst-index (annotated-instances sm branch
                                             (if (and instances (.exists (io/file instances)))
-                                              (instance/load-instance-tsv instances)
-                                              (instance/load-bundled-instances {:present? present?}))
+                                              ;; names resolve through the same unambiguous
+                                              ;; rendering map as every other derived index
+                                              (instance/load-instance-tsv instances {:name-of by-rendering})
+                                              (instance/load-bundled-instances {:present? present?
+                                                                                :name-of by-rendering}))
                                             (min 4 parallelism))
             _ (storage/write-derived! kstore branch :instances inst-index)
             _ (log! lw "  instances:" (count inst-index) "classes")
@@ -261,7 +264,7 @@
       (finally (.close lw)))))
 
 (defn rebuild-instances!
-  "Replace an existing format-1 store's derived `:instances` blob from a
+  "Replace an existing store's derived `:instances` blob from a
    scripts/dump_instances.lean TSV (module order, real priorities), with every instance's
    discrimination-tree keys and synthesis order computed from the store's environment. Leaves
    the blobs alone; keeps the TSV under <store>/inputs/ (passing that copy itself is fine).
@@ -269,7 +272,8 @@
   [store-path tsv & {:keys [branch parallelism] :or {branch "main" parallelism 2}}]
   (store/check-format! store-path)
   (let [sm (storage/open-store store-path {:sync-blob? false})
-        idx (annotated-instances sm branch (instance/load-instance-tsv tsv) parallelism)]
+        {:keys [by-rendering]} (storage/rendering-index (storage/load-decl-order-names sm branch))
+        idx (annotated-instances sm branch (instance/load-instance-tsv tsv {:name-of by-rendering}) parallelism)]
     (storage/write-derived! (:store sm) branch :instances idx)
     (copy-input! tsv (io/file store-path "inputs"))
     (count idx)))
