@@ -1,0 +1,11 @@
+{:paths ["src"]
+ :tasks
+{hosts {:doc "Run the corpus on every host (bb hosts [--hosts a,b] [--runs N] [--corpus FILE…])"
+       :task (apply clj-hosts.driver/-main *command-line-args*)
+       :requires ([clj-hosts.driver])}
+  classify {:doc "Classify results/raw into results/*.md and results/results.edn"
+            :task (apply clj-hosts.classify/-main *command-line-args*)
+            :requires ([clj-hosts.classify])}
+  gen-contract {:doc "Regenerate corpus/8*-contract-*.cljc from the Ansatz contract tables"
+                :task (clj-hosts.contract-corpus/-main "../..")
+                :requires ([clj-hosts.contract-corpus])}}}
