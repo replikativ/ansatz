@@ -183,6 +183,28 @@
     (is (proof/solved? (run {})) "h discharges the condition")
     (is (= (eqn fa ga) (:type (proof/current-goal erased))) "the erased h does not")))
 
+(deftest an-assumption-discharges-only-at-reducible-transparency
+  ;; Lean dischargeUsingAssumption? (Rewrite.lean:576-589): the most recent hypothesis first,
+  ;; compared at reducible transparency. hq : Q a, with `Q x := P x` a (semireducible)
+  ;; definition, does not discharge P a, and must not hide hp : P a, before or after it
+  ;; (test/lean-parity/simp/b_discharge_assumption_reducible.lean).
+  (let [fa (e/app (c "SimpPre.F") (c "SimpPre.a"))
+        ga (e/app (c "SimpPre.G") (c "SimpPre.a"))
+        pa (e/app (c "SimpPre.P") (c "SimpPre.a"))
+        qa (e/app (c "SimpPre.Q") (c "SimpPre.a"))
+        env (-> (pre-env)
+                (env/check-constant (env/mk-def (name/from-string "SimpPre.Q") [] (e/arrow nat prop)
+                                                (e/lam "x" nat (e/app (c "SimpPre.P") (e/bvar 0)) :default)))
+                (ax "SimpPre.conditional" (e/arrow pa (eqn fa ga))))
+        solves? (fn [hyps]
+                  (let [[ps _] (proof/start-proof env (reduce (fn [goal h] (e/arrow h goal)) (eqn fa ga) (reverse hyps)))
+                        ps (reduce basic/intro ps (map #(str "h" %) (range (count hyps))))]
+                    (try (proof/solved? (simp/simp-all ps ["SimpPre.conditional"] {:only? true}))
+                         (catch clojure.lang.ExceptionInfo _ false))))]
+    (is (solves? [qa pa]) "hp after hq")
+    (is (solves? [pa qa]) "hp before hq")
+    (is (not (solves? [qa])) "hq alone discharges nothing")))
+
 (deftest quantified-contextual-hypotheses-are-erasable
   ;; Lean gives every contextual hypothesis the origin `.fvar h`, whatever its telescope.
   (let [env (pre-env)

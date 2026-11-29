@@ -1103,15 +1103,20 @@
   [st env lemma-index config obligation-type depth]
   (let [max-depth (get config :max-discharge-depth 2)]
     (when (< depth max-depth)
-      ;; Strategy 1: find matching hypothesis in local context
+      ;; Strategy 1: find matching hypothesis in local context (Lean dischargeUsingAssumption?,
+      ;; Rewrite.lean:576-589): the most recent declaration first (findDeclRevM?), compared
+      ;; under simp's meta config, i.e. at reducible transparency (Simp/Types.lean
+      ;; mkMetaConfig). A hypothesis that only matches after unfolding a definition is not
+      ;; an assumption: synthesize-args would reject it (it assigns at :reducible), and an
+      ;; earlier such hypothesis must not hide a later one that does match.
       (or (some (fn [[id decl]]
                   ;; an erased hypothesis (`[*, -h]`, `simp_all [-h]`) is not an assumption
                   ;; simp may use; the local context itself stays for type checking
                   (when (and (= :local (:tag decl))
                              (not (contains? (:erased config) [:fvar id]))
-                             (tc/is-def-eq st (:type decl) obligation-type))
+                             (reducible-defeq? st (:type decl) obligation-type))
                     (e/fvar id)))
-                (:lctx st))
+                (sort-by key #(compare %2 %1) (:lctx st)))
           ;; Strategy 2: typeclass synthesis (Lean 4: synthesizeInstance)
           (let [inst-index (if-let [idx (:inst-index config)]
                              (if (instance? clojure.lang.Delay idx) @idx idx)
