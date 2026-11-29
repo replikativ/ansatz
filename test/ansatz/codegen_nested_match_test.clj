@@ -7,7 +7,8 @@
             [ansatz.core :as a]
             [ansatz.codegen :as cg]
             [ansatz.fixtures :as fixtures]
-            [ansatz.inductive :as ind]))
+            [ansatz.inductive :as ind]
+            [ansatz.surface.ingest :as ingest]))
 
 (use-fixtures :once fixtures/isolated-session
   (fn [f]
@@ -119,3 +120,28 @@
         (is (= [4 [2 [0 3] (list [0 4242])]] (f [0 3])))
         (is (= [0 5] (g beta)))
         (is (= [4 [2 two (list [0 4242])]] (g two)))))))
+
+(deftest shared-alternative-is-not-evaluated-eagerly
+  ;; A shared alternative is let-bound; binding must not run its body. Its lowering throws, so
+  ;; evaluating it in a branch that is not taken would throw.
+  (binding [*ns* (the-ns 'ansatz.codegen-nested-match-test)]
+    (eval '(ansatz.core/defn nm-boom [n :- Nat] NmTm (NmTm.lit n))))
+  (swap! ingest/codegen-registry assoc "nm-boom"
+         (fn [_ _ _] '(throw (ex-info "nm-boom evaluated" {}))))
+  (let [nm (gensym "nm-lazy-") depth (atom 0) form (atom nil) f cg/ansatz->clj]
+    (with-redefs [cg/ansatz->clj (fn [& xs]
+                                   (swap! depth inc)
+                                   (try (let [r (apply f xs)]
+                                          (when (= 1 @depth) (reset! form r))
+                                          r)
+                                        (finally (swap! depth dec))))]
+      (binding [*ns* (the-ns 'ansatz.codegen-nested-match-test)]
+        (eval (list 'ansatz.core/defn nm '[t :- NmTm] 'NmTm
+                    (list 'match 't (second nested-patterns) 'b
+                          '_ '(NmTm.quiet (NmTm.quiet (nm-boom 1))))))))
+    (let [g @(ns-resolve 'ansatz.codegen-nested-match-test nm)
+          throws (filter #{"nm-boom evaluated"} (tree-seq coll? seq @form))]
+      (is (= 1 (count throws)) "the wildcard alternative is shared (lowered once)")
+      (is (= [0 9] (g [2 [1 false (list [1 [0 9]])] (list [0 5])])) "the β branch does not run the wildcard")
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"nm-boom evaluated" (g [0 3]))
+          "the wildcard runs when taken"))))
