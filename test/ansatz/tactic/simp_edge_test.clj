@@ -490,7 +490,7 @@
         ps (simp/simp-all ps ["implies_true"] {:only? true})]
     ;; Closing alone could use the original IH after rewriting the target.
     ;; Require simp_all to have actually asserted the normalized conditional IH.
-    (is (some #(= "ih'" (:name %))
+    (is (some #(= "ih'" (str (:name %)))
               (mapcat (comp vals :lctx) (vals (get-in ps [:meta-mctx :decls])))))
     (is (proof/solved? ps))
     (is (some? ((requiring-resolve 'ansatz.tactic.extract/verify) ps)))))
@@ -553,7 +553,7 @@
         [ps _] (proof/start-proof env ty)
         ps (basic/intros ps ["K" "dec" "x" "y" "hne" "rule"])
         lctx (:lctx (proof/current-goal ps))
-        rule-id (first (for [[id d] lctx :when (= "rule" (:name d))] id))
+        rule-id (first (for [[id d] lctx :when (= "rule" (str (:name d)))] id))
         ps (simp/simp ps [(e/fvar rule-id)] {:only? true})]
     (is (proof/solved? ps))
     (is (some? ((requiring-resolve 'ansatz.tactic.extract/verify) ps)))))

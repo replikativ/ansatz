@@ -100,7 +100,7 @@
 
 (defn- checker ^TypeChecker [env locals allow]
   (let [tc (TypeChecker. ^Env env)]
-    (doseq [[id n ty] locals] (.addLocal tc (long id) ^String n ^ansatz.kernel.Expr ty))
+    (doseq [[id n ty] locals] (.addLocal tc (long id) n ^ansatz.kernel.Expr ty))
     (when allow (.setTransparency tc 0) (.setDeltaAllowSet tc allow))
     tc))
 
@@ -119,7 +119,7 @@
       (seq args) (apply e/app* h (map #(normalize light light %) args))
       ;; a continuation (`Option.bind m (fun it => …)`): its body, opened on a fresh local
       (e/lam? r) (let [id (swap! fresh-local inc)]
-                   (.addLocal light (long id) (str (e/lam-name r)) ^ansatz.kernel.Expr (e/lam-type r))
+                   (.addLocal light (long id) (e/lam-name r) ^ansatz.kernel.Expr (e/lam-type r))
                    (e/lam (e/lam-name r) (e/lam-type r)
                           (e/abstract1 (normalize light light (e/instantiate1 (e/lam-body r) (e/fvar id))) id)
                           (e/lam-info r)))

@@ -29,8 +29,8 @@
 (defn- normal-form [expr names & [opts]]
   ;; An arbitrary predicate prevents goal closing by defeq/rfl from hiding the shape.
   (let [nat (or (:result-type opts) (c "Nat"))
-        lctx {100 {:tag :local :id 100 :name "b" :type (c "Bool")}
-              101 {:tag :local :id 101 :name "P" :type (e/forall' "n" nat (e/sort' lvl/zero) :default)}}
+        lctx {100 {:tag :local :id 100 :name (name/binder "b") :type (c "Bool")}
+              101 {:tag :local :id 101 :name (name/binder "P") :type (e/forall' "n" nat (e/sort' lvl/zero) :default)}}
         lctx (merge lctx (:extra-lctx opts))
         target (e/app (e/fvar 101) expr)
         [ps _] (proof/start-proof (a/env) target)
@@ -95,9 +95,9 @@
              (some n) (match s (mk wallet live) (selected-spendH s i n (selected-held c live i))))))
   (let [expr (e/app* (c "selected-spendN") (e/fvar 100) (e/fvar 102) (e/fvar 103) (e/fvar 104))
         [result] (normal-form expr ["selected-spendN"]
-                              {:extra-lctx {102 {:tag :local :id 102 :name "s" :type (c "SelectedStore")}
-                                            103 {:tag :local :id 103 :name "i" :type (c "Nat")}
-                                            104 {:tag :local :id 104 :name "x" :type (c "Nat")}}})
+                              {:extra-lctx {102 {:tag :local :id 102 :name (name/binder "s") :type (c "SelectedStore")}
+                                            103 {:tag :local :id 103 :name (name/binder "i") :type (c "Nat")}
+                                            104 {:tag :local :id 104 :name (name/binder "x") :type (c "Nat")}}})
         constants (construction/fold-constants conj #{} result)
         option (e/app (e/const' (name/from-string "Option") [lvl/zero]) (c "Nat"))
         expected
@@ -139,8 +139,8 @@
         [ps _] (proof/start-proof (a/env) (c "False"))
         id (:id (proof/current-goal ps))
         ps (assoc-in ps [:meta-mctx :decls id :lctx]
-                     {100 {:tag :local :id 100 :name "x" :type nat}
-                      101 {:tag :local :id 101 :name "h" :type eq}})]
+                     {100 {:tag :local :id 100 :name (name/binder "x") :type nat}
+                      101 {:tag :local :id 101 :name (name/binder "h") :type eq}})]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"made no progress"
                           (simp/simp-at ps 101 [] {:only? true})))
     (is (empty? (:goals (simp/simp-at ps 101 ["reduceCtorEq"] {:only? true}))))))

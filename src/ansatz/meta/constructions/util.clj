@@ -22,7 +22,7 @@
   ([ctx n t] (local-decl ctx n t :default))
   ([ctx n t info]
    (let [id (swap! (:next-id @ctx) inc)]
-     (swap! ctx update :lctx assoc id {:tag :local :id id :name n :type t :info info})
+     (swap! ctx update :lctx assoc id {:tag :local :id id :name (name/binder n) :type t :info info})
      (e/fvar id))))
 (defn local-decl-preserving-name [ctx original type]
   (let [x (local-decl ctx (:name original) type (:info original))]

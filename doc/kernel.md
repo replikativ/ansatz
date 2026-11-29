@@ -250,6 +250,15 @@ Each expression is a single Java object with:
 This gives ~72 bytes per node (vs ~200 for a Clojure persistent vector), a 64%
 memory reduction for large proof trees.
 
+**Binder names are Lean `Name`s** (`Expr.lam/forallE/letE binderName : Name`). The
+factories (`Expr.lam`, `Expr.forall`, `Expr.mkLet`) store a `Name`: a `String` — the way the
+surface and the Clojure helpers spell a binder (`(e/lam "x" …)`) — becomes the interned
+one-component name, `null` becomes `Name.anonymous`, anything else is refused
+(`Expr.binderName`; `ansatz.kernel.name/binder` also takes a symbol). Local-context user
+names follow the same rule (`LocalDecl.userName : Name`, the `:name` of an lctx decl), so
+`findFromUserName?` compares Names. A kernel rebuild passes the `Name` it read and pays one
+`instanceof` test.
+
 **The stored hash is Lean's** (`Expr.mkData`, Expr.lean:473-513): a binder or let hashes
 its type, value and body — never the binder name or info — and mdata hashes its inner
 expression only. That is what lets one hash serve both equalities the kernel needs:

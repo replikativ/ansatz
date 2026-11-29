@@ -203,8 +203,8 @@
 (declare name-id*)
 
 (defn- name-id
-  "Id of a Name. Binder names are sometimes kept as strings; one is written as a
-   single-component name (binder names do not affect checking)."
+  "Id of a Name. A binder name is always a Name (Expr/binderName); a level parameter built
+   from a string is written as the single-component name, the rule Expr/binderName uses."
   ^long [^Tables t n]
   (cond (instance? Name n) (name-id* t n)
         (nil? n) 0

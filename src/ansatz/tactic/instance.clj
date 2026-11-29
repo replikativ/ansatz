@@ -327,7 +327,7 @@
   (meta/whnf-at mctx st x :instances))
 
 (defn- add-local [st fid nm type bi]
-  (assoc st :lctx (assoc (:lctx st) fid {:tag :local :id fid :name nm :type type :binder-info bi})))
+  (assoc st :lctx (assoc (:lctx st) fid {:tag :local :id fid :name (name/binder nm) :type type :binder-info bi})))
 
 (defn- forall-telescope
   "Lean's `forallTelescope`/`forallTelescopeReducing` (at `.instances`): [st' fvar-ids body]."

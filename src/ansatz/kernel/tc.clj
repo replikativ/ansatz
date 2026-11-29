@@ -341,7 +341,7 @@
           (let [tc (TypeChecker. ^Env (:env st))]
             (doseq [[id d] lctx]
               (when (:type d)
-                (.addLocal tc (long id) (str (or (:name d) "x")) ^ansatz.kernel.Expr (:type d))))
+                (.addLocal tc (long id) (:name d) ^ansatz.kernel.Expr (:type d))))
             (when cache (swap! cache assoc lctx tc))
             tc)))))
 
@@ -363,7 +363,7 @@
             (.setDeltaAllowPredicate tc pred)
             (doseq [[id d] lctx]
               (when (:type d)
-                (.addLocal tc (long id) (str (or (:name d) "x")) (:type d))))
+                (.addLocal tc (long id) (:name d) (:type d))))
             (when cache (swap! cache assoc k tc))
             tc)))))
 

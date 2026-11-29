@@ -29,14 +29,11 @@
               (str l n)))))
 
 (defn- binder-name-str
-  "Get a human-readable name for a binder. If the stored name is nil or
+  "Get a human-readable name for a binder (a Name, as in Lean). If it is
    anonymous, generate one based on the current context size."
   [binder-name ctx]
-  ;; Binder names are Names from the kernel export and strings from the surface.
-  (let [n (cond (nil? binder-name) nil
-                (string? binder-name) binder-name
-                :else (name/->string binder-name))]
-    (if (or (nil? n) (= n "[anonymous]") (str/blank? n))
+  (let [n (when-not (name/anonymous? binder-name) (name/->string binder-name))]
+    (if (str/blank? n)
       (nth generated-names (count ctx))
       n)))
 

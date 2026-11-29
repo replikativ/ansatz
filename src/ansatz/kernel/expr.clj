@@ -20,7 +20,7 @@
   (:require [ansatz.kernel.level :as lvl]
             [ansatz.kernel.name :as name]
             [clojure.string :as str])
-  (:import [ansatz.kernel Expr Reducer]))
+  (:import [ansatz.kernel Expr Name Reducer]))
 
 ;; ============================================================
 ;; Tag dispatch — keyword lookup for backward compatibility with case
@@ -56,7 +56,10 @@
   (Expr/app f a))
 
 (defn lam
-  "Lambda abstraction. binder-info is :default, :implicit, :strict-implicit, :inst-implicit."
+  "Lambda abstraction. binder-info is :default, :implicit, :strict-implicit, :inst-implicit.
+   The binder name is a Name, as Lean's `Expr.lam binderName : Name`; a String is accepted
+   and stored as the atomic Name of that component, nil as Name.anonymous (Expr/binderName).
+   The same holds for forall' and let'. A binder name never affects hashing or defeq."
   [name ^Expr binder-type ^Expr body binder-info]
   (Expr/lam name binder-type body binder-info))
 
@@ -176,19 +179,19 @@
 (defn app-arg ^Expr [^Expr e] (cast Expr (.o1 e)))
 
 ;; lam — o0=name, o1=type, o2=body, o3=binderInfo
-(defn lam-name [^Expr e] (.o0 e))
+(defn lam-name ^Name [^Expr e] (.o0 e))
 (defn lam-type ^Expr [^Expr e] (cast Expr (.o1 e)))
 (defn lam-body ^Expr [^Expr e] (cast Expr (.o2 e)))
 (defn lam-info [^Expr e] (.o3 e))
 
 ;; forall — o0=name, o1=type, o2=body, o3=binderInfo
-(defn forall-name [^Expr e] (.o0 e))
+(defn forall-name ^Name [^Expr e] (.o0 e))
 (defn forall-type ^Expr [^Expr e] (cast Expr (.o1 e)))
 (defn forall-body ^Expr [^Expr e] (cast Expr (.o2 e)))
 (defn forall-info [^Expr e] (.o3 e))
 
 ;; let — o0=name, o1=type, o2=value, o3=body
-(defn let-name [^Expr e] (.o0 e))
+(defn let-name ^Name [^Expr e] (.o0 e))
 (defn let-type ^Expr [^Expr e] (cast Expr (.o1 e)))
 (defn let-value ^Expr [^Expr e] (cast Expr (.o2 e)))
 (defn let-body ^Expr [^Expr e] (cast Expr (.o3 e)))

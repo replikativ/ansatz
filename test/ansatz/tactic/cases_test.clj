@@ -32,7 +32,7 @@
     (is (= 3 (count (:goals after))))
     (is (= (proof/mvar-decl before sibling) (proof/mvar-decl after sibling)))
     (is (= sibling (last (:goals after))))
-    (is (every? #(not-any? (fn [[_ d]] (= "b" (:name d))) (:lctx %))
+    (is (every? #(not-any? (fn [[_ d]] (= "b" (str (:name d)))) (:lctx %))
                 (take 2 (proof/goals after))))))
 
 (deftest all-goals-cases-splits-each-sibling
@@ -40,7 +40,7 @@
               '[(constructor) (all_goals (cases b)) (observe-cases)
                 (all_goals (rfl))]))
   (is (= 4 (count (:goals (first @observed)))))
-  (is (every? #(not-any? (fn [[_ d]] (= "b" (:name d))) (:lctx %))
+  (is (every? #(not-any? (fn [[_ d]] (= "b" (str (:name d)))) (:lctx %))
               (proof/goals (first @observed)))))
 
 (deftest constructor-fields-stay-in-their-branch
@@ -123,9 +123,9 @@
   (let [ps (first @observed)
         sibling (second (:goals ps))
         lctx (proof/mvar-lctx ps sibling)
-        [major decl] (first (filter #(= "n" (:name (val %))) lctx))
+        [major decl] (first (filter #(= "n" (str (:name (val %)))) lctx))
         ps (update ps :meta-mctx meta/set-expr-mvar-lctx sibling
-                   (assoc lctx 9000000 (assoc decl :id 9000000 :name "sibling-local")))
+                   (assoc lctx 9000000 (assoc decl :id 9000000 :name (name/binder "sibling-local"))))
         result (basic/cases ps major)
         branches (take 2 (proof/goals result))]
     (is (= (proof/mvar-decl ps sibling) (proof/mvar-decl result sibling)))
@@ -142,7 +142,7 @@
                   '[(observe-cases) (cases h) (observe-cases) (exact (Eq.refl Nat x))]))
       (let [[before after] @observed
             major (first (for [[fid d] (:lctx (proof/current-goal before))
-                               :when (= "h" (:name d))] fid))]
+                               :when (= "h" (str (:name d)))] fid))]
         (is (nil? (env/lookup (:env before) auxiliary)))
         (is (some? (env/lookup (:env after) auxiliary)))
         (is (= 1 (count (:goals after))))
@@ -180,7 +180,7 @@
         implicit-fields (filter #(= :implicit (:info %)) (vals lctx))]
     (is (= 1 (count implicit-fields)))
     (is (every? :inaccessible implicit-fields))
-    (is (false? (:inaccessible (first (filter #(= "hp" (:name %)) (vals lctx)))))))
+    (is (false? (:inaccessible (first (filter #(= "hp" (str (:name %))) (vals lctx)))))))
   (is (proves '[n :- Nat, m :- Nat, h :- (Nat.le n m)] '(Nat.le n m)
               '[(cases h :with
                        (refl (exact (Nat.le_refl n)))
@@ -188,7 +188,7 @@
                                      (have bound (Nat.le n k)) (exact hp)
                                      (exact (Nat.le.step bound))))]))
   (let [lctx (:lctx (proof/current-goal (first @observed)))]
-    (is (false? (:inaccessible (first (filter #(= "k" (:name %)) (vals lctx))))))))
+    (is (false? (:inaccessible (first (filter #(= "k" (str (:name %))) (vals lctx))))))))
 
 (deftest cases-generalizes-reflexive-indices
   (doseq [[target finish] [['(= x x) '(exact (Eq.refl Nat x))]
@@ -198,11 +198,11 @@
                 ['(observe-cases) '(cases h) '(observe-cases) finish]))
     (let [[before after] @observed
           lctx (:lctx (proof/current-goal before))
-          fid (first (for [[fid d] lctx :when (= "x" (:name d))] fid))
-          major (first (for [[fid d] lctx :when (= "h" (:name d))] fid))
+          fid (first (for [[fid d] lctx :when (= "x" (str (:name d)))] fid))
+          major (first (for [[fid d] lctx :when (= "h" (str (:name d)))] fid))
           branch (proof/current-goal after)]
       (is (= 1 (count (:goals after))))
-      (is (= "x" (get-in branch [:lctx fid :name])))
+      (is (= "x" (str (get-in branch [:lctx fid :name]))))
       (is (not (contains? (:lctx branch) major)))))
   (is (proves '[x :- Nat, h :- (= (Nat.add x Nat.zero) x)] '(= x x)
               '[(cases h) (exact (Eq.refl Nat x))])))
@@ -215,7 +215,7 @@
               '[(observe-cases) (cases h) (observe-cases) (exact (Eq.refl Nat n))]))
   (let [[before after] @observed
         major (first (for [[fid d] (:lctx (proof/current-goal before))
-                           :when (= "h" (:name d))] fid))]
+                           :when (= "h" (str (:name d)))] fid))]
     (is (not (contains? (:lctx (proof/current-goal after)) major))))
   (is (proves '[x :- Nat, h :- (= x x), hh :- (= h h)] '(= h h)
               '[(cases h) (exact hh)])))

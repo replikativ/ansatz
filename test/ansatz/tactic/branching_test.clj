@@ -67,7 +67,7 @@
         [ps _] (proof/start-proof (a/env) ty)
         ps (basic/intros ps ["p" "d"])
         g (proof/current-goal ps)
-        d (first (for [[id decl] (:lctx g) :when (= "d" (:name decl))] id))
+        d (first (for [[id decl] (:lctx g) :when (= "d" (str (:name decl)))] id))
         ps (a/run-tactic ps '(by_cases hp :- p))
         [head args] (e/get-app-fn-args (meta/expr-assignment (:meta-mctx ps) (:id g)))]
     (is (= "Decidable.casesOn" (name/->string (e/const-name head))))
@@ -188,13 +188,13 @@
           [ps _] (proof/start-proof (a/env) ty)
           ps (basic/intros ps ["b" "n" "unused"])
           old (proof/current-goal ps)
-          b (first (for [[id d] (:lctx old) :when (= "b" (:name d))] id))
+          b (first (for [[id d] (:lctx old) :when (= "b" (str (:name d)))] id))
           ps (a/run-tactic ps tactic)]
       (is (= 2 (count (:goals ps))))
       (is (= ["Bool.false" "Bool.true"]
              (mapv (fn [g]
                      (let [decl (first (for [[id d] (:lctx g)
-                                             :when (and (= "heq" (:name d)) (not (contains? (:lctx old) id)))] d))
+                                             :when (and (= "heq" (str (:name d))) (not (contains? (:lctx old) id)))] d))
                            [_ args] (e/get-app-fn-args (:type decl))]
                        (is (= (e/fvar b) (nth args 1)))
                        (e/->string (nth args 2)))) (proof/goals ps))))
@@ -213,8 +213,8 @@
         [ps _] (proof/start-proof (a/env) ty)
         ps (basic/intros ps ["p" "d" "hh" "dep"])
         old (proof/current-goal ps)
-        hh (first (for [[id d] (:lctx old) :when (= "hh" (:name d))] id))
-        dep (first (for [[id d] (:lctx old) :when (= "dep" (:name d))] id))
+        hh (first (for [[id d] (:lctx old) :when (= "hh" (str (:name d)))] id))
+        dep (first (for [[id d] (:lctx old) :when (= "dep" (str (:name d)))] id))
         ps (a/run-tactic ps '(split at hh))]
     (is (= 2 (count (:goals ps))))
     (doseq [g (proof/goals ps)]
@@ -222,7 +222,7 @@
       (is (= (:type old) (:type g)))
       (is (= (get-in old [:lctx dep]) (get-in g [:lctx dep])))
       (is (contains? (:lctx g) hh))
-      (is (= 2 (count (filter #(= "hh" (:name %)) (vals (:lctx g)))))))
+      (is (= 2 (count (filter #(= "hh" (str (:name %))) (vals (:lctx g)))))))
     (is (some? (extract/verify (a/run-tactic ps '(all_goals (rfl))))))))
 
 (deftest split-decidable-local-retains-named-true-replacement
@@ -234,7 +234,7 @@
     (is (= 2 (count (:goals ps))))
     (doseq [g (proof/goals ps)]
       (is (context-closed? g))
-      (is (= ["True"] (mapv (comp e/->string :type) (filter #(= "hh" (:name %)) (vals (:lctx g)))))))
+      (is (= ["True"] (mapv (comp e/->string :type) (filter #(= "hh" (str (:name %))) (vals (:lctx g)))))))
     (is (some? (extract/verify (a/run-tactic ps '(all_goals (exact hh))))))))
 
 (deftest rewrite-synthesizes-instance-implicit-parameters
@@ -266,7 +266,7 @@
   (let [ty (elab/elaborate (a/env) '(forall [n :- Nat, dep :- (= n n), unused :- True] (= n n)))
         [ps _] (proof/start-proof (a/env) ty)
         ps (basic/intros ps ["n" "dep" "unused"])
-        ids (into {} (map (fn [[id d]] [(:name d) id]) (:lctx (proof/current-goal ps))))
+        ids (into {} (map (fn [[id d]] [(str (:name d)) id]) (:lctx (proof/current-goal ps))))
         kept (basic/try-clear ps (ids "n"))
         cleared (basic/try-clear kept (ids "unused"))]
     (is (= ps kept))
@@ -344,10 +344,10 @@
         ty (elab/elaborate (a/env) (list 'forall params 'p))
         [ps _] (proof/start-proof (a/env) ty)
         ps (basic/intros ps ["p" "d" "hh"])
-        pid (first (for [[id d] (:lctx (proof/current-goal ps)) :when (= "p" (:name d))] id))
+        pid (first (for [[id d] (:lctx (proof/current-goal ps)) :when (= "p" (str (:name d)))] id))
         ps (a/run-tactic ps '(split at hh))]
     (is (= [(e/fvar pid) (e/app (e/const' (name/from-string "Not") []) (e/fvar pid))]
-           (mapv (fn [g] (:type (first (filter #(= "h" (:name %)) (vals (:lctx g)))))) (proof/goals ps))))
+           (mapv (fn [g] (:type (first (filter #(= "h" (str (:name %))) (vals (:lctx g)))))) (proof/goals ps))))
     (is (some? (extract/verify (reduce a/run-tactic ps '[(rename_i h) (exact h) (cases hh)]))))))
 
 (deftest wildcard-split-skips-local-used-by-target
@@ -358,19 +358,19 @@
         [ps _] (proof/start-proof (a/env) ty)
         ps (basic/intros ps ["p" "q" "dp" "dq" "hh" "other"])
         before (proof/current-goal ps)
-        locals (into {} (map (fn [[id d]] [(:name d) id]) (:lctx before)))
+        locals (into {} (map (fn [[id d]] [(str (:name d)) id]) (:lctx before)))
         ps (a/run-tactic ps '(split at *))]
     (is (= 2 (count (:goals ps))))
     (is (= [(e/fvar (locals "q"))
             (e/app (e/const' (name/from-string "Not") []) (e/fvar (locals "q")))]
-           (mapv (fn [g] (:type (first (filter #(= "h" (:name %)) (vals (:lctx g)))))) (proof/goals ps))))
+           (mapv (fn [g] (:type (first (filter #(= "h" (str (:name %))) (vals (:lctx g)))))) (proof/goals ps))))
     (doseq [g (proof/goals ps)]
       (is (context-closed? g))
       (is (= (:type before) (:type g)))
       (is (= [(get-in before [:lctx (locals "hh")])]
-             (vec (filter #(= "hh" (:name %)) (vals (:lctx g))))))
+             (vec (filter #(= "hh" (str (:name %))) (vals (:lctx g))))))
       (is (= ["True"] (mapv (comp e/->string :type)
-                            (filter #(= "other" (:name %)) (vals (:lctx g)))))))
+                            (filter #(= "other" (str (:name %))) (vals (:lctx g)))))))
     (is (some? (extract/verify (a/run-tactic ps '(all_goals (rfl))))))))
 
 (deftest apply-constrains-instance-output-type-before-synthesis

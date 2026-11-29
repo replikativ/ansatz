@@ -122,7 +122,7 @@
     (is (= 2 (count (:goals ps))))
     (doseq [gid (:goals ps)]
       (let [lctx (proof/mvar-lctx ps gid)
-            b-id (some (fn [[id d]] (when (= "b" (:name d)) id)) lctx)
+            b-id (some (fn [[id d]] (when (= "b" (str (:name d))) id)) lctx)
             [_ args] (e/get-app-fn-args (proof/mvar-type ps gid))]
         (is (= (e/app (e/const' (name/from-string "Bool.not") []) (e/fvar b-id))
                (nth args 2)))))))

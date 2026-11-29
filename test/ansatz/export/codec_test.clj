@@ -57,6 +57,19 @@
       (doseq [x exprs]
         (is (= x (rt x)) (str "expr tag " (.tag ^Expr x)))))))
 
+(defrecord ^:private LegacyLam [])
+
+(deftest a-string-binder-from-an-older-blob-decodes-as-a-name
+  ;; Before binder names were always Names, a DSL-built binder was written as a CBOR text
+  ;; string. Such a blob still decodes, to the one-component Name (Expr/binderName).
+  (let [body (e/bvar 0)
+        legacy (boring/register-tag (codec/registry (fn [_] nil)) codec/expr-tag LegacyLam
+                                    (fn [_] [4 "x" nat body :default]) identity)
+        x (boring/decode (boring/encode (->LegacyLam) {:registry legacy}) {:registry reg})]
+    (is (instance? Name (e/lam-name x)))
+    (is (= (e/lam "x" nat body :default) x))
+    (is (= (Name/mkStr Name/ANONYMOUS_NAME "x") (e/lam-name (rt x))) "and is written back as a Name")))
+
 (deftest constant-infos-round-trip
   (testing "an axiom, a definition, a theorem and a recursor with its rules"
     (let [lps (into-array Object ["u"])

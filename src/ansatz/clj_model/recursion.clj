@@ -394,7 +394,7 @@
                       nil))))]
       (walk x))))
 
-(defn- local-id [g n] (last (keep (fn [[id d]] (when (= n (:name d)) id)) (sort-by key (:lctx g)))))
+(defn- local-id [g n] (let [n (name/binder n)] (last (keep (fn [[id d]] (when (= n (:name d)) id)) (sort-by key (:lctx g))))))
 
 (defn- list-type? [t] (let [h (e/get-app-fn t)] (and (e/const? h) (= "List" (name/->string (e/const-name h))))))
 

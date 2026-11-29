@@ -6,7 +6,7 @@
    Expr.equals (intern/shareCommon, Lean's `expr_bi_map`) stays the stricter predicate."
   (:require [clojure.test :refer [deftest testing is]]
             [ansatz.kernel.name :as name])
-  (:import [ansatz.kernel Expr LeanExprKey Level]))
+  (:import [ansatz.kernel Expr LeanExprKey Level Name]))
 
 (defn- c [s] (Expr/mkConst (name/from-string s) clojure.lang.PersistentVector/EMPTY false))
 (defn- lam [n t b] (Expr/lam (name/from-string n) t b :default))
@@ -48,6 +48,34 @@
         l2 (Expr/mkLet (name/from-string "y") nat z (Expr/bvar 0))]
     (is (hash= l1 l2))
     (is (key= l1 l2))))
+
+(deftest binder-names-are-names
+  ;; Lean: Expr.lam/forallE/letE binderName : Name. Every binder the kernel stores carries a Name.
+  (let [nat (c "Nat") body (Expr/bvar 0)
+        x (Name/mkStr Name/ANONYMOUS_NAME "x")]
+    (testing "a String is the atomic Name of that component, interned"
+      (doseq [^Expr e [(Expr/lam "x" nat body :default) (Expr/forall "x" nat body :default)
+                       (Expr/mkLet "x" nat (c "Nat.zero") body)]]
+        (is (instance? Name (.o0 e)))
+        (is (identical? x (.o0 e)))))
+    (testing "a dotted String stays one component (as the export writer has always written it)"
+      (let [^Name n (.o0 ^Expr (Expr/lam "h.1" nat body :default))]
+        (is (= Name/ANONYMOUS_NAME (.prefix n)))
+        (is (= "h.1" (.str n) (str n)))))
+    (testing "nil is Name.anonymous, so an arrow is a binder like Lean's"
+      (is (identical? Name/ANONYMOUS_NAME (.o0 ^Expr (Expr/forall nil nat nat :default)))))
+    (testing "the spelled and the Name binder build the same term"
+      (let [a (Expr/lam "x" nat body :default) b (Expr/lam x nat body :default)]
+        (is (.equals a b))
+        (is (hash= a b))))
+    (testing "anything else is refused"
+      (is (thrown? IllegalArgumentException (Expr/lam :x nat body :default)))
+      (is (thrown? IllegalArgumentException (Expr/forall 'x nat body :default))))
+    (testing "name/binder is the surface's conversion: symbols too"
+      (is (identical? x (name/binder 'x)))
+      (is (identical? x (name/binder "x")))
+      (is (identical? x (name/binder x)))
+      (is (identical? Name/ANONYMOUS_NAME (name/binder nil))))))
 
 (deftest structural-equality-on-shared-dags
   ;; expr_eq_fn memoizes the composite pairs it enters: two structurally equal DAGs built

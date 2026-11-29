@@ -24,7 +24,7 @@
     (.setDeltaAllowSet checker
                        (java.util.HashSet. [matcher-name (name/mk-str ind-name "casesOn")]))
     (doseq [[fid decl] lctx]
-      (.addLocal checker (long fid) (str (:name decl)) (:type decl)))
+      (.addLocal checker (long fid) (:name decl) (:type decl)))
     (.whnf (.getReducer checker) expr)))
 
 (defn- fvar-ids [x]

@@ -24,7 +24,7 @@
 
 (defn- nm [s] (name/from-string s))
 (def ^:private z lvl/zero) (def ^:private L1 (lvl/succ z)) (def ^:private type0 (e/sort' L1))
-(defn- fvid [ps n] (some (fn [[id d]] (when (= n (:name d)) id)) (:lctx (proof/current-goal ps))))
+(defn- fvid [ps n] (some (fn [[id d]] (when (= (str n) (str (:name d))) id)) (:lctx (proof/current-goal ps))))
 (defn- listOf [a] (e/app (e/const' (nm "List") [z]) a))
 (defn- nilOf [a] (e/app (e/const' (nm "List.nil") [z]) a))
 (defn- permOf [a l r] (e/app* (e/const' (nm "List.Perm") [z]) a l r))

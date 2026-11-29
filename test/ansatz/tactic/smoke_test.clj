@@ -128,7 +128,7 @@
       (let [goal (proof/current-goal ps)
             h-fvar-id (some (fn [[id decl]]
                               (when (and (= :local (:tag decl))
-                                         (= "h" (:name decl)))
+                                         (= "h" (str (:name decl))))
                                 id))
                             (:lctx goal))
             h-fvar (e/fvar h-fvar-id)]
@@ -160,7 +160,7 @@
       (let [goal (proof/current-goal ps)
             h-fvar-id (some (fn [[id decl]]
                               (when (and (= :local (:tag decl))
-                                         (= "h" (:name decl)))
+                                         (= "h" (str (:name decl))))
                                 id))
                             (:lctx goal))]
         ;; Rewrite with h (a=b) in goal (b=a) → replaces a with b → goal becomes (b=b)
@@ -192,7 +192,7 @@
       (let [goal (proof/current-goal ps)
             b-fvar-id (some (fn [[id decl]]
                               (when (and (= :local (:tag decl))
-                                         (= "b" (:name decl)))
+                                         (= "b" (str (:name decl))))
                                 id))
                             (:lctx goal))]
         ;; Case split on b
