@@ -9,8 +9,11 @@ clj -T:build javac
 
 ## Quick Tests
 
-- `init-medium.ndjson` — 2997 declarations, ~1.5s. Fast smoke test.
-- `init.ndjson` — 54335 declarations, ~50s. Full Init library.
+- Bundled Init tier — `resources/ansatz/init-medium.ndjson.gz` (Lean 4.33.1, 6,619 declarations),
+  loaded by `(a/load-init!)` / `(a/init!)` in ~3 s; `ansatz.test-env/bundled-init-env` in tests.
+  Fast smoke test, always on the classpath.
+- Full Init — optional, not committed: `test-data/init-store` (PSS, branch `init`) or
+  `test-data/init.ndjson`; tests that need it skip when absent (`ansatz.test-env/init-full-env`).
 
 Run tests:
 ```bash
@@ -98,6 +101,10 @@ are content-addressed, so the same export always yields the same store.
 ### Navigation — skip is instant (for verification debugging)
 PSS external lookup loads declarations on demand, so skipping doesn't reprocess anything:
 ```clojure
+(require '[ansatz.export.storage :as s] '[ansatz.store :as store])
+(def sm (s/open-store (store/resolve-existing "mathlib")))
+(def ctx (s/prepare-verify sm "mathlib"))   ;; the store's branch is "mathlib"
+
 (s/skip! ctx 300000)        ;; advance by 300k
 (s/skip-to! ctx 313165)     ;; jump directly to index
 (s/find-decl ctx "sizeOf")  ;; find indices by name substring
@@ -106,7 +113,7 @@ PSS external lookup loads declarations on demand, so skipping doesn't reprocess 
 ### Targeted verification
 ```clojure
 (s/verify-one! ctx)                              ;; verify next declaration
-(s/verify-one! ctx :fuel 50000000)               ;; with custom fuel (default 20M)
+(s/verify-one! ctx :fuel 50000000)               ;; with custom fuel (store-verifier default 100M)
 (s/verify-by-name! ctx "Nat.add_comm")           ;; find + verify by exact name
 (s/verify-batch! ctx 100 :verbose? true)         ;; verify next 100
 (s/verify-batch! ctx 100 :stop-on-error? false)  ;; don't stop on errors
@@ -187,7 +194,9 @@ Single-threaded REPL use is safe. Fix: use `swap!` with
 - **Study `../lean4` before implementing.** The Lean 4 source is the
   authoritative reference. When unsure about behavior, read the actual code.
 - **Run full test suite** (`clj -M:test -e :wip`) after every change.
-  All non-WIP tests must pass. Currently 391 tests, 0 errors.
+  All non-WIP tests must pass. CI runs the suite as four disjoint namespace groups
+  (`bin/run-unittests 0` … `3`) plus `bin/run-unittests contracts`; a single namespace runs
+  with `clj -M:test -n <ns>`.
 - **Use `*simp-trace*`** for debugging simp rewrite issues. Bind to an atom
   to collect trace entries showing where corruption or unexpected rewrites occur.
 - **Test isolation**: Tests use `:once` fixture with shared env. Definitions
@@ -197,7 +206,9 @@ Single-threaded REPL use is safe. Fix: use `swap!` with
 ## Key Design Decisions
 
 - **Caches are Lean's** (`type_checker::state`): one `ExprMap` per role (infer ×2, whnfCore, whnf, unfold) and flat `ExprPairSet`s for is_def_eq success/failure, keyed under Lean's `is_equal` by the hash stored in the node (binder- and payload-insensitive, like `Expr.mkData`). No hash-consing during checking — Lean's kernel has none; `shareCommon()` on the declaration is the only pointer-sharing pass. Measure a kernel change with `ansatz.tools.kernel-bench` (`run` / `golden` / `compare`).
-- **Default fuel**: 20M steps per declaration. Enough for all known mathlib proofs (~6M heaviest).
+- **Default fuel**: 20M steps for interactive kernel/tactic calls (`ansatz.config/*default-fuel*`);
+  the store verifier defaults to 100M per declaration, since full Mathlib has legitimate
+  declarations above 20M (`Polynomial.taylorLinearEquiv_symm` ~25.4M).
 - **PSS storage**: Persistent sorted sets with LMDB backend. Branching is O(1).
 
 ## Important Workflow Rules
