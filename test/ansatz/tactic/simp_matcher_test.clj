@@ -27,6 +27,9 @@
                       (some m) (match s (mk a b) (match (Nat.ble m a)
                                                    true (Option.some Nat a)
                                                    false (Option.some Nat b))))))
+      (eval '(a/inductive MatcherKind [] (a) (b) (c)))
+      (eval '(a/defn matcher-kind-ok [k :- Nat, t :- MatcherKind] Bool
+               (match t a (== k 0) b true c false)))
       (t))))
 
 (deftest rewritten-discriminant-reduces-before-split
@@ -36,6 +39,18 @@
                               e :- (= (Option Nat) (matcher-option n) (Option.some Nat j))]
                              (<= (matcher-clamp (matcher-option n)) 5)
                              (simp only [matcher-clamp e]) (split) (omega) (omega)))
+           true))))
+
+(deftest nonrecursive-match-definition-unfolds-before-hypothesis
+  ;; Lean Meta/Tactic/Simp/SimpTheorems.lean mkSimpEntryOfDeclToUnfold: a non-recursive `f`
+  ;; contributes its equations f.eq_i AND `.toUnfold f` (Simp.unfoldEvenWithEqns). Main.lean
+  ;; unfold? delta-expands `f k t` in the pre-visit, before the post rule `h : f k t = true`
+  ;; can fire; the match on the variable `t` does not reduce (Lean v4.36.0).
+  (is (true?
+       (do (eval '(a/theorem matcher-kind-ok-unfolds
+                             [k :- Nat, t :- MatcherKind, h :- (= Bool (matcher-kind-ok k t) true)]
+                             (= Bool (matcher-kind-ok k t) true)
+                             (simp only [matcher-kind-ok h]) (unfold matcher-kind-ok at h) (exact h)))
            true))))
 
 (deftest structure-match-reduces-before-cases

@@ -61,3 +61,17 @@ run_meta do
     unless (← withTransparency .all (isDefEq result expected)) do
       throwError "numeric matcher field returned an incorrect value"
 end
+
+inductive MatcherKind where
+  | a | b | c
+
+def matcherKindOk (k : Nat) (t : MatcherKind) : Bool :=
+  match t with | .a => k == 0 | .b => true | .c => false
+
+-- Lean v4.36.0: no equation `matcherKindOk.eq_i` applies to a variable discriminant, so
+-- `simp only [matcherKindOk, h]` unfolds the definition to its match and `h` never fires.
+set_option linter.unusedSimpArgs false in
+example (k : Nat) (t : MatcherKind) (h : matcherKindOk k t = true) : matcherKindOk k t = true := by
+  simp only [matcherKindOk, h]
+  unfold matcherKindOk at h
+  exact h

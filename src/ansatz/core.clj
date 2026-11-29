@@ -1161,9 +1161,11 @@
               (first gs))]
     (or gid (throw (ex-info (str "Tactic error: case tag not found: " tag) {:kind :tactic-error})))))
 
-(clojure.core/defn- rename-branch-locals [ps gid fields names]
+(clojure.core/defn- rename-branch-locals
+  "Lean RenameInaccessibles.lean renameInaccessibles (rename_i, case tag x…)."
+  [ps gid fields names]
   (when (> (count names) (count fields))
-    (throw (ex-info "Tactic error: too many case variable names" {:kind :tactic-error})))
+    (throw (ex-info "Tactic error: too many variable names provided" {:kind :tactic-error})))
   (let [lctx (reduce (fn [ctx [fid nm]]
                        (if (or (nil? fid) (= '_ nm)) ctx
                            (-> ctx (assoc-in [fid :name] (name/binder nm))
@@ -1247,6 +1249,12 @@
                                                              (not (contains? original-fids fid))))
                                                       (sort-by (fn [[fid d]] [(boolean (:is-ih d)) fid])
                                                                (proof/mvar-lctx ps gid)))))
+                           _ (when (> (count names) (count fields))
+                               (throw (ex-info (str "Tactic error: Too many variable names provided at alternative `"
+                                                    tag "`: " (count names) " provided, but "
+                                                    (count fields) " expected")
+                                               {:kind :tactic-error :alternative tag
+                                                :provided (count names) :expected (count fields)})))
                            ps (rename-branch-locals ps gid (take (count names) fields) names)]
                        (eval-case ps tag [] body)))
                    ps alts)]
