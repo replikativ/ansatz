@@ -354,7 +354,7 @@
                                                   (identical? nv (e/let-value expr))
                                                   (identical? nb (e/let-body expr)))
                                            expr
-                                           (e/let' (e/let-name expr) nt nv nb))]
+                                           (e/update-let expr nt nv nb))]
                              (whnf-in-goal ps goal-lctx rebuilt))
                       :proj (let [ns (go (e/proj-struct expr))
                                   rebuilt (if (identical? ns (e/proj-struct expr))
@@ -2507,8 +2507,8 @@
                              :lam (e/lam (e/lam-name x) (w (e/lam-type x)) (w (e/lam-body x)) (e/lam-info x))
                              :forall (e/forall' (e/forall-name x) (w (e/forall-type x))
                                                 (w (e/forall-body x)) (e/forall-info x))
-                             :let (e/let' (e/let-name x) (w (e/let-type x))
-                                          (w (e/let-value x)) (w (e/let-body x)))
+                             :let (e/update-let x (w (e/let-type x))
+                                                (w (e/let-value x)) (w (e/let-body x)))
                              :mdata (e/mdata (e/mdata-data x) (w (e/mdata-expr x)))
                              :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (w (e/proj-struct x)))
                              x))]

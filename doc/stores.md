@@ -44,8 +44,55 @@ host for the artifacts — a mirror needs only the same `<base>/<id>/<file>` lay
 
 ## Reader compatibility and verification
 
-New imports write format 2. This build reads formats 1 and 2, so existing format-1
-Mathlib stores remain usable and discoverable without reimporting them. Format 2 marks
+New imports write format 3. This build reads formats 1, 2 and 3, so existing format-1 and
+format-2 Mathlib stores remain usable and discoverable without reimporting them.
+
+Format 3 makes the store faithful to the export:
+
+- **Names by components.** The env tree is ordered by `Name/storeCompare` (components, not the
+  rendered string) and the declaration order is stored as Names; the branch metadata says
+  `:name-order :structural`. Under formats 1/2 the one-component `«a.b»` and the two-component
+  `a.b`, or the string component `"42"` and the number `42`, rendered alike and collided.
+- **Complete expressions.** `let` keeps Lean's `nondep` flag and `mdata` its KVMap (in export
+  order, each value as lean4export renders it — exported with `--export-mdata`); both take
+  part in structural equality as in Lean's `expr_eq_fn`. Levels are stored raw: `max 0 u` and
+  `imax u 0` are not simplified on import, so the kernel's `check_level` sees every universe
+  parameter the export names, and universe comparison normalizes only where Lean does.
+- **Wide fields.** Expression records use new tags with 32-bit universe-count and
+  literal-length fields (format 2's were 16-bit and could truncate); old tags stay readable.
+- **The admission order** is persisted as content-addressed chunks (`[:decl-order-chunk
+  <sha256>]`, listed in the branch metadata as `:decl-order-digests`): forks share them, every
+  advertised chunk must be present and match its digest, and the assembled order must have the
+  branch's declaration count — a verification never runs over a shorter corpus.
+- **Verification checkpoints** record `TypeChecker/ADMISSION_RULES`, the branch's store roots,
+  the digest of the admission order verified and the verdict-affecting branch settings, all
+  from one branch snapshot taken at the start of the run. A checkpoint written for other
+  rules, another import or another order is refused; per-slice files are merged only when
+  they agree and cover the corpus. Resume, seeding a slice from the combined file and
+  `reverify-errors!` all pass one validation: the same identity, the same worker count, the
+  snapshot's actual total, exactly the slice bounds this run computes (slices never start
+  inside an inductive bundle, mutual blocks included) and every cursor within its slice;
+  totals and `:done?` are derived from the cursors on every write.
+- **Legacy flat-DAG branches** (`:dag-storage? true` without an `:exprs-root`) resolve
+  expressions from overwritable `[:expr id]` keys, so their verdicts cannot be bound to an
+  immutable input: their checkpoints are never reused (run with `:resume? false`, or
+  re-import the store). A recorded failure carries its admission rank (`:rank`);
+  `reverify-errors!` retries by rank, never by the rendered name.
+- **String-keyed derived indexes** (recall, simp, facts, catalogue) look each declaration up
+  by its Name; a rendering shared by two declarations is left out of them and logged.
+- **API:** `prepare-verify`'s context holds Names in `:decl-order`, and `:resolve-fn` is called
+  with Names (it still accepts a rendered string). A caller wrapping `:resolve-fn` must compare
+  Names (or their renderings), not strings.
+- **mdata fidelity is to the exported payload**: lean4export writes each KVMap as a JSON object
+  (keys as strings, values rendered); the parser keeps that object's member order.
+
+Migration: a format 1/2 store keeps working as before (rendered-name order, no nondep or
+mdata payloads, its levels as stored). A store cannot be extended into format 3 — importing
+into an older store is refused — so re-import with `scripts/setup-mathlib.sh` into a new
+directory to obtain format 3. A checkpoint from before format 3 has no admission-rules
+version and is refused; start a fresh verification run (`:resume? false`).
+
+Format 2 marks
 the extended full-`ConstantInfo` reducibility-hint encoding: regular height zero and
 all UInt32 heights survive exactly. Format-1 full-CI integer hints retain their legacy
 interpretation; information already lost by an old writer cannot be recovered by
@@ -54,7 +101,7 @@ changing a manifest. The symbolic `CIShell` encoding already existed in format 1
 Opening an existing store selects its manifest's writer format. A format-1 writer
 rejects extended full-CI hints instead of writing format-2-only values under a
 format-1 manifest. Symbolic shells and ordinary maps remain supported. Unmanifested
-stores default to format 2; an explicit `:write-format` cannot override an existing
+stores default to format 3; an explicit `:write-format` cannot override an existing
 manifest. Readers remain independent of writer selection.
 
 `check-format!` establishes readable storage only. `check-compatible!` additionally
@@ -212,7 +259,7 @@ with `status` equal to `reducible`, `semireducible`, `irreducible`,
 `getReducibilityStatus`). Import persists these in the existing derived `:attrs`
 blob as `["reducibility" name status nil]`; activation installs the immutable
 `:reducibility-status` environment extension. This adds no binary encoding, so
-store formats 1 and 2 remain readable and the writer remains format 2. Older
+store formats 1, 2 and 3 remain readable. Older
 readers cannot consume the new attribute kind.
 
 Old stores remain readable but cannot recover attributes missing from their

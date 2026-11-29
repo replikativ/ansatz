@@ -46,11 +46,34 @@
   (fn [a b]
     (compare (long (nth a 0)) (long (nth b 0)))))
 
-(def name-cmp
-  "Comparator for [Name, ConstantInfo] entries — compare by Name.toString for stable ordering."
+(def legacy-name-cmp
+  "Formats 1 and 2: env entries ordered by the RENDERED name. Lossy — `«a.b»` and `a.b`, or a
+   string component \"42\" and the number 42, render alike and collide — so it is kept only to
+   read stores written with it."
   (fn [a b]
     (compare (.toString ^Name (nth a 0))
              (.toString ^Name (nth b 0)))))
+
+(def structural-name-cmp
+  "Format 3: env entries ordered by Name components (Name/storeCompare); no two names collide."
+  (fn [a b]
+    (Name/storeCompare ^Name (nth a 0) ^Name (nth b 0))))
+
+(def name-cmp
+  "The comparator new env trees are written with (format 3)."
+  structural-name-cmp)
+
+(defn branch-name-cmp
+  "The comparator a branch's env tree was written with: its metadata records :name-order
+   :structural from format 3 on; a branch without it is a format 1/2 branch."
+  [branch-meta]
+  (if (= :structural (:name-order branch-meta)) structural-name-cmp legacy-name-cmp))
+
+(defn ->name
+  "A declaration name from a persisted decl-order entry: a Name (format 3) or the rendered
+   string of formats 1/2 (parsed as before, which is lossy for names containing dots or digits)."
+  ^Name [x]
+  (if (instance? Name x) x (ansatz-name/from-string x)))
 
 (defn- long-prop
   [prop-name default]
@@ -271,6 +294,17 @@
                                 (- (System/currentTimeMillis) t0) "ms, root: " root))
           [root @cnt])))))
 
+(defn- require-format-3!
+  "Format 3 records (names by components, complete expressions) go only into a format 3 store:
+   a format 1/2 reader would misread them. An older store is re-imported, not extended."
+  [store-map]
+  (when (< (long (:write-format store-map 3)) 3)
+    (throw (ex-info (str "Store " (:path store-map) " is format " (:write-format store-map)
+                         "; importing writes format 3 — import into a new store")
+                    {:store (:path store-map) :store/format (:write-format store-map)}))))
+
+(declare publish-decl-order!)
+
 (defn persist-all!
   "Persist parsed state to the store.
 
@@ -278,6 +312,14 @@
    env: an Env built from the declarations
    branch-name: string name for this branch (e.g. \"main\")"
   [store-map parser-state env branch-name]
+  (require-format-3! store-map)
+  ;; a name is declared once (Lean's check_name), checked as the streaming importer does —
+  ;; before anything is published, not when verification builds its rank map
+  (let [seen (java.util.HashSet.)]
+    (doseq [^ConstantInfo ci (:decls parser-state)]
+      (when-not (.add seen (.name ci))
+        (throw (ex-info (str "Declaration order repeats a name: " (.name ci))
+                        {:name (str (.name ci))})))))
   (let [{:keys [storage]} store-map
         ^ArrayList names-al (:names parser-state)
         ^ArrayList levels-al (:levels parser-state)
@@ -310,10 +352,11 @@
           [exprs-root exprs-count]
           (let [t2 (System/currentTimeMillis)
                 entries (into []
-                              (for [i (range (.maxId expr-store))]
-                                (try
-                                  [(long i) (.readRaw expr-store (int i))]
-                                  (catch Exception _ nil))))
+                              ;; an id the export never assigned has no record; a failure to
+                              ;; read an assigned one is an error, never a silent omission
+                              (for [i (range (.maxId expr-store))
+                                    :when (.has expr-store (int i))]
+                                [(long i) (.readRaw expr-store (int i))]))
                 entries (filterv some? entries)]
             (println "  entries built:" (- (System/currentTimeMillis) t2) "ms")
             (persist-pss! entries id-cmp storage "exprs"))]
@@ -325,21 +368,25 @@
       (let [[env-root env-count]
             (persist-pss! (->> decls
                                (mapv (fn [^ConstantInfo ci] [(.name ci) ci]))
-                               (sort-by (fn [[^Name n _]] (.toString n)))
+                               (sort structural-name-cmp)
                                vec)
-                          name-cmp storage "env")
+                          structural-name-cmp storage "env")
 
-            branch-meta {:names-root names-root
-                         :names-count names-count
-                         :levels-root levels-root
-                         :levels-count levels-count
-                         :exprs-root exprs-root
-                         :exprs-count exprs-count
-                         :env-root env-root
-                         :env-count env-count
-                         :quot-enabled (.isQuotEnabled ^Env env)
-                         :timestamp (System/currentTimeMillis)
-                         :meta (:meta parser-state)}]
+            branch-meta (merge
+                         ;; verification reads the admission order: publish it as an import does
+                         (publish-decl-order! (:store store-map) (mapv #(.name ^ConstantInfo %) decls))
+                         {:names-root names-root
+                          :names-count names-count
+                          :levels-root levels-root
+                          :levels-count levels-count
+                          :exprs-root exprs-root
+                          :exprs-count exprs-count
+                          :env-root env-root
+                          :env-count env-count
+                          :quot-enabled (.isQuotEnabled ^Env env)
+                          :name-order :structural
+                          :timestamp (System/currentTimeMillis)
+                          :meta (:meta parser-state)})]
 
         (k/assoc (:store store-map)
                  [:branches branch-name]
@@ -400,9 +447,9 @@
   (let [{:keys [storage store]} store-map
         branch-meta (store-get store [:branches branch-name])]
     (when branch-meta
-      (let [env-pss (pss/restore-by name-cmp (:env-root branch-meta) storage)]
-        (fn [name-str]
-          (some? (pss/lookup env-pss [(ansatz-name/from-string name-str) nil])))))))
+      (let [env-pss (pss/restore-by (branch-name-cmp branch-meta) (:env-root branch-meta) storage)]
+        (fn [nm]
+          (some? (pss/lookup env-pss [(->name nm) nil])))))))
 
 (defn- branch-loader
   "Create shared lazy branch lookup state.
@@ -414,13 +461,13 @@
 
    :value-policy :full (default) | :defs-only, and :keep-value? (name → bool) —
    see resolve-ci-shell. Verification must use :full."
-  [store-map branch-name & {:keys [value-policy keep-value?] :or {value-policy :full}}]
+  [store-map branch-name & {:keys [value-policy keep-value? branch-meta] :or {value-policy :full}}]
   (let [{:keys [storage store]} store-map
-        branch-meta (store-get store [:branches branch-name])]
+        branch-meta (or branch-meta (store-get store [:branches branch-name]))]
     (when (nil? branch-meta)
       (throw (ex-info "Branch not found" {:branch branch-name})))
     (let [env-root (:env-root branch-meta)
-          env-pss (pss/restore-by name-cmp env-root storage)
+          env-pss (pss/restore-by (branch-name-cmp branch-meta) env-root storage)
           dag? (:dag-storage? branch-meta)
           pss-dag? (and dag? (:exprs-root branch-meta))
           dag-sources
@@ -518,17 +565,101 @@
   [store-map branch-name & {:keys [value-policy keep-value?] :or {value-policy :full}}]
   (let [{:keys [lookup-ci]} (branch-loader store-map branch-name
                                            :value-policy value-policy :keep-value? keep-value?)]
-    (fn [name-str] (lookup-ci (ansatz-name/from-string name-str)))))
+    (fn [nm] (lookup-ci (->name nm)))))
 
-(defn load-decl-order
-  "The branch's declarations in export (admission) order, as name strings."
+(defn- write-name-bytes!
+  "A lossless serialization of `n` (components with their kinds), for digests."
+  [^java.io.DataOutputStream out ^Name n]
+  (when (and n (not= Name/ANONYMOUS (.tag n)))
+    (write-name-bytes! out (.prefix n))
+    (if (= Name/STR (.tag n))
+      (let [bs (.getBytes ^String (.str n) java.nio.charset.StandardCharsets/UTF_8)]
+        (.writeByte out 1) (.writeInt out (alength bs)) (.write out bs))
+      (do (.writeByte out 2) (.writeLong out (.num n)))))
+  (.writeByte out 0))
+
+(defn order-digest
+  "SHA-256 (hex) of a declaration order: names serialized losslessly, in order. Two orders
+   have the same digest only if they list the same names in the same order."
+  ^String [names]
+  (let [md (MessageDigest/getInstance "SHA-256")
+        out (java.io.DataOutputStream. (java.security.DigestOutputStream. (java.io.OutputStream/nullOutputStream) md))]
+    (doseq [nm names] (write-name-bytes! out (->name nm)))
+    (.flush out)
+    (apply str (map #(format "%02x" %) (.digest md)))))
+
+(def ^:private decl-order-chunk-size 10000)
+
+(defn- publish-decl-order!
+  "Persist a declaration order (Names) as content-addressed chunks [:decl-order-chunk <digest>]
+   — immutable, shared by forks — and return the branch metadata that names them."
+  [store names]
+  (let [chunks (mapv vec (partition-all decl-order-chunk-size names))
+        digests (mapv order-digest chunks)]
+    (doseq [[h c] (map vector digests chunks)]
+      (store-put store [:decl-order-chunk h] c))
+    {:decl-order-digests digests
+     :decl-order-total (count names)}))
+
+(defn- load-decl-order-raw
+  "The persisted decl-order entries — Names (format 3) or rendered strings (formats 1/2) —
+   with every advertised chunk present: a missing or altered chunk, or a count that differs
+   from the branch's declaration count, is an error, never a shorter order."
+  [store branch-name branch-meta]
+  (let [fail (fn [msg data] (throw (ex-info msg (assoc data :branch branch-name))))
+        order-branch (or (:decl-order-branch branch-meta) branch-name)
+        order (cond
+                (:decl-order-digests branch-meta)
+                (into [] (mapcat (fn [h]
+                                   (let [c (store-get store [:decl-order-chunk h])]
+                                     (when (nil? c) (fail "Declaration order chunk missing" {:chunk h}))
+                                     (when (not= h (order-digest c))
+                                       (fail "Declaration order chunk does not match its digest" {:chunk h}))
+                                     c)))
+                      (:decl-order-digests branch-meta))
+                (:decl-order-chunks branch-meta)
+                (into [] (mapcat (fn [i]
+                                   (or (store-get store [:decl-order order-branch i])
+                                       (fail "Declaration order chunk missing" {:chunk i}))))
+                      (range (:decl-order-chunks branch-meta)))
+                :else (store-get store [:decl-order order-branch]))]
+    (when (nil? order) (fail "Declaration order not found" {}))
+    (doseq [[k expected] [[:decl-order-total (:decl-order-total branch-meta)]
+                          [:env-count (:env-count branch-meta)]]]
+      (when (and expected (not= (long expected) (count order)))
+        (fail "Declaration order length differs from the branch's declaration count"
+              {:order (count order) k expected})))
+    order))
+
+(defn load-decl-order-names
+  "The branch's declarations in export (admission) order, as Names."
   [store-map branch-name]
   (let [{:keys [store]} store-map
         branch-meta (store-get store [:branches branch-name])]
     (when branch-meta
-      (if-let [num-chunks (:decl-order-chunks branch-meta)]
-        (into [] (mapcat (fn [i] (store-get store [:decl-order branch-name i]))) (range num-chunks))
-        (store-get store [:decl-order branch-name])))))
+      (mapv ->name (load-decl-order-raw store branch-name branch-meta)))))
+
+(defn load-decl-order
+  "The branch's declarations in export (admission) order, as rendered name strings — for the
+   string-keyed derived indexes (recall, simp, facts). Verification uses the Names
+   (load-decl-order-names); two distinct names may render alike."
+  [store-map branch-name]
+  (let [{:keys [store]} store-map
+        branch-meta (store-get store [:branches branch-name])]
+    (when branch-meta
+      (mapv str (load-decl-order-raw store branch-name branch-meta)))))
+
+(defn rendering-index
+  "The string-keyed view of a declaration order: {:by-rendering {rendered-string Name}
+   :ambiguous #{rendered-string}}. A rendering shared by two declarations (`«a.b»` and `a.b`)
+   cannot identify either, so string-keyed derived indexes (recall, simp, facts, catalogue)
+   leave such renderings out — they are listed in :ambiguous — and look every other declaration
+   up by its Name, never by reparsing the string (which loses dotted components)."
+  [names]
+  (let [groups (group-by str names)
+        ambiguous (into #{} (keep (fn [[r ns]] (when (> (count (distinct ns)) 1) r))) groups)]
+    {:by-rendering (into {} (keep (fn [[r ns]] (when-not (ambiguous r) [r (first ns)]))) groups)
+     :ambiguous ambiguous}))
 
 (defn load-env
   "Load an Env from a persisted branch.
@@ -618,66 +749,72 @@
                                   (> (.size ^java.util.Map this) expr-cache-size))))]
     (letfn [(decode-leaf [^bytes raw]
               (let [bb (java.nio.ByteBuffer/wrap raw)
-                    tag (int (.get bb))]
-                (case tag
-                  0 [(Expr/bvar (.getLong bb)) nil]
-                  1 (let [level-id (.getInt bb)
-                          level (levels-fn level-id)]
-                      [(Expr/sort level (Level/hasParam level)) nil])
-                  2 (let [name-id (.getInt bb)
-                          num-levels (bit-and (.getShort bb) 0xFFFF)
-                          n (names-fn name-id)]
-                      (if (zero? num-levels)
-                        [(Expr/mkConst n java.util.Collections/EMPTY_LIST false) nil]
-                        (let [lvls (object-array num-levels)
-                              hp (loop [i 0 has-param false]
-                                   (if (< i num-levels)
-                                     (let [l (levels-fn (.getInt bb))]
-                                       (aset lvls i l)
-                                       (recur (inc i) (or has-param (Level/hasParam l))))
-                                     has-param))]
-                          [(Expr/mkConst n (java.util.Arrays/asList lvls) (boolean hp)) nil])))
-                  3 (let [fn-id (long (.getInt bb))
-                          arg-id (long (.getInt bb))]
-                      [nil [:app fn-id arg-id]])
-                  4 (let [bi (int (.get bb))
-                          name-id (.getInt bb)
-                          type-id (long (.getInt bb))
-                          body-id (long (.getInt bb))]
-                      [nil [:lam (names-fn name-id) (binder-info-lut bi) type-id body-id]])
-                  5 (let [bi (int (.get bb))
-                          name-id (.getInt bb)
-                          type-id (long (.getInt bb))
-                          body-id (long (.getInt bb))]
-                      [nil [:forall (names-fn name-id) (binder-info-lut bi) type-id body-id]])
-                  6 (let [name-id (.getInt bb)
-                          type-id (long (.getInt bb))
-                          value-id (long (.getInt bb))
-                          body-id (long (.getInt bb))]
-                      [nil [:let (names-fn name-id) type-id value-id body-id]])
-                  7 (let [len (bit-and (.getShort bb) 0xFFFF)
-                          bytes (byte-array len)]
-                      (.get bb bytes)
-                      [(Expr/litNat (java.math.BigInteger. bytes)) nil])
-                  8 (let [len (.getInt bb)
-                          bytes (byte-array len)]
-                      (.get bb bytes)
-                      [(Expr/litStr (String. bytes java.nio.charset.StandardCharsets/UTF_8)) nil])
-                  9 (let [inner-id (long (.getInt bb))]
-                      [nil [:mdata inner-id]])
-                  10 (let [name-id (.getInt bb)
-                           proj-idx (long (.getInt bb))
-                           struct-id (long (.getInt bb))]
-                       [nil [:proj (names-fn name-id) proj-idx struct-id]])
-                  11 [(Expr/fvar (.getLong bb)) nil])))
+                    tag (int (.get bb))
+                    result
+                    (case tag
+                      0 [(Expr/bvar (.getLong bb)) nil]
+                      1 (let [level-id (.getInt bb)
+                              level (levels-fn level-id)]
+                          [(Expr/sort level (Level/hasParam level)) nil])
+                      (2 12) (let [name-id (.getInt bb)
+                          ;; 12: format 3's 32-bit count (2: format 1/2's 16-bit one)
+                                   num-levels (ExprStore/checkedCount (if (= tag 2) (bit-and (.getShort bb) 0xFFFF) (.getInt bb)) bb 4)
+                                   n (names-fn name-id)]
+                               (if (zero? num-levels)
+                                 [(Expr/mkConst n java.util.Collections/EMPTY_LIST false) nil]
+                                 (let [lvls (object-array num-levels)
+                                       hp (loop [i 0 has-param false]
+                                            (if (< i num-levels)
+                                              (let [l (levels-fn (.getInt bb))]
+                                                (aset lvls i l)
+                                                (recur (inc i) (or has-param (Level/hasParam l))))
+                                              has-param))]
+                                   [(Expr/mkConst n (java.util.Arrays/asList lvls) (boolean hp)) nil])))
+                      3 (let [fn-id (long (.getInt bb))
+                              arg-id (long (.getInt bb))]
+                          [nil [:app fn-id arg-id]])
+                      4 (let [bi (int (.get bb))
+                              name-id (.getInt bb)
+                              type-id (long (.getInt bb))
+                              body-id (long (.getInt bb))]
+                          [nil [:lam (names-fn name-id) (binder-info-lut bi) type-id body-id]])
+                      5 (let [bi (int (.get bb))
+                              name-id (.getInt bb)
+                              type-id (long (.getInt bb))
+                              body-id (long (.getInt bb))]
+                          [nil [:forall (names-fn name-id) (binder-info-lut bi) type-id body-id]])
+                      (6 14) (let [name-id (.getInt bb)
+                                   type-id (long (.getInt bb))
+                                   value-id (long (.getInt bb))
+                                   body-id (long (.getInt bb))
+                                   nondep (and (= tag 14) (ExprStore/nondepFlag (.get bb)))]
+                               [nil [:let (names-fn name-id) type-id value-id body-id nondep]])
+                      (7 13) (let [len (ExprStore/checkedCount (if (= tag 7) (bit-and (.getShort bb) 0xFFFF) (.getInt bb)) bb 1)
+                                   bytes (byte-array len)]
+                               (.get bb bytes)
+                               [(Expr/litNat (java.math.BigInteger. bytes)) nil])
+                      8 [(Expr/litStr (ExprStore/readUtf8 bb)) nil]
+                      9 (let [inner-id (long (.getInt bb))]
+                          [nil [:mdata inner-id nil]])
+                      15 (let [inner-id (long (.getInt bb))]
+                           [nil [:mdata inner-id (ExprStore/readMdataPayload bb)]])
+                      10 (let [name-id (.getInt bb)
+                               proj-idx (long (.getInt bb))
+                               struct-id (long (.getInt bb))]
+                           [nil [:proj (names-fn name-id) proj-idx struct-id]])
+                      11 [(Expr/fvar (.getLong bb)) nil])]
+                ;; a record is exactly its fields
+                (when (.hasRemaining bb)
+                  (throw (ex-info "Trailing bytes in a stored expression record" {:tag tag})))
+                result))
 
             (assemble [op children]
               (case (first op)
                 :app (Expr/app (nth children 0) (nth children 1))
                 :lam (Expr/lam (nth op 1) (nth children 0) (nth children 1) (nth op 2))
                 :forall (Expr/forall (nth op 1) (nth children 0) (nth children 1) (nth op 2))
-                :let (Expr/mkLet (nth op 1) (nth children 0) (nth children 1) (nth children 2))
-                :mdata (Expr/mdata nil (nth children 0))
+                :let (Expr/mkLet (nth op 1) (nth children 0) (nth children 1) (nth children 2) (boolean (nth op 5)))
+                :mdata (Expr/mdata (nth op 2) (nth children 0))
                 :proj (Expr/proj (nth op 1) (long (nth op 2)) (nth children 0))))
 
             (child-ids [op]
@@ -861,9 +998,13 @@
         branch-meta (store-get store [:branches source-branch])]
     (when (nil? branch-meta)
       (throw (ex-info "Source branch not found" {:branch source-branch})))
-    (let [forked (assoc branch-meta
-                        :timestamp (System/currentTimeMillis)
-                        :forked-from source-branch)]
+    (let [forked (cond-> (assoc branch-meta
+                                :timestamp (System/currentTimeMillis)
+                                :forked-from source-branch)
+                   ;; a legacy order is stored under its branch's name: the fork reads the
+                   ;; source's (content-addressed chunks are shared as they are)
+                   (and (not (:decl-order-digests branch-meta)) (not (:decl-order-branch branch-meta)))
+                   (assoc :decl-order-branch source-branch))]
       (k/assoc store [:branches new-branch] forked {:sync? true})
       forked)))
 
@@ -911,6 +1052,7 @@
   [store-map path branch-name & {:keys [verbose? max-count log-file]
                                  :or {verbose? false
                                       log-file (str (System/getProperty "java.io.tmpdir") "/ansatz-import.log")}}]
+  (require-format-3! store-map)
   (let [{:keys [storage store settings-atom]} store-map
         start-time (System/currentTimeMillis)
         decl-order (atom (transient []))
@@ -931,11 +1073,13 @@
                           (reduced nil)
                           (let [ci-name (:name ci-shell)
                                 name-str (.toString ^Name ci-name)]
+                            ;; Names compare by components: two names that render alike are
+                            ;; still distinct declarations, and a repeated name is refused
                             (when-not (.add seen ci-name)
                               (throw (ex-info (str "Declaration order repeats a name: " name-str)
                                               {:name name-str})))
                             (swap! env-entries conj! [ci-name (CIShell. ci-shell)])
-                            (swap! decl-order conj! name-str)
+                            (swap! decl-order conj! ci-name)
                             (when (= 4 (:tag ci-shell))
                               (reset! quot-enabled? true))
                             (when (and verbose? (zero? (mod n 10000)))
@@ -955,9 +1099,9 @@
       ;; Phase 2: Build env-PSS from CI-shell entries
         (log! lw "  Building env-PSS...")
         (let [entries (persistent! @env-entries)
-              sorted-entries (vec (sort-by (fn [[^Name n _]] (.toString n)) entries))
+              sorted-entries (vec (sort structural-name-cmp entries))
               _ (log! lw "  " (count sorted-entries) "sorted entries")
-              [env-root env-count] (persist-pss! sorted-entries name-cmp storage "env")
+              [env-root env-count] (persist-pss! sorted-entries structural-name-cmp storage "env")
               t2 (System/currentTimeMillis)]
           (log! lw "  env-PSS built:" (- t2 t1) "ms")
 
@@ -967,9 +1111,9 @@
             (let [[exprs-root exprs-count]
                   (persist-pss-streaming!
                    max-id
-                   (fn [i] (when-let [raw (try (.readRaw expr-store (int i))
-                                               (catch Exception _ nil))]
-                             [(long i) raw]))
+                   ;; an unassigned id has no record; reading an assigned one must succeed
+                   (fn [i] (when (.has expr-store (int i))
+                             [(long i) (.readRaw expr-store (int i))]))
                    id-cmp storage "exprs" lw
                    :branching-factor 512 :flush-interval 100000)
                   t3 (System/currentTimeMillis)]
@@ -1001,12 +1145,9 @@
                   (log! lw "  levels-PSS built:" (- t5 t4) "ms")
 
                 ;; Phase 6: Save metadata — chunk decl-order for large imports
-                  (let [chunk-size 10000
-                        order-chunks (partition-all chunk-size order-vec)
-                        num-chunks (count (seq order-chunks))]
-                    (log! lw "  Saving decl-order:" (count order-vec) "entries in" num-chunks "chunks")
-                    (doseq [[i chunk] (map-indexed vector order-chunks)]
-                      (store-put store [:decl-order branch-name i] (vec chunk)))
+                  (let [order-meta (publish-decl-order! store order-vec)]
+                    (log! lw "  Saving decl-order:" (count order-vec) "entries in"
+                          (count (:decl-order-digests order-meta)) "chunks")
                     (let [branch-meta {:env-root env-root
                                        :env-count env-count
                                        :exprs-root exprs-root
@@ -1016,10 +1157,11 @@
                                        :levels-root levels-root
                                        :levels-count levels-count
                                        :quot-enabled @quot-enabled?
+                                       :name-order :structural
                                        :timestamp (System/currentTimeMillis)
                                        :dag-storage? true
-                                       :decl-order-chunks num-chunks
-                                       :decl-order-total (count order-vec)}]
+                                       :decl-order-digests (:decl-order-digests order-meta)
+                                       :decl-order-total (:decl-order-total order-meta)}]
                       (store-put store [:branches branch-name] branch-meta)
                       (let [elapsed (- (System/currentTimeMillis) start-time)]
                         (log! lw "Import done:" decl-count "declarations,"
@@ -1101,32 +1243,38 @@
 ;; Verify from store — load + type-check in declaration order
 ;; ============================================================
 
+(defn branch-snapshot
+  "One consistent view of a branch for a whole verification run: its metadata (the
+   content-addressed roots) and its admission order, read once. Every worker, every epoch and
+   the checkpoint identity use the same snapshot, so a branch head moving mid-run cannot mix
+   two inputs."
+  [store-map branch-name]
+  (let [{:keys [store]} store-map
+        meta (store-get store [:branches branch-name])]
+    (when (nil? meta) (throw (ex-info "Branch not found" {:branch branch-name})))
+    (let [order (mapv ->name (load-decl-order-raw store branch-name meta))]
+      {:branch branch-name :branch-meta meta :decl-order order :order-digest (order-digest order)})))
+
 (defn prepare-verify
   "Set up verification context for a branch. Returns a context map that can be
    passed to verify-batch! for incremental verification.
-   Context: {:env Env, :decl-order vec, :resolve-fn (name-str → CI),
+   Context: {:env Env, :decl-order [Name …], :resolve-fn (Name|name-str → CI),
              :log-writer Writer, :ok atom, :errors atom, :error-names atom, :idx atom}"
-  [store-map branch-name & {:keys [log-file append?]
+  [store-map branch-name & {:keys [log-file append? snapshot]
                             :or {log-file (str (System/getProperty "java.io.tmpdir") "/ansatz-verify.log")}}]
-  (let [{:keys [store]} store-map
-        loader (branch-loader store-map branch-name)
+  (let [snapshot (or snapshot (branch-snapshot store-map branch-name))
+        loader (branch-loader store-map branch-name :branch-meta (:branch-meta snapshot))
         {:keys [branch-meta lookup-ci]} loader]
-    (let [decl-order (if-let [num-chunks (:decl-order-chunks branch-meta)]
-                      ;; Chunked decl-order: reassemble from parts
-                       (into [] (mapcat (fn [i] (store-get store [:decl-order branch-name i])))
-                             (range num-chunks))
-                      ;; Legacy: single value
-                       (store-get store [:decl-order branch-name]))
-          _ (when (nil? decl-order)
-              (throw (ex-info "Declaration order not found" {:branch branch-name})))
+    (let [;; Names (format 3 stores them; a format 1/2 rendered string is parsed as before)
+          decl-order (:decl-order snapshot)
           idx (atom 0)
           admitted-ranks (java.util.BitSet. (count decl-order))
           decl-ranks (java.util.HashMap. (* 2 (count decl-order)))
-          _ (doseq [[i name-str] (map-indexed vector decl-order)]
+          _ (doseq [[i nm] (map-indexed vector decl-order)]
               ;; a name is declared once (Lean's check_name); a repeated row would be checked
               ;; twice against an environment that never shows it
-              (when (.put decl-ranks (ansatz-name/from-string name-str) (long i))
-                (throw (ex-info "Declaration order repeats a name" {:name name-str :rank i}))))
+              (when (.put decl-ranks nm (long i))
+                (throw (ex-info "Declaration order repeats a name" {:name (str nm) :rank i}))))
           lw (java.io.FileWriter. (str log-file) (boolean append?))
           visible? (fn [^Name name]
                      (when-let [rank (.get decl-ranks name)]
@@ -1143,9 +1291,7 @@
           ;; the declaration being checked must be unrestricted. Both paths share
           ;; the branch loader so expression/name/level materialization caches
           ;; are not duplicated.
-          resolve-fn (fn [name-str]
-                       (let [name-obj (ansatz-name/from-string name-str)]
-                         (lookup-ci name-obj)))]
+          resolve-fn (fn [nm] (lookup-ci (->name nm)))]
       (log! lw "Prepared verification for branch" (pr-str branch-name)
             ":" (count decl-order) "declarations")
       {:env env
@@ -1158,6 +1304,7 @@
        :idx idx
        :admitted-ranks admitted-ranks
        :decl-ranks decl-ranks
+       :snapshot snapshot
        :start-time (System/currentTimeMillis)})))
 
 (defn- mark-admitted-range!
@@ -1225,11 +1372,11 @@
     (loop [j start-idx
            members []]
       (if (< j total)
-        (let [name-str (nth decl-order j)
-              ^ConstantInfo ci (resolve-fn name-str)]
+        (let [nm (nth decl-order j)
+              ^ConstantInfo ci (resolve-fn nm)]
           (when-not ci
             (throw (ex-info "Missing declaration while collecting inductive bundle"
-                            {:idx j :name name-str})))
+                            {:idx j :name (str nm)})))
           (if (inductive-bundle-member? all-names ci)
             (recur (inc j) (conj members ci))
             {:members members :next-idx j}))
@@ -1249,24 +1396,27 @@
         total (count decl-order)]
     (when (>= i total)
       (throw (ex-info "All declarations verified" {:idx i :total total})))
-    (let [name-str (nth decl-order i)
+    (let [decl (nth decl-order i)
+          name-str (str decl)
           t0 (System/nanoTime)
-          resolved (try (resolve-fn name-str) (catch Throwable t t))
-          ;; the row checked under a rank must be the declaration of that name
+          resolved (try (resolve-fn decl) (catch Throwable t t))
+          ;; the row checked under a rank must be the declaration of that name (component-wise)
           bad-row (cond (instance? Throwable resolved) (str (.getClass ^Throwable resolved) ": " (.getMessage ^Throwable resolved))
-                        (and resolved (not= name-str (str (.name ^ConstantInfo resolved))))
+                        (and resolved (not= (->name decl) (.name ^ConstantInfo resolved)))
                         (str "Store row " name-str " holds the declaration " (.name ^ConstantInfo resolved)))
           ^ConstantInfo ci (when-not bad-row resolved)]
       (cond
+        ;; a recorded verdict is identified by its admission rank; :name is for display only
+        ;; (two declarations can render alike)
         bad-row
         (do (swap! errors inc)
-            (swap! error-names conj {:name name-str :error bad-row})
+            (swap! error-names conj {:name name-str :rank i :error bad-row})
             (swap! idx inc)
             {:status :error :name name-str :idx i :error bad-row})
 
         (nil? ci)
         (do (swap! errors inc)
-            (swap! error-names conj {:name name-str :error "MISSING"})
+            (swap! error-names conj {:name name-str :rank i :error "MISSING"})
             (swap! idx inc)
             {:status :missing :name name-str :idx i})
 
@@ -1296,7 +1446,10 @@
                    verify-stack-size
                    timeout-ms)
                   elapsed-ms (/ (- (System/nanoTime) t0) 1e6)
-                  checked-names (if bundle? (mapv #(str (.name ^ConstantInfo %)) members) [name-str])]
+                  checked-names (if bundle? (mapv #(str (.name ^ConstantInfo %)) members) [name-str])
+                  checked-ranks (if bundle?
+                                  (mapv #(long (.get ^java.util.Map (:decl-ranks ctx) (.name ^ConstantInfo %))) members)
+                                  [i])]
               (if bundle?
                 ;; admit exactly the checked names (the rows are served as stored: see prepare-verify)
                 (doseq [^ConstantInfo m members]
@@ -1308,6 +1461,7 @@
                 (reset! idx next-idx)
                 (swap! idx inc))
               (cond-> {:status :ok :name name-str :idx i :checked-names checked-names
+                       :checked-ranks checked-ranks
                        :fuel-used (long fuel-used) :elapsed-ms elapsed-ms}
                 bundle? (assoc :bundle-size (count members)
                                :next-idx next-idx)))
@@ -1319,7 +1473,7 @@
                 (when (instance? OutOfMemoryError ex)
                   (System/gc))
                 (swap! errors inc)
-                (swap! error-names conj {:name name-str :error msg
+                (swap! error-names conj {:name name-str :rank i :error msg
                                          :fuel-exceeded? fuel-exceeded?})
               ;; A corpus run records the failure and ADMITS the declaration anyway: otherwise
               ;; the staged env hides it and every dependent fails as "Unknown constant" — one
@@ -1352,7 +1506,7 @@
   [ctx pattern]
   (let [{:keys [decl-order]} ctx]
     (into []
-          (comp (map-indexed (fn [i n] [i n]))
+          (comp (map-indexed (fn [i n] [i (str n)]))
                 (filter (fn [[_ n]] (.contains ^String n ^String pattern))))
           decl-order)))
 
@@ -1366,12 +1520,22 @@
     (reset! idx n)
     n))
 
+(defn verify-rank!
+  "Verify the declaration at admission rank `rank` (after skipping to it); see verify-one!."
+  [ctx rank & opts]
+  (when-not (< -1 (long rank) (count (:decl-order ctx)))
+    (throw (ex-info "No declaration at that rank" {:rank rank})))
+  (skip-to! ctx rank)
+  (apply verify-one! ctx opts))
+
 (defn verify-by-name!
   "Find a declaration by exact name and verify it.
    Jumps to its index, verifies one, then returns the result.
    Options are passed through to verify-one! (e.g. :fuel)."
   [ctx name-str & opts]
-  (let [i (first (keep-indexed (fn [i n] (when (= n name-str) i)) (:decl-order ctx)))]
+  ;; a Name, or its rendering (the first declaration that renders so)
+  (let [i (first (keep-indexed (fn [i n] (when (if (instance? Name name-str) (= n name-str) (= (str n) name-str)) i))
+                               (:decl-order ctx)))]
     (when-not i
       (throw (ex-info "Declaration not found" {:name name-str})))
     (skip-to! ctx i)
@@ -1440,21 +1604,124 @@
        (filter #(re-matches (re-pattern (str "verify-" branch "-s\\d+\\.edn")) (.getName ^java.io.File %)))
        (sort-by #(parse-long (re-find #"\d+(?=\.edn$)" (.getName ^java.io.File %))))))
 
+(def ^:private identity-keys
+  "What a checkpoint's verdicts are about; any difference refuses a resume."
+  [:admission-rules :store-roots :order-digest :settings])
+
+(defn- checkpoint-identity
+  "What a checkpoint's verdicts are about: the kernel's admission rules, the branch's
+   content-addressed roots, the digest of the admission order actually verified, and the
+   verdict-affecting branch settings — all from ONE snapshot — besides the slicing."
+  [snapshot workers total]
+  (let [meta (:branch-meta snapshot)]
+    {:branch (:branch snapshot) :workers workers :total total
+     :admission-rules TypeChecker/ADMISSION_RULES
+     :store-roots (mapv #(some-> (get meta %) str) [:env-root :exprs-root :names-root :levels-root])
+     :order-digest (:order-digest snapshot)
+     :settings (select-keys meta [:quot-enabled :name-order :dag-storage?])}))
+
+(defn- check-resumable!
+  "A saved checkpoint may be resumed only for the same input (roots and order), settings and
+   admission rules; anything else is refused, not silently restarted or merged."
+  [saved identity]
+  (when saved
+    (when (not= (select-keys saved identity-keys) (select-keys identity identity-keys))
+      (throw (ex-info (str "The verification checkpoint was written for "
+                           (pr-str (select-keys saved identity-keys)) " and cannot be resumed under "
+                           (pr-str (select-keys identity identity-keys))
+                           "; start a fresh run (:resume? false) or remove the checkpoint")
+                      {:saved (select-keys saved identity-keys) :current (select-keys identity identity-keys)})))))
+
+(defn- summarize-checkpoint
+  "The checkpoint's totals and completion, derived from its slices on every write (a saved
+   :done? is never trusted)."
+  [cp]
+  (let [ss (:slices cp)]
+    (assoc cp :ok (reduce + (map #(:ok % 0) ss)) :errors (reduce + (map #(:errors % 0) ss))
+           :error-names (into [] (mapcat :error-names) ss)
+           :done? (boolean (and (seq ss) (every? #(>= (:idx %) (:end %)) ss))))))
+
+(defn- mutable-records?
+  "A legacy flat-DAG branch (dag-storage without an :exprs-root) resolves its expressions from
+   live, overwritable [:expr id] keys: its verdicts cannot be bound to an immutable input."
+  [branch-meta]
+  (boolean (and (:dag-storage? branch-meta) (nil? (:exprs-root branch-meta)))))
+
+(defn- validate-checkpoint!
+  "The one check every reuse of a checkpoint passes — direct resume, seeding a slice from the
+   combined file, and retry: the identity of `identity` (rules, roots, order digest, settings),
+   its worker count and the snapshot's actual total, exactly the `expected` slice bounds (all
+   slices, or the one a process-per-worker run owns), and every cursor within its slice.
+   Returns the checkpoint with totals and completion derived from the validated cursors.
+   A branch whose records are mutable (mutable-records?) refuses every reuse."
+  [cp identity expected snapshot]
+  (when (mutable-records? (:branch-meta snapshot))
+    (throw (ex-info (str "This branch stores expressions under mutable keys (legacy flat DAG, no "
+                         ":exprs-root); its verification checkpoints cannot be reused — run "
+                         "with :resume? false, or re-import the store")
+                    {:branch (:branch snapshot)})))
+  (check-resumable! cp identity)
+  (when (not= (select-keys cp [:workers :total]) (select-keys identity [:workers :total]))
+    (throw (ex-info (str "The verification checkpoint was written for " (:workers cp) " workers over "
+                         (:total cp) " declarations, not " (:workers identity) " over " (:total identity)
+                         "; resume with the same worker count, or start a fresh run (:resume? false)")
+                    {:saved (select-keys cp [:workers :total]) :current (select-keys identity [:workers :total])})))
+  (let [ss (vec (sort-by :start (:slices cp)))
+        bounds #(mapv (fn [sl] (select-keys sl [:start :end])) %)]
+    (when (not= (bounds expected) (bounds ss))
+      (throw (ex-info "The saved checkpoint's slices differ from this run's slicing"
+                      {:saved (bounds ss) :expected (bounds expected)})))
+    (when-not (every? #(and (integer? (:idx %)) (<= (:start %) (:idx %) (:end %))) ss)
+      (throw (ex-info "A slice cursor of the verification checkpoint lies outside its slice"
+                      {:slices (mapv #(select-keys % [:start :end :idx]) ss)})))
+    (summarize-checkpoint (assoc cp :slices ss))))
+
+(defn- check-slices!
+  "The slices of a checkpoint cover the corpus exactly: `workers` contiguous slices from 0 to
+   `total`, in order."
+  [slices workers total]
+  (let [ss (sort-by :start slices)]
+    (when-not (and (= (count ss) workers)
+                   (= 0 (:start (first ss)))
+                   (= total (:end (last ss)))
+                   (every? (fn [[a b]] (= (:end a) (:start b))) (partition 2 1 ss))
+                   (every? #(<= (:start %) (:idx %) (:end %)) ss))
+      (throw (ex-info "The verification checkpoint does not cover the corpus with its slices"
+                      {:workers workers :total total :slices (mapv #(select-keys % [:start :end :idx]) ss)})))
+    (vec ss)))
+
 (defn- read-checkpoint
   "The checkpoint of `branch`: the union of the per-slice files when a process-per-worker run
    wrote any — they are that run's state and supersede a combined file an earlier in-process run
-   left behind — else the combined file. The `:files` of a merged checkpoint are its sources."
+   left behind — else the combined file. The `:files` of a merged checkpoint are its sources.
+   Every slice file must carry the same identity and worker count, and together they must cover
+   the corpus; completion is derived from that coverage."
   [store-map branch]
   (let [f (checkpoint-file store-map branch)
         parts (slice-files store-map branch)]
     (cond
-      (seq parts) (let [cps (mapv #(edn/read-string (slurp %)) parts)]
-                    (-> (first cps)
-                        (assoc :slices (mapv #(first (:slices %)) cps)
-                               :error-names (into [] (mapcat (comp :error-names first :slices)) cps)
-                               :errors (reduce + (map (comp :errors first :slices) cps))
-                               :files (vec parts))))
-      (.exists f) (edn/read-string (slurp f)))))
+      (seq parts)
+      (let [cps (mapv #(edn/read-string (slurp %)) parts)
+            id (select-keys (first cps) (conj identity-keys :workers :total))]
+        (doseq [[cp file] (map vector cps parts)]
+          (when (not= id (select-keys cp (conj identity-keys :workers :total)))
+            (throw (ex-info "Slice checkpoints were written for different inputs, rules or slicings"
+                            {:file (str file) :expected id
+                             :found (select-keys cp (conj identity-keys :workers :total))})))
+          (when-not (= 1 (count (:slices cp)))
+            (throw (ex-info "A slice checkpoint holds exactly one slice" {:file (str file)}))))
+        (let [by-start (sort-by (comp :start first :slices first) (map vector cps parts))
+              slices (check-slices! (mapv (comp first :slices first) by-start) (:workers id) (:total id))]
+          (-> (first cps)
+              (assoc :slices slices
+                     :error-names (into [] (mapcat :error-names) slices)
+                     :errors (reduce + (map :errors slices))
+                     :ok (reduce + (map :ok slices))
+                     :done? (every? #(>= (:idx %) (:end %)) slices)
+                     :files (mapv second by-start)))))
+      (.exists f) (let [cp (edn/read-string (slurp f))]
+                    (check-slices! (:slices cp) (:workers cp) (:total cp))
+                    cp))))
 
 (defn- save-checkpoint!
   "Write the checkpoint atomically (tmp + rename) — the file is the run's only durable state."
@@ -1467,14 +1734,24 @@
                                            java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
 
 (defn- slice-starts
-  "Contiguous slice boundaries over `total` declarations, each start moved FORWARD off an
-   inductive bundle's constructors/recursors: a bundle is checked as one unit by the worker
-   that owns its head, and a worker starting on a member alone would report an error."
+  "Contiguous slice boundaries over `total` declarations, each start moved FORWARD off every
+   non-head member of an inductive bundle — its constructors and recursors, and the second,
+   third … types of a mutual block: a bundle is checked as one unit by the worker that owns its
+   head (see collect-inductive-bundle), so a slice may begin only where a bundle could."
   [decl-order resolve-fn workers]
   (let [total (count decl-order)
         size (quot total workers)
-        head? (fn [j] (let [^ConstantInfo ci (resolve-fn (nth decl-order j))]
-                        (not (and ci (or (.isCtor ci) (.isRecursor ci))))))
+        ci-at (fn [j] (resolve-fn (nth decl-order j)))
+        head? (fn [j]
+                (let [^ConstantInfo ci (ci-at j)]
+                  (cond
+                    (nil? ci) true
+                    (or (.isCtor ci) (.isRecursor ci)) false
+                    ;; a type continuing the block of the declaration before it
+                    (and (.isInduct ci) (pos? j))
+                    (let [^ConstantInfo prev (ci-at (dec j))]
+                      (not (and prev (inductive-bundle-member? (bundle-all-names ci) prev))))
+                    :else true)))
         align (fn [j] (loop [j j] (if (and (< j total) (not (head? j))) (recur (inc j)) j)))]
     (mapv (fn [i] (if (zero? i) 0 (align (* i size)))) (range workers))))
 
@@ -1502,28 +1779,29 @@
                 (cond (.exists f) (edn/read-string (slurp f))
                       slice (let [c (checkpoint-file store-map branch)]
                               (when (.exists c)
-                                (let [all (edn/read-string (slurp c))]
-                                  (assoc all :slices [(nth (:slices all) slice)]))))))
+                                (with-meta (edn/read-string (slurp c)) {:seeded-from-combined true})))))
         worker-ids (if slice [slice] (range workers))
         worker-log (fn [i] (io/file (:path store-map) (str "verify-" branch "-w" i ".log")))
-        ctxs (mapv (fn [i] (prepare-verify store-map branch :log-file (worker-log i))) worker-ids)
-        decl-order (:decl-order (first ctxs))
+        ;; ONE snapshot of the branch for every worker, every epoch and the identity
+        snapshot (branch-snapshot store-map branch)
+        ctxs (mapv (fn [i] (prepare-verify store-map branch :log-file (worker-log i) :snapshot snapshot)) worker-ids)
+        decl-order (:decl-order snapshot)
         total (count decl-order)
         starts (slice-starts decl-order (:resolve-fn (first ctxs)) workers)
         ends (conj (subvec starts 1) total)
         all-slices (mapv (fn [s e] {:start s :end e :idx s :ok 0 :errors 0 :error-names []}) starts ends)
-        fresh {:branch branch :workers workers :total total :done? false :slice slice
-               :slices (if slice [(nth all-slices slice)] all-slices)}
-        cp (atom (if (and saved (= (select-keys saved [:branch :workers :total])
-                                   (select-keys fresh [:branch :workers :total])))
-                   (assoc saved :done? false :slice slice)
-                   fresh))
+        identity (checkpoint-identity snapshot workers total)
+        own (if slice [(nth all-slices slice)] all-slices)
+        ;; the combined file seeding a slice is validated whole, then narrowed to that slice
+        saved (when saved
+                (if (:seeded-from-combined (meta saved))
+                  (let [all (validate-checkpoint! saved identity all-slices snapshot)]
+                    (assoc all :slices [(nth (:slices all) slice)]))
+                  (validate-checkpoint! saved identity own snapshot)))
+        fresh (merge identity {:done? false :slice slice :slices own})
+        cp (atom (if saved (assoc saved :slice slice) fresh))
         t0 (System/currentTimeMillis)
-        summarize (fn [c] (let [ss (:slices c)]
-                            (assoc c :ok (reduce + (map :ok ss)) :errors (reduce + (map :errors ss))
-                                   :error-names (into [] (mapcat :error-names) ss)
-                                   :done? (every? #(>= (:idx %) (:end %)) ss)
-                                   :elapsed-ms (- (System/currentTimeMillis) t0))))
+        summarize (fn [c] (assoc (summarize-checkpoint c) :elapsed-ms (- (System/currentTimeMillis) t0)))
         save! (fn [] (locking f (save-checkpoint! f (summarize @cp))))
         ;; A worker's context is rebuilt every `epoch-batches` batches: the store loader and the
         ;; env's shared reduction cache keep everything they ever resolved, and over a 700k-
@@ -1550,7 +1828,8 @@
                          (if (< (inc batches) epoch-batches)
                            (recur ctx (inc batches))
                            (do (.close ^java.io.Writer (:log-writer ctx))
-                               (recur (prepare-verify store-map branch :log-file (worker-log i) :append? true) 0))))
+                               (recur (prepare-verify store-map branch :log-file (worker-log i) :append? true
+                                                      :snapshot snapshot) 0))))
                        (.close ^java.io.Writer (:log-writer ctx)))))))]
     (save!)
     (try
@@ -1570,26 +1849,49 @@
   [store-map branch & {:keys [fuel timeout-ms] :or {fuel (* 10 default-fuel) timeout-ms 600000}}]
   (let [f (checkpoint-file store-map branch)
         cp (read-checkpoint store-map branch)
-        ctx (prepare-verify store-map branch
+        _ (when-not cp
+            (throw (ex-info "No verification checkpoint to retry" {:branch branch})))
+        snapshot (branch-snapshot store-map branch)
+        ctx (prepare-verify store-map branch :snapshot snapshot
                             :log-file (io/file (:path store-map) (str "verify-" branch "-retry.log")))
+        ;; the same validation as a resume, against this snapshot's order and slicing
+        cp (try
+             (let [total (count (:decl-order snapshot))
+                   workers (:workers cp)
+                   _ (when-not (and (integer? workers) (pos? workers))
+                       (throw (ex-info "The verification checkpoint names no worker count" {:workers workers})))
+                   starts (slice-starts (:decl-order snapshot) (:resolve-fn ctx) workers)
+                   expected (mapv (fn [s e] {:start s :end e}) starts (conj (subvec starts 1) total))
+                   cp' (assoc (validate-checkpoint! cp (checkpoint-identity snapshot workers total) expected snapshot)
+                              :files (:files cp))]
+               (when-let [bad (seq (remove #(integer? (:rank %)) (:error-names cp')))]
+                 (throw (ex-info "Recorded failures without an admission rank cannot be retried"
+                                 {:examples (vec (take 3 bad))})))
+               cp')
+             (catch Throwable t
+               (.close ^java.io.Writer (:log-writer ctx))
+               (throw t)))
+        ^java.util.Map ranks (:decl-ranks ctx)
         ;; A constructor or recursor is only ever checked as part of its inductive's BUNDLE:
-        ;; retry the bundle head, and let its verdict stand for every member recorded.
-        head-of (fn [name]
+        ;; retry the bundle head, and let its verdict stand for every member recorded. Failures
+        ;; are identified by admission rank, never by their rendering (two names can render
+        ;; alike).
+        head-of (fn [rank]
                   ;; a row that cannot be resolved (e.g. a malformed key) is retried on its own,
                   ;; where verify-one! records its error; it must not abort the other retries
-                  (let [^ConstantInfo ci (try ((:resolve-fn ctx) name) (catch Exception _ nil))
+                  (let [^ConstantInfo ci (try ((:resolve-fn ctx) (get (:decl-order ctx) rank))
+                                              (catch Exception _ nil))
                         induct (cond
                                  (nil? ci) nil
                                  (.isCtor ci) (.inductName ci)
                                  ;; a recursor names no inductive directly; its first rule's
                                  ;; constructor does (an empty inductive has no rules — its
-                                 ;; recursor keeps its own name and is retried as recorded)
+                                 ;; recursor keeps its own rank and is retried as recorded)
                                  (.isRecursor ci) (try (some-> (.rules ci) first .ctor
-                                                               ansatz-name/->string
                                                                ((:resolve-fn ctx)) .inductName)
                                                        (catch Exception _ nil)))]
-                    (if induct (ansatz-name/->string induct) name)))
-        by-head (group-by (comp head-of :name) (:error-names cp))
+                    (if-let [r (when induct (.get ranks induct))] (long r) rank)))
+        by-head (group-by (comp head-of :rank) (:error-names cp))
         lw ^java.io.Writer (:log-writer ctx)
         n (count by-head)
         done (atom 0)
@@ -1598,10 +1900,10 @@
         ;; killed mid-way (or one head that exhausts its budget) leaves the verdicts up to the
         ;; last save on disk, and the next retry sees only what is still recorded.
         apply-verdicts (fn [cp verdicts]
-                         (let [verdict (into {} (map (fn [[n st err]] [n [st err]])) verdicts)
+                         (let [verdict (into {} (map (fn [[rank _ st err]] [rank [st err]])) verdicts)
                                rewrite (fn [entries]
-                                         (into [] (keep (fn [{:keys [name] :as e}]
-                                                          (if-let [[st err] (verdict name)]
+                                         (into [] (keep (fn [{:keys [rank] :as e}]
+                                                          (if-let [[st err] (verdict rank)]
                                                             (when (not= st :ok) (assoc e :error err))
                                                             e)))
                                                entries))
@@ -1610,36 +1912,35 @@
                                                                              fixed (- (count (:error-names sl)) (count keep))]
                                                                          (assoc sl :error-names keep :errors (count keep)
                                                                                 :ok (+ (:ok sl 0) fixed))))
-                                                                     ss)))
-                               all (into [] (mapcat :error-names) (:slices cp'))]
-                           (assoc cp' :error-names all :errors (count all)
-                                  :ok (reduce + (map :ok (:slices cp'))))))
+                                                                     ss)))]
+                           (summarize-checkpoint cp')))
         save! (fn [cp']
                 ;; write back to what was read: each per-slice file keeps its own slice, and
                 ;; the combined file the merged view
                 (doseq [[^java.io.File sf sl] (map vector (:files cp') (:slices cp'))]
-                  (save-checkpoint! sf (assoc (dissoc cp' :files) :slices [sl]
-                                              :error-names (:error-names sl) :errors (:errors sl))))
-                (locking f (save-checkpoint! f (dissoc cp' :files))))
+                  (save-checkpoint! sf (summarize-checkpoint (assoc (dissoc cp' :files) :slices [sl]))))
+                (locking f (save-checkpoint! f (summarize-checkpoint (dissoc cp' :files)))))
         state (atom cp)
         save-interval-ns (* 30 1000000000)
         last-save (atom (System/nanoTime))
         results (try
                   (log! lw (str "Retrying " (count (:error-names cp)) " recorded entries via " n " heads"))
                   (into [] (mapcat (fn [[head entries]]
-                                     (let [r (try (verify-by-name! ctx head :fuel fuel :timeout-ms timeout-ms)
+                                     (let [r (try (verify-rank! ctx head :fuel fuel :timeout-ms timeout-ms)
                                                   (catch Exception e
                                                     {:status :error :error (str (.getClass e) ": " (ex-message e))}))
-                                           checked (set (:checked-names r))
-                                           ;; a head's success clears only the names its check covered: a
+                                           checked (set (:checked-ranks r))
+                                           ;; a head's success clears only the ranks its check covered: a
                                            ;; constructor or recursor row detached from its block stays failed
-                                           verdicts (mapv (fn [{:keys [name]}]
-                                                            (if (or (not= :ok (:status r)) (contains? checked name))
-                                                              [name (:status r) (:error r)]
-                                                              [name :error (str "not part of the block checked at its head " head)]))
+                                           verdicts (mapv (fn [{:keys [name rank]}]
+                                                            (if (or (not= :ok (:status r)) (contains? checked rank))
+                                                              [rank name (:status r) (:error r)]
+                                                              [rank name :error (str "not part of the block checked at its head "
+                                                                                     (get (:decl-order ctx) head))]))
                                                           entries)
                                            cp' (swap! state apply-verdicts verdicts)]
-                                       (log! lw (str "  [" (swap! done inc) "/" n "] " (name (:status r)) " " head
+                                       (log! lw (str "  [" (swap! done inc) "/" n "] " (name (:status r)) " "
+                                                     (get (:decl-order ctx) head)
                                                      " (" (count entries) " recorded, "
                                                      (long (or (:elapsed-ms r) 0)) " ms)"
                                                      (when (not= :ok (:status r)) (str " — " (:error r)))))
@@ -1654,8 +1955,8 @@
                     (throw t))
                   (finally (.close lw)))
         _ (save! @state)
-        still (into [] (keep (fn [[n st err]] (when (not= st :ok) {:name n :error err}))) results)
-        fixed (into [] (keep (fn [[n st _]] (when (= st :ok) n))) results)]
+        still (into [] (keep (fn [[rank n st err]] (when (not= st :ok) {:name n :rank rank :error err}))) results)
+        fixed (into [] (keep (fn [[_ n st _]] (when (= st :ok) n))) results)]
     {:fixed fixed :still-failing still}))
 
 (defn verify-from-store!

@@ -84,10 +84,10 @@
             (is (= (.data shell) (.data ^CIShell (root-value sm root))))))))))
 
 (deftest current-writer-supports-all-full-ci-hints-in-fresh-and-manifested-stores
-  (doseq [format [nil 2]]
+  (doseq [format [nil 2 3]]
     (with-store format
       (fn [sm directory]
-        (is (= 2 (:write-format sm)))
+        (is (= (or format 3) (:write-format sm)))
         (doseq [hint (concat legacy-hints extended-hints)]
           (storage/write-derived! (:store sm) "main" :exact (definition hint))
           (is (= hint (env/get-reducibility-hints (storage/read-derived (:store sm) "main" :exact))))
@@ -106,7 +106,7 @@
       (let [restored (boring/decode (boring/encode ci {:registry new-registry}) {:registry old-registry})]
         (is (= {:regular 0} (env/get-reducibility-hints restored)))))
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Unsupported store codec writer"
-                          (codec/registry (constantly nil) {:write-format 3}))))
+                          (codec/registry (constantly nil) {:write-format 4}))))
   (with-store 1
     (fn [_ directory]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot override"

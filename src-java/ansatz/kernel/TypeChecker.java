@@ -44,6 +44,13 @@ public final class TypeChecker {
     // starting at KERNEL_FRESH_BASE, so a caller can never hand out an id the checker already
     // used — and cached under — for a different local.
     public static final long KERNEL_FRESH_BASE = 1L << 62;
+
+    /**
+     * The admission rules this checker implements. A verification checkpoint records it and
+     * refuses to resume under different rules: a declaration admitted by older rules is not
+     * evidence under new ones. Bump it whenever a kernel change can alter a verdict.
+     */
+    public static final String ADMISSION_RULES = "lean-v4.36.0/k2b-1";
     private long nextId;
     private int isDefEqDepth;
     private final byte definitionSafety;

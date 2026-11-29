@@ -16,11 +16,11 @@
         (io/delete-file dir)))))
 
 (deftest reader-and-writer-versions-are-independent
-  (is (= 2 store/write-format store/store-format))
-  (doseq [format [1 2]]
+  (is (= 3 store/write-format store/store-format))
+  (doseq [format [1 2 3]]
     (with-manifest {:store/format format :branch "mathlib"}
       #(is (= format (:store/format (store/check-compatible! % {:branch "mathlib"}))))))
-  (doseq [manifest [nil {:store/format 0} {:store/format 3} {}]]
+  (doseq [manifest [nil {:store/format 0} {:store/format 4} {}]]
     (with-manifest manifest #(is (thrown? clojure.lang.ExceptionInfo (store/check-format! %))))))
 
 (deftest compatibility-is-explicit-and-does-not-mean-verification
@@ -52,7 +52,7 @@
   (let [old {:id "old" :library/tag "v4.33.1"}
         new {:id "new" :provenance {:lean/rev "abc"}
              :artifact/cohort "cohort" :store/capabilities #{:frontend}}
-        index {:stores {"mathlib" {1 old 2 new 3 {:id "future"}}}}]
+        index {:stores {"mathlib" {1 old 2 new 4 {:id "future"}}}}]
     (is (= old (fetch/entry {:stores {"mathlib" {1 old}}} "mathlib")))
     (is (= new (fetch/entry index "mathlib")))
     (is (= old (fetch/entry index "mathlib" {:provenance {:library/tag "v4.33.1"}})))

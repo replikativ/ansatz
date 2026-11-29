@@ -6,10 +6,9 @@
    reachable retained size is checked here, not the underlying PSS IO allocation."
   (:require [ansatz.export.types]
             [ansatz.kernel.constant-info :as constant-info])
-  (:import [ansatz.kernel Name Level Expr ConstantInfo]
+  (:import [ansatz.kernel Name Level Expr ConstantInfo ExprStore]
            [ansatz.export.types CIShell]
            [java.nio ByteBuffer]
-           [java.nio.charset StandardCharsets CodingErrorAction]
            [java.util IdentityHashMap HashMap ArrayDeque]))
 
 (def ^:private limit-keys
@@ -60,11 +59,11 @@
     (fail "Invalid stored DAG id" {:id id}))
   (long id))
 
-(defn- strict-text [^bytes raw]
-  (str (.decode (doto (.newDecoder StandardCharsets/UTF_8)
-                  (.onMalformedInput CodingErrorAction/REPORT)
-                  (.onUnmappableCharacter CodingErrorAction/REPORT))
-                (ByteBuffer/wrap raw))))
+(defn- shared-check
+  "Run one of ExprStore's record checks (shared with the ordinary decoder) as an evidence failure."
+  [f]
+  (try (f) (catch IllegalArgumentException e (fail (.getMessage e) {}))
+       (catch java.nio.BufferUnderflowException _ (fail "Truncated stored expression record" {}))))
 
 (defn- decode-raw
   "Validate one complete binary ExprStore record, with no Expr construction."
@@ -83,21 +82,27 @@
                    (when (neg? index) (fail "Negative bound variable" {}))
                    {:tag tag :scalar index})
                1 {:tag tag :level (read-level)}
-               2 (let [name (read-name) n (bit-and 65535 (.getShort bb))]
-                   (when (> n (quot (.remaining bb) 4))
-                     (fail "Invalid stored universe argument count" {}))
-                   {:tag tag :name name :levels (mapv (fn [_] (read-level)) (range n))})
+               (2 12) (let [name (read-name)
+                            ;; 12 (format 3): a 32-bit count; 2: format 1/2's 16-bit one
+                            n (shared-check #(ExprStore/checkedCount
+                                              (if (= tag 2) (bit-and 65535 (.getShort bb)) (.getInt bb)) bb 4))]
+                        {:tag 2 :name name :levels (mapv (fn [_] (read-level)) (range n))})
                3 {:tag tag :children [(read-id) (read-id)]}
                (4 5) (let [binder (bit-and 255 (.get bb))]
                        (when-not (<= 0 binder 3) (fail "Invalid binder information" {}))
                        {:tag tag :binder binder :name (read-name) :children [(read-id) (read-id)]})
                6 {:tag tag :name (read-name) :children [(read-id) (read-id) (read-id)]}
-               7 (let [bs (read-bytes (bit-and 65535 (.getShort bb)))]
-                   (when (or (zero? (alength bs)) (neg? (aget bs 0)))
-                     (fail "Invalid stored natural literal" {}))
-                   {:tag tag :literal bs})
-               8 {:tag tag :literal (strict-text (read-bytes (.getInt bb)))}
+               14 (let [nm (read-name) children [(read-id) (read-id) (read-id)]
+                        nondep (shared-check #(ExprStore/nondepFlag (.get bb)))]
+                    {:tag 6 :name nm :children children :nondep nondep})
+               (7 13) (let [bs (read-bytes (if (= tag 7) (bit-and 65535 (.getShort bb)) (.getInt bb)))]
+                        (when (or (zero? (alength bs)) (neg? (aget bs 0)))
+                          (fail "Invalid stored natural literal" {}))
+                        {:tag 7 :literal bs})
+               8 {:tag tag :literal (shared-check #(ExprStore/readUtf8 bb))}
                9 {:tag tag :children [(read-id)]}
+               15 (let [child (read-id)]
+                    {:tag 9 :children [child] :mdata (shared-check #(ExprStore/readMdataPayload bb))})
                10 (let [name (read-name) index (.getInt bb)]
                     (when (neg? index) (fail "Negative projection index" {}))
                     {:tag tag :name name :scalar (long index) :children [(read-id)]})
@@ -298,10 +303,11 @@
                   3 (Expr/app (nth children 0) (nth children 1))
                   4 (Expr/lam (name-ref! (:name spec)) (nth children 0) (nth children 1) binder)
                   5 (Expr/forall (name-ref! (:name spec)) (nth children 0) (nth children 1) binder)
-                  6 (Expr/mkLet (name-ref! (:name spec)) (nth children 0) (nth children 1) (nth children 2))
+                  6 (Expr/mkLet (name-ref! (:name spec)) (nth children 0) (nth children 1) (nth children 2)
+                                (boolean (:nondep spec)))
                   7 (Expr/litNat (java.math.BigInteger. ^bytes (:literal spec)))
                   8 (Expr/litStr (:literal spec))
-                  9 (Expr/mdata nil (nth children 0))
+                  9 (Expr/mdata (:mdata spec) (nth children 0))
                   10 (Expr/proj (name-ref! (:name spec)) (:scalar spec) (nth children 0))
                   11 (Expr/fvar (:scalar spec)))))]
       ;; Name equality/hash/PSS comparison can recurse through prefixes. Admit

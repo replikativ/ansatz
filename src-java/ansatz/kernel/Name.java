@@ -76,6 +76,37 @@ public final class Name {
      * E.g., "Nat.add" -> mkStr(mkStr(ANONYMOUS, "Nat"), "add")
      * Numeric parts are created with mkNum (e.g., "_uniq.42" -> mkNum(mkStr(ANONYMOUS, "_uniq"), 42)).
      */
+    /**
+     * A total order on Names by their components, for persisted name keys (store format 3).
+     * Unlike an order on rendered strings it never identifies two names — the one-component
+     * `«a.b»` and `a.b`, or the string `"42"` and the number `42` — and it allocates nothing.
+     * Prefixes first, then the last component: numbers before strings, numbers unsigned,
+     * strings by UTF-16 code units; a proper prefix precedes its extensions.
+     */
+    public static int storeCompare(Name a, Name b) {
+        if (a == b) return 0;
+        int da = depth(a), db = depth(b);
+        Name x = a, y = b;
+        for (int d = da; d > db; d--) x = x.prefix;
+        for (int d = db; d > da; d--) y = y.prefix;
+        int c = compareSameDepth(x, y);
+        return c != 0 ? c : Integer.compare(da, db);
+    }
+
+    private static int depth(Name n) {
+        int d = 0;
+        for (Name p = n; p != null && p.tag != ANONYMOUS; p = p.prefix) d++;
+        return d;
+    }
+
+    private static int compareSameDepth(Name x, Name y) {
+        if (x == y || x.tag == ANONYMOUS) return 0;
+        int c = compareSameDepth(x.prefix, y.prefix);
+        if (c != 0) return c;
+        if (x.tag != y.tag) return x.tag == NUM ? -1 : 1;
+        return x.tag == NUM ? Long.compareUnsigned(x.num, y.num) : x.str.compareTo(y.str);
+    }
+
     public static Name fromString(String s) {
         Name result = ANONYMOUS_NAME;
         for (String part : s.split("\\.", -1)) {

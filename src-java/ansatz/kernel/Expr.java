@@ -284,7 +284,8 @@ public final class Expr {
             case FORALL:  return Objects.equals(o0, o.o0) && Objects.equals(o1, o.o1)
                               && Objects.equals(o2, o.o2) && Objects.equals(o3, o.o3);
             case LET:     return Objects.equals(o0, o.o0) && Objects.equals(o1, o.o1)
-                              && Objects.equals(o2, o.o2) && Objects.equals(o3, o.o3);
+                              && Objects.equals(o2, o.o2) && Objects.equals(o3, o.o3)
+                              && longVal == o.longVal;
             case LIT_NAT: return Objects.equals(o0, o.o0);
             case LIT_STR: return Objects.equals(o0, o.o0);
             case MDATA:   return Objects.equals(o0, o.o0) && Objects.equals(o1, o.o1);
@@ -511,6 +512,14 @@ public final class Expr {
 
     /** Let binding with type annotation. */
     public static Expr mkLet(Object name, Expr type, Expr value, Expr body) {
+        return mkLet(name, type, value, body, false);
+    }
+
+    /**
+     * Let with Lean's `nondep` flag (Expr.letE … nondep, lean4#8751): kept in `longVal` (1 = nondep).
+     * Like Lean, the flag takes part in structural equality (expr_eq_fn) but not in the hash.
+     */
+    public static Expr mkLet(Object name, Expr type, Expr value, Expr body, boolean nondep) {
         long bodyRange = body.bvarRange();
         long br = Math.max(Math.max(type.bvarRange(), value.bvarRange()),
                            bodyRange > 0 ? bodyRange - 1 : 0);
@@ -519,7 +528,17 @@ public final class Expr {
         boolean mv = type.hasMVar() || value.hasMVar() || body.hasMVar();
         int h = ((type.structuralHash() * 31 + value.structuralHash()) * 31 + body.structuralHash()) * 31 + LET;
         long d = packData(br, h, fv, mv, lp);
-        return new Expr(LET, d, name, type, value, body, 0);
+        return new Expr(LET, d, name, type, value, body, nondep ? 1 : 0);
+    }
+
+    /** The `nondep` flag of a let. */
+    public boolean isLetNondep() { return tag == LET && longVal != 0; }
+
+    /** Lean's update_let: the same binder (name, nondep) over new children; `e` itself when
+     *  nothing changed. */
+    public static Expr updateLet(Expr e, Expr type, Expr value, Expr body) {
+        if (type == e.o1 && value == e.o2 && body == e.o3) return e;
+        return mkLet(e.o0, type, value, body, e.longVal != 0);
     }
 
     /**
@@ -648,7 +667,7 @@ public final class Expr {
                 Expr type = shareCommonGo((Expr) e.o1, cache, visited);
                 Expr value = shareCommonGo((Expr) e.o2, cache, visited);
                 Expr body = shareCommonGo((Expr) e.o3, cache, visited);
-                result = (type == e.o1 && value == e.o2 && body == e.o3) ? e : mkLet(e.o0, type, value, body);
+                result = updateLet(e, type, value, body);
                 break;
             }
             case MDATA: {

@@ -80,14 +80,22 @@
 ;; ============================================================
 
 (def write-format
-  "Format emitted by this build. Format 2 preserves exact full-ConstantInfo hints,
-   including regular zero and the entire UInt32 range."
-  2)
+  "Format emitted by this build.
+   - 2: exact full-ConstantInfo hints, including regular zero and the entire UInt32 range.
+   - 3: lossless names and complete expressions. Env keys and the declaration order are Names
+     compared by components (branch metadata :name-order :structural), so names that render
+     alike (`«a.b»` / `a.b`, `\"42\"` / `42`) stay distinct; expression records keep
+     `let`'s nondep flag and mdata's KVMap, use 32-bit universe-count and literal-length
+     fields (format 2's were 16-bit), and levels are stored raw (unnormalized), as Lean's
+     environment holds them."
+  3)
 
 (def readable-formats
   "Formats this build can decode. Reading format 1 retains its legacy full-CI
-   interpretation; it cannot recover information an old writer discarded."
-  #{1 2})
+   interpretation; formats 1 and 2 keep their rendered-name order, 16-bit fields and the
+   expression detail they dropped (a re-import with format 3 recovers it). Nothing an old
+   writer discarded can be recovered on read."
+  #{1 2 3})
 
 (def store-format
   "Compatibility alias for the writer format. Use readable-formats for readers."

@@ -142,7 +142,7 @@
       :app (e/app a b)
       :lam (e/lam (e/lam-name expression) a b (e/lam-info expression))
       :forall (e/forall' (e/forall-name expression) a b (e/forall-info expression))
-      :let (e/let' (e/let-name expression) a b c)
+      :let (e/update-let expression a b c)
       :mdata (e/mdata (e/mdata-data expression) a)
       :proj (e/proj (e/proj-type-name expression) (e/proj-idx expression) a)
       expression)))

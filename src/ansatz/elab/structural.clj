@@ -198,8 +198,8 @@
                              x (u/local-decl ctx (e/let-name expr) type)
                              body (binding [*let-values* (assoc *let-values* (e/fvar-id x) value)]
                                     (loop-expr below (e/instantiate1 (e/let-body expr) x)))]
-                         (e/let' (e/let-name expr) type value
-                                 (e/abstract1 body (e/fvar-id x))))
+                         (e/update-let expr type value
+                                       (e/abstract1 body (e/fvar-id x))))
                   :mdata (e/mdata (e/mdata-data expr) (loop-expr below (e/mdata-expr expr)))
                   (throw (ex-info "Unsupported recursive expression form"
                                   {:tag (e/tag expr)})))))]

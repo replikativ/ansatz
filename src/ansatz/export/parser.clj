@@ -11,7 +11,7 @@
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.env :as env])
   (:import [java.util ArrayList]
-           [ansatz.kernel ExprStore]))
+           [ansatz.kernel ExprStore Level]))
 
 ;; ============================================================
 ;; Indexed table — ArrayList for O(1) access, much less memory
@@ -85,6 +85,62 @@
 ;; Line parsers
 ;; ============================================================
 
+(defn- json-value-end
+  "The index just past the JSON value starting at `i` in `s` (strings, objects, arrays and
+   scalars; escapes and nesting respected)."
+  ^long [^String s ^long i]
+  (let [n (.length s)]
+    (loop [j i depth 0 in-str false esc false]
+      (when (>= j n) (throw (ex-info "Truncated JSON value in an mdata record" {})))
+      (let [c (.charAt s j)]
+        (cond
+          in-str (cond esc (recur (inc j) depth true false)
+                       (= c \\) (recur (inc j) depth true true)
+                       (= c \") (if (zero? depth) (inc j) (recur (inc j) depth false false))
+                       :else (recur (inc j) depth true false))
+          (= c \") (recur (inc j) depth true false)
+          (#{\{ \[} c) (recur (inc j) (inc depth) false false)
+          (#{\} \]} c) (if (= 1 depth) (inc j) (recur (inc j) (dec depth) false false))
+          (and (zero? depth) (#{\, \} \] \space} c)) j
+          :else (recur (inc j) depth false false))))))
+
+(defn- ordered-members
+  "The members of the JSON object starting at `i` in `s`, as [key value] pairs in the order
+   they are written (a Clojure map read from JSON keeps no order past eight keys)."
+  [^String s ^long i]
+  (let [skip-ws (fn [^long j] (loop [j j] (if (Character/isWhitespace (.charAt s j)) (recur (inc j)) j)))]
+    (loop [j (skip-ws (inc i)) out []]
+      (if (= \} (.charAt s j))
+        out
+        (let [k-end (json-value-end s j)
+              k (json/read-str (subs s j k-end))
+              v-start (skip-ws (inc (skip-ws k-end)))          ; past the colon
+              v-end (json-value-end s v-start)
+              v (json/read-str (subs s v-start v-end))
+              j' (skip-ws v-end)
+              out (conj out [k v])]
+          (if (= \, (.charAt s j'))
+            (recur (skip-ws (inc j')) out)
+            out))))))
+
+(defn- read-record
+  "One NDJSON record. An mdata record keeps its line, so its KVMap is read in written order."
+  [^String line]
+  (let [obj (json/read-str line)]
+    (if (contains? obj "mdata") (assoc obj ::line line) obj)))
+
+(defn- mdata-entries
+  "The exported KVMap of an mdata record in written order (lean4export writes the KVMap as a
+   JSON object; fidelity is to that exported payload)."
+  [obj]
+  (let [line ^String (::line obj)
+        at (when line (.indexOf line "\"data\""))]
+    (if (and at (>= at 0))
+      (let [colon (.indexOf line ":" (int (+ at 6)))
+            start (loop [j (inc colon)] (if (Character/isWhitespace (.charAt line j)) (recur (inc j)) j))]
+        (ordered-members line start))
+      (vec (get-in obj ["mdata" "data"])))))
+
 (defn- parse-name-line [st obj]
   (let [idx (get obj "in")]
     (cond
@@ -113,12 +169,14 @@
 
       (contains? obj "max")
       (let [[a b] (get obj "max")]
-        (table-set! (:levels st) idx (lvl/level-max (resolve-level st a) (resolve-level st b)))
+        ;; raw, as Lean's environment holds it: the kernel normalizes only when it compares
+        ;; (is_equivalent), and check_level must see every parameter the export names
+        (table-set! (:levels st) idx (Level/maxRaw (resolve-level st a) (resolve-level st b)))
         st)
 
       (contains? obj "imax")
       (let [[a b] (get obj "imax")]
-        (table-set! (:levels st) idx (lvl/imax (resolve-level st a) (resolve-level st b)))
+        (table-set! (:levels st) idx (Level/imaxRaw (resolve-level st a) (resolve-level st b)))
         st)
 
       (contains? obj "param")
@@ -173,7 +231,12 @@
                    (int (get data "name"))
                    (int (get data "type"))
                    (int (get data "value"))
-                   (int (get data "body")))
+                   (int (get data "body"))
+                   (let [nd (get data "nondep" false)]
+                     ;; a JSON boolean: the string "false" is not false
+                     (when-not (boolean? nd)
+                       (throw (ex-info "letE nondep must be a JSON boolean" {:nondep nd})))
+                     nd))
         st)
 
       (contains? obj "proj")
@@ -196,7 +259,10 @@
 
       (contains? obj "mdata")
       (let [data (get obj "mdata")]
-        (.storeMdata exprs idx (int (get data "expr")))
+        ;; the KVMap in export order; lean4export renders each DataValue as a string
+        (.storeMdata exprs idx (int (get data "expr"))
+                     (into-array String (mapcat (fn [[k v]] [(str k) (if (string? v) v (json/write-str v))])
+                                                (mdata-entries obj))))
         st)
 
       :else (throw (ex-info "Unknown expr variant" {:obj obj})))))
@@ -549,7 +615,7 @@
     (reduce (fn [st raw-line]
               (before-line raw-line)
               (let [line (clojure.string/trim raw-line)]
-                (if (empty? line) st (parse-record st (json/read-str line)))))
+                (if (empty? line) st (parse-record st (read-record line)))))
             initial (clojure.string/split-lines text))
     (catch Throwable failure
       (close-after-failure! initial failure)
@@ -612,7 +678,7 @@
       (with-open [reader (io/reader path)]
         (reduce (fn [state line]
                   (let [line (clojure.string/trim line)]
-                    (if (empty? line) state (parse-line state (json/read-str line)))))
+                    (if (empty? line) state (parse-line state (read-record line)))))
                 initial (line-seq reader)))
       (catch Throwable failure
         (close-after-failure! initial failure)
@@ -636,7 +702,7 @@
               (let [line (clojure.string/trim line)]
                 (if (empty? line)
                   (recur state (next lines))
-                  (let [obj (json/read-str line)
+                  (let [obj (read-record line)
                         old-decl-count (count (:decls @parser-st))]
                     (swap! parser-st parse-line obj)
                     (let [new-decls (:decls @parser-st)
@@ -668,7 +734,7 @@
             (let [line (clojure.string/trim line)]
               (if (empty? line)
                 (recur state (next lines))
-                (let [obj (json/read-str line)
+                (let [obj (read-record line)
                       old-decl-count (count (:decls @parser-st))]
                   (swap! parser-st parse-line-raw obj)
                   (let [new-decls (:decls @parser-st)

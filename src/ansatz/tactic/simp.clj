@@ -967,7 +967,7 @@
                            (if (and (identical? t (e/let-type e))
                                     (identical? v (e/let-value e))
                                     (identical? b (e/let-body e)))
-                             e (e/let' (e/let-name e) t v b)))
+                             e (e/update-let e t v b)))
                     :proj (let [s (go (e/proj-struct e) depth)]
                             (if (identical? s (e/proj-struct e)) e
                                 (e/proj (e/proj-type-name e) (e/proj-idx e) s)))
@@ -2371,8 +2371,8 @@
                                             (visit (e/lam-body x)) (e/lam-info x))
                                 :forall (e/forall' (e/forall-name x) (visit (e/forall-type x))
                                                    (visit (e/forall-body x)) (e/forall-info x))
-                                :let (e/let' (e/let-name x) (visit (e/let-type x))
-                                             (visit (e/let-value x)) (visit (e/let-body x)))
+                                :let (e/update-let x (visit (e/let-type x))
+                                                   (visit (e/let-value x)) (visit (e/let-body x)))
                                 :mdata (e/mdata (e/mdata-data x) (visit (e/mdata-expr x)))
                                 :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (visit (e/proj-struct x)))
                                 x))
@@ -2644,7 +2644,7 @@
                 (case (e/tag x)
                   :let (when-let [v (go st (e/let-value x))]
                          (when-let [b (enter st (e/let-name x) (e/let-type x) (e/let-body x) go)]
-                           (e/let' (e/let-name x) (e/let-type x) v b)))
+                           (e/update-let x (e/let-type x) v b)))
                   :lam (when-let [b (enter st (e/lam-name x) (e/lam-type x) (e/lam-body x) go)]
                          (e/lam (e/lam-name x) (e/lam-type x) b (e/lam-info x)))
                   :app (when-let [f (go st (e/app-fn x))]
@@ -3366,8 +3366,8 @@
                    rv (simp-expr* st env lemma-index v config)
                    r (mk-congr st rf rv f v)
                    f' (:expr rf)]
-               (assoc r :expr (e/let' (e/let-name expr) (e/lam-type f')
-                                      (:expr rv) (e/lam-body f'))))
+               (assoc r :expr (e/update-let expr (e/lam-type f')
+                                            (:expr rv) (e/lam-body f'))))
              (let [expanded (e/instantiate1 (e/let-body expr) (e/let-value expr))]
                (simp-expr* st env lemma-index expanded config)))
 

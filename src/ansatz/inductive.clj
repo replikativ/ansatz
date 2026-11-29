@@ -171,7 +171,7 @@
               :app (e/app (walk (e/app-fn x)) (walk (e/app-arg x)))
               :lam (e/lam (e/lam-name x) (walk (e/lam-type x)) (walk (e/lam-body x)) (e/lam-info x))
               :forall (e/forall' (e/forall-name x) (walk (e/forall-type x)) (walk (e/forall-body x)) (e/forall-info x))
-              :let (e/let' (e/let-name x) (walk (e/let-type x)) (walk (e/let-value x)) (walk (e/let-body x)))
+              :let (e/update-let x (walk (e/let-type x)) (walk (e/let-value x)) (walk (e/let-body x)))
               :mdata (e/mdata (e/mdata-data x) (walk (e/mdata-expr x)))
               :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (walk (e/proj-struct x)))
               x))]

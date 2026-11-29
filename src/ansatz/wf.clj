@@ -99,9 +99,9 @@
                        (e/forall-info e))
             ;; Let: descend
             (e/let? e)
-            (e/let' (e/let-name e) (walk (e/let-type e) depth-offset discr)
-                    (walk (e/let-value e) depth-offset discr)
-                    (walk (e/let-body e) (inc depth-offset) discr))
+            (e/update-let e (walk (e/let-type e) depth-offset discr)
+                          (walk (e/let-value e) depth-offset discr)
+                          (walk (e/let-body e) (inc depth-offset) discr))
             ;; Leaf nodes
             :else e))]
     (walk expr 0 discr-expr)))
