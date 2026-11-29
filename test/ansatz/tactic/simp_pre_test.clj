@@ -729,10 +729,15 @@
     (is (= folded (:expr (run-procs env [] folded state))))
     (is (= (c "False") (:expr r)))
     (is (checks? env alias r))
-    (testing "the same without reducibility metadata (the abbrev hint decides)"
+    (testing "without a status both are semireducible (Lean getReducibilityStatusCore): the
+              abbrev hint is not a status"
       (let [bare (env/update-extension env :reducibility-status {} (constantly {}))]
         (is (= folded (:expr (run-procs bare [] folded state))))
-        (is (= (c "False") (:expr (run-procs bare [] alias state))))))))
+        (is (= alias (:expr (run-procs bare [] alias state))))
+        (testing "a legacy store (no statuses exported) keeps the abbrev-hint approximation"
+          (let [legacy (env/with-extension bare :reducibility-legacy true)]
+            (is (= folded (:expr (run-procs legacy [] folded state))))
+            (is (= (c "False") (:expr (run-procs legacy [] alias state))))))))))
 
 (deftest the-constructor-probe-recognizes-offsets-and-int-literals
   ;; Lean constructorApp'? (CtorRecognizer.lean:100): a Nat offset is Nat.succ before any whnf,

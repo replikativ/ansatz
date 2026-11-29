@@ -74,6 +74,7 @@
       (env/check-constant (env/mk-def (name/from-string "SimpInv.E") [] (e/arrow nat (e/arrow nat prop))
                                       (e/lam "a" nat (e/lam "b" nat (eqn (e/bvar 1) (e/bvar 0)) :default) :default)
                                       :hints :abbrev))
+      (meta/set-reducible (name/from-string "SimpInv.E"))
       (ax "SimpInv.e_ab" (e/app* (c "SimpInv.E") (c "SimpInv.a") (c "SimpInv.b")))
       ;; ∀ x, x = x: Lean's checkBadRewrite rejects it
       (ax "SimpInv.refl_all" (e/forall' "x" nat (eqn (e/bvar 0) (e/bvar 0)) :default))
@@ -113,18 +114,20 @@
       (env/check-constant (env/mk-def (name/from-string "SimpInv.idM") [] (e/arrow nat nat)
                                       (e/mdata {} (e/lam "x" nat (e/bvar 0) :default))
                                       :hints :abbrev))
+      (meta/set-reducible (name/from-string "SimpInv.idM"))
       (ax "SimpInv.idM_eq" (e/forall' "x" nat (eqn (e/app (c "SimpInv.idM") (e/bvar 0)) (e/bvar 0)) :default))
       ;; d0 x := x, d(i+1) x := di (di x) (reducible); dchain : ∀ x, d12 x = x, dchain17 for d17
       ((fn [env]
          (let [env (reduce (fn [env i]
-                             (env/check-constant
-                              env (env/mk-def (name/from-string (str "SimpInv.d" i)) [] (e/arrow nat nat)
-                                              (e/lam "x" nat (if (zero? i)
-                                                               (e/bvar 0)
-                                                               (let [p (c (str "SimpInv.d" (dec i)))]
-                                                                 (e/app p (e/app p (e/bvar 0)))))
-                                                     :default)
-                                              :hints :abbrev)))
+                             (-> (env/check-constant
+                                  env (env/mk-def (name/from-string (str "SimpInv.d" i)) [] (e/arrow nat nat)
+                                                  (e/lam "x" nat (if (zero? i)
+                                                                   (e/bvar 0)
+                                                                   (let [p (c (str "SimpInv.d" (dec i)))]
+                                                                     (e/app p (e/app p (e/bvar 0)))))
+                                                         :default)
+                                                  :hints :abbrev))
+                                 (meta/set-reducible (name/from-string (str "SimpInv.d" i)))))
                            env (range 18))]
            (-> env
                (ax "SimpInv.dchain" (e/forall' "x" nat (eqn (e/app (c "SimpInv.d12") (e/bvar 0)) (e/bvar 0)) :default))
