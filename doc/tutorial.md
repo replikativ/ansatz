@@ -13,8 +13,8 @@ By the end you'll understand:
 ```clojure
 (require '[ansatz.core :as a])
 
-;; For this tutorial, init-medium is enough (ships with the repo, no Lean needed):
-(a/init! "test-data/init-medium.ndjson")
+;; For this tutorial the bundled Lean Init tier is enough (it ships in the jar, no Lean needed):
+(a/init!)
 
 ;; Or with full Mathlib (739,167 declarations) — downloaded once on first use, ~1.4 GiB:
 ;; (a/init! "mathlib")
@@ -135,8 +135,8 @@ Reading this:
 - **Proof**: `(rfl)` — "reflexivity"
 
 `(rfl)` works when both sides of the `=` reduce to the same value. The kernel computes `len nil`:
-1. Unfold `len` → it's a `List.rec` application
-2. `List.rec` on `nil` → selects the nil branch → `0`
+1. Unfold `len` → a `List.brecOn` over the matcher `len.match_1` (Lean's encoding of structural recursion)
+2. `List.brecOn` on `nil` reduces through `List.rec`, and the matcher selects the nil arm → `0`
 3. Both sides are `0` ✓
 
 Here's another:

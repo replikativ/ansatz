@@ -172,10 +172,10 @@ The Ansatz-generated sample covered an `a/inductive` with recursors regenerated
 by Lean, a structure, matchers, structural, well-founded and lexicographic
 recursion, `loop`/`recur`, and proofs by `rfl`, `omega` and `simp`.
 
-Our kernel natively evaluates `Int` arithmetic on literals. Lean's kernel only
-accelerates the `Nat` binary operations, so Lean checks these by unfolding. A
-proof that leans on them can be slow in Lean. Decisions on `Nat` (`Nat.decEq`,
-`instDecidableEqNat`) reduce through the accelerated `Nat.beq`, as in Lean.
+Like Lean's kernel, ours accelerates only the `Nat` operations on literals; `Int`
+reduces through its definitions (there is no native `Int` arithmetic since #470).
+Decisions on `Nat` (`Nat.decEq`, `instDecidableEqNat`) reduce through the
+accelerated `Nat.beq`, as in Lean.
 
 ## Trace Comparison
 
@@ -187,7 +187,7 @@ Small Lean/init probe set:
 
 ```bash
 clojure -M -m ansatz.tools.kernel-trace trace-batch-summary \
-  /var/tmp/ansatz-mathlib-new mathlib ../lean4 \
+  ~/.local/share/ansatz/stores/mathlib mathlib ../lean4 \
   resources/kernel-trace-lean4-init.tsv \
   /tmp/ansatz-kernel-trace-init \
   100000000
@@ -197,13 +197,13 @@ Mathlib smoke and expanded probe sets:
 
 ```bash
 clojure -M -m ansatz.tools.kernel-trace trace-batch-summary \
-  /var/tmp/ansatz-mathlib-new mathlib ../mathlib4 \
+  ~/.local/share/ansatz/stores/mathlib mathlib ../mathlib4 \
   resources/kernel-trace-mathlib-smoke.tsv \
   /tmp/ansatz-kernel-trace-smoke \
   100000000 lake
 
 clojure -M -m ansatz.tools.kernel-trace trace-batch-summary \
-  /var/tmp/ansatz-mathlib-new mathlib ../mathlib4 \
+  ~/.local/share/ansatz/stores/mathlib mathlib ../mathlib4 \
   resources/kernel-trace-mathlib-expanded.tsv \
   /tmp/ansatz-kernel-trace-expanded \
   100000000 lake

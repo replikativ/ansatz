@@ -451,6 +451,11 @@
 ;;                   In the leaf case, ValidRB(leaf) is trivially valid.
 ;;                   In the node case, we get sub-proofs hl_l and hl_r."
 ;;
+;; (rename_i c l k r_l hl hr_l)
+;;                — "Name the node case's fields. Like Lean, Ansatz makes the names
+;;                   that cases/induction generate inaccessible (shown as c✝ in Lean);
+;;                   later tactics can refer to a field only once it is named."
+;;
 ;; (cases c)      — "Split on the node's color (red or black)."
 ;;
 ;; (cases l)      — "For the red case, split the left subtree further."
@@ -476,8 +481,10 @@
   (cases hl)                           ;; split ValidRB into leaf/node
   (all_goals (try (simp [balance1s]))) ;; unfold balance1s in each case
   (all_goals (try (grind)))            ;; grind closes leaf + simple cases
+  (rename_i c l k r_l hl hr_l)         ;; name vnode's fields (generated names are inaccessible, as in Lean)
   (all_goals (try (cases c)))          ;; split on color (red/black)
   (all_goals (try (cases l)))          ;; split on left subtree shape
+  (all_goals (try (rename_i color left key right))) ;; name the inner node's fields
   (all_goals (try (cases color)))      ;; split on inner node color
   (all_goals (try (cases hl)))         ;; decompose inner ValidRB proof
   (all_goals (try (simp [balance1s]))) ;; unfold for LL rotation case
@@ -492,11 +499,13 @@
   (cases hl)
   (simp [balance1s])
   (apply ValidRB.vnode) (apply ValidRB.vleaf) (assumption)
+  (rename_i c l k r_l hl hr_l)
   (cases c)
   (cases l)
   (simp [balance1s])
   (apply ValidRB.vnode) (apply ValidRB.vnode) (apply ValidRB.vleaf)
   (assumption) (assumption)
+  (rename_i color left key right)
   (cases color)
   (cases hl)
   (simp [balance1s])
@@ -510,8 +519,8 @@
   (apply ValidRB.vnode)
   (apply ValidRB.vnode) (assumption) (assumption) (assumption))
 
-(println "  balance1-preserves-valid: kernel verified ✓")
-(println "  (grind version: 9 lines, manual version: 14 lines)")
+(println "  balance1s-preserves-valid: kernel verified ✓")
+(println "  (grind version: 11 lines, manual version: 16 lines)")
 
 (println "\n━━━ Summary ━━━")
 (println "  Types:      RBColor, RBTree (verified inductive types)")
@@ -522,6 +531,6 @@
 (println "    - Invariant: leaf-is-rb, three-level-is-rb, red-red-caught, unequal-bh-caught")
 (println "    - Balance: balance1-ll/lr-rotation, balance2-rr-rotation (universally quantified)")
 (println "    - Insert: insert-empty, insert-empty-is-rb, set-black-node, ins-leaf")
-(println "    - FULL INVARIANT: balance1-preserves-valid — for ALL trees (7 cases)")
+(println "    - FULL INVARIANT: balance1s-preserves-valid — for ALL trees (5 cases)")
 (println "    - All verified by CIC kernel — same type theory as Lean 4")
 (println "  All verified functions run at native Clojure speed.")

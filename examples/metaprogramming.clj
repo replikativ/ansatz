@@ -16,7 +16,7 @@
 ;; You have full access to the CIC kernel:
 ;;   - ansatz.kernel.tc/infer-type, cached-whnf, is-def-eq
 ;;   - ansatz.tactic.proof/current-goal, assign-mvar, fresh-mvar
-;;   - ansatz.kernel.env/lookup (search 648K+ Mathlib declarations)
+;;   - ansatz.kernel.env/lookup (search 739K+ Mathlib declarations)
 ;;
 ;; This is the Clojure equivalent of Lean 4's TacticM monad.
 
@@ -67,15 +67,14 @@
 ;; 2. Custom Elaboration Forms (Lean 4's elab_rules)
 ;; ============================================================
 ;;
-;; Elaboration hooks let you define new syntax forms that produce
-;; kernel expressions (Expr). Your function receives:
-;;   env   = kernel environment
-;;   scope = bvar scope (for function params)
-;;   depth = current de Bruijn depth
-;;   args  = vector of sub-expressions (as s-expressions)
-;;   lctx  = local context (for match field fvars)
+;; Elaboration hooks let you define new syntax forms. register-elaborator! is
+;; lean4 macro_rules-shaped: your function receives the argument FORMS (a
+;; sequence of s-expressions) and returns a replacement surface form, which the
+;; elaborator then elaborates like any other source.
 ;;
-;; This is the Clojure equivalent of Lean 4's TermElabM.
+;; For type-directed forms that must build a kernel Expr themselves (Lean 4's
+;; elab_rules / TermElabM), use a/register-term-elaborator!, whose function
+;; receives (est args) and has elaborator access via ansatz.surface.api.
 
 (println "━━━ 2. Custom Elaboration Form ━━━\n")
 
@@ -131,5 +130,5 @@
 (println "  All extensions have full access to the CIC kernel:")
 (println "    tc/infer-type, tc/cached-whnf, tc/is-def-eq")
 (println "    proof/current-goal, proof/assign-mvar")
-(println "    env/lookup (648K+ Mathlib declarations)")
+(println "    env/lookup (739K+ Mathlib declarations)")
 (println "  Same capabilities as Lean 4's TacticM/TermElabM/Simproc")

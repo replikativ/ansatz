@@ -134,8 +134,8 @@ different capabilities. A future release manifest will coordinate their exact
 producer identities and hashes. Kernel PSS data alone does not reconstruct missing
 macro implementations or persistent Lean extensions. Bundled Init, custom preludes,
 attributes, matchers, and instances must form one generated cohort before being
-advertised as matching a frontend release. Current bundled 4.29 producer headers
-are not evidence of compatibility with the experimental 4.33.1 frontend.
+advertised as matching a frontend release. The bundled cohort's Lean 4.33.1 producer
+record is not by itself evidence of compatibility with the experimental frontend.
 
 The optional `:artifact/cohort` field is an exact matching constraint, not a signature
 or proof that resources were generated together. This change provides metadata
@@ -150,13 +150,16 @@ metadata loaders consume that captured snapshot. Lazy preludes require the activ
 bundled environment's cohort, and JAR/uberjar builds verify the copied staging
 resources before archiving them.
 
-This is a legacy byte inventory: kernel exports record Lean 4.29.0-rc2, while
-metadata producer history and common generation remain unrecorded. Hash agreement
-does not establish proof validity, authenticity, or Lean 4.33 frontend compatibility.
-The former individual regeneration scripts now fail before writing anything;
-changing resource bytes without updating a valid inventory is rejected.
+The shipped manifest is schema 2 (`ansatz-bundle/2`, `:bundle/status :generated`): all
+six resources were generated together by `scripts/generate-bundle.py` from Lean 4.33.1
+and lean4export `15f6055`, and the manifest records the producer, the captured generation
+inputs and the companion dumpers (promoted in #230, replacing the earlier schema-1 byte
+inventory of Lean 4.29.0-rc2 exports). Hash agreement does not establish proof validity,
+authenticity, or frontend compatibility. The former individual regeneration scripts fail
+before writing anything; changing resource bytes without updating a valid inventory is
+rejected.
 
-An experimental schema-2 generator creates a separate six-resource candidate:
+The schema-2 generator creates a six-resource candidate:
 
 ```sh
 python3 scripts/generate-bundle.py --exporter-source /path/to/lean4export \
@@ -206,17 +209,14 @@ before mutation, while retaining legacy absent-priority rows and four-element
 persisted tuples. Existing stores do not require a tuple-format migration.
 
 Promotion still requires active-environment companion coverage, including lazy
-prelude admission and replacement targets, plus WF/SizeOf acceptance. The shipped
-inventory remains schema 1; a staged candidate is neither a prepared frontend nor
-a kernel proof certificate.
+prelude admission and replacement targets, plus WF/SizeOf acceptance. A staged
+candidate is neither a prepared frontend nor a kernel proof certificate.
 
-The first real 4.33 candidate passes all three kernel replays and exact overlap
-checks, then fails companion closure: selected compiler replacements reference
-declarations outside the seed closures. The first pass finds 23 missing attribute
-targets, including four unsafe implementations. Completing that closure requires
-an explicit runtime safety profile and metadata-derived roots, plus replacement
-proof witnesses; it is not addressed by silently dropping rows or enabling unsafe
-exports. No generated 4.33 bundle has been promoted.
+Historical note: the first 4.33 candidate passed all three kernel replays and exact
+overlap checks, then failed companion closure (selected compiler replacements referenced
+declarations outside the seed closures). Generation now realizes Lean's equation lemmas
+and closes compiler replacement references before validation; the resulting 4.33.1
+candidate is the bundle shipped since #230.
 
 ## Scoped proof sessions
 

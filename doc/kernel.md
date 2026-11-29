@@ -605,7 +605,8 @@ declaration-order range admitted instead of relying on local additions.
 The kernel's job is narrow by design. It does **not**:
 
 - **Elaborate**: resolve implicit arguments, fill in universe levels, infer
-  type class instances. This is done by the elaborator in `ansatz.tactic`.
+  type class instances. This is done by the elaborator (`ansatz.surface.elaborate`) and
+  instance synthesis (`ansatz.tactic.instance`).
 - **Search**: find proofs, apply tactics, synthesize instances.
 - **Parse**: read surface syntax. Proofs arrive as fully explicit CIC terms.
 - **Pretty-print**: no display logic.
@@ -735,7 +736,10 @@ There are no deprecated forwarders; callers move as follows.
 | `getReducerStats` keys `isDefEq-quick-hits`, `step-diag-*`, `depth-*`; `intern-hits` | `isDefEq-calls` and the reducer counters remain |
 | system properties `ansatz.kernel.trace.full/delta/binding/equiv.filter/reducer` | the NDJSON trace |
 
-Store-verification checkpoints are keyed by branch, worker count and declaration count, so a
-pre-K2 checkpoint is still accepted; versioning checkpoints by checker and input belongs to
-the store work. Until then, report K2 coverage from a fresh run.
+Store-verification checkpoints are versioned by checker and input since store format 3
+(#473): a checkpoint records `TypeChecker/ADMISSION_RULES` (currently `lean-v4.36.0/k2b-1`),
+the branch's store roots and the digest of the admission order it verified, and one written
+for other rules, another import or another order is refused (see
+[stores.md](stores.md#reader-compatibility-and-verification)). A pre-K2 checkpoint carries no
+admission-rules version and is not reused.
 
