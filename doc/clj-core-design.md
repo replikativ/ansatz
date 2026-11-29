@@ -17,6 +17,9 @@ Revision 2 records the review decisions:
 - A section on the three universes and their embeddings (§3.4).
 - An updated list of open and decided questions (§9).
 
+Revision 3 splits M1 into M1a and M1b, moves the Klara bridge to M2 (§8), and moves the
+former questions Q6–Q9 to the decided list (D8–D11).
+
 Sources, as read on 2026-11-29:
 
 - **Ansatz:** `origin/main` @ `204607be`. Paths without a repository prefix are relative to it.
@@ -95,7 +98,7 @@ The deltas collapse into **25 rows** (§2.6):
 - 7 restrictions (Klara errs or rejects where Clojure answers);
 - 1 row where Klara accepts more.
 
-**Decided** (revision 2):
+**Decided in review** (revisions 2 and 3; §9.1):
 
 1. **λK keeps its own `Tm`; a bridge connects the two** (option (a), §3.1).
 2. **`CljCore.Tm` has typed children.** It is a nested inductive:
@@ -109,11 +112,21 @@ The deltas collapse into **25 rows** (§2.6):
 4. **An oracle-based relational semantics** for unspecified choices (§3.5).
 5. **Laziness is eager in v1** (`quiet`). Infinite seqs are out of scope in v1 (§1.4, §1.6).
 6. **Three universes with a proved embedding chain** `Value → CljM.V → Tm` (§3.4).
+7. **Output** (`emit`) is not in M1; it comes in M2 (§1.5).
+8. **Protocols, multimethods and records** stay excluded until M4 (§1.6).
+9. **Closure identity by activation stamps** (§3.3).
+10. **Static rejection is a claim only for compiling hosts** (`staticReject`, §3.6, §7.2).
 
-**Proposed and still open:**
+**Still open:** the Klara questions (Q1–Q5, Q11), plus Q10 (own repository) and Q12 (M0 follow-up
+probes) (§9.2). The Klara questions block only the bridge (M2), not M1a or M1b.
 
-- closure identity by activation stamps (§3.3);
-- the Klara deltas (§9).
+**Milestones** (§8):
+
+| Milestone | Steps | Result |
+|---|---|---|
+| **M1a** (about 4 weeks) | S1a, S1b, S2, S3 | an executable reference semantics for the special forms and state, conforming on the corresponding M0 probes |
+| **M1b** | S4, S5 | the library and the host profiles on the full M0 corpus, plus the metatheory, including the clocked big-step equivalence |
+| **M2** | S6, S7, with the denotation and translator adequacy, the renderer and the public document | the Klara bridge (Theorems A and B), and the presentation layer |
 
 **First two build steps** (§8):
 
@@ -270,11 +283,11 @@ variadic arithmetic and comparison, `map`, `filter`, `reduce`, `into`, `update`,
 
 - `compare-and-set!` compares by identity. It is no claim when the values are `=` but not provably
   the same object (M0 `:ident/atom-cas-equal-value` differs between the JVM and cljs).
-- Validators and watches are M1-late. M0 `:state/atom-validator` and `:state/atom-watch` are common
-  to all hosts.
+- Validators and watches come in M1b. M0 `:state/atom-validator` and `:state/atom-watch` are
+  common to all hosts.
 
-**Output** (`println`, `pr`). An append-only trace, observed like M0's `:out`. This is an M1
-stretch goal; until then printing is no claim.
+**Output** (`println`, `pr`). An append-only trace, observed like M0's `:out`. **Decided (D8): not
+in M1.** It comes in M2; until then printing is no claim, and M0 probes that print get no claim.
 
 **Budget.** As λK:
 
@@ -290,7 +303,7 @@ stretch goal; until then printing is no claim.
 |---|---|---|
 | Interop beyond the primitive table | The hosts' object models are out of reach: no maintained JVM model covers `invokedynamic` (see the JVM survey). They are also the source of most host-dependent (H) rows | L6, as oracle calls with facts (klara-b2 `host.spec` shape) |
 | Concurrency: refs, agents, futures, promises | Needs scheduling oracles (§3.5). cljs has none of them (M0 `:state/ref`, `:state/future`) | M5. Klara's jobs remain Klara's (§4) |
-| Protocols, multimethods, records, `deftype`/`reify` | **Excluded from v1.** See the note below the table | M4 |
+| Protocols, multimethods, records, `deftype`/`reify` | **Excluded until M4 (decided, D9).** See the note below the table | M4 |
 | **Laziness and infinite seqs** | v1 realizes lazy results eagerly under `quiet`, so `(range)`, `(iterate f x)`, `(repeat x)`, `(cycle c)` and every program that consumes a prefix of an infinite seq are outside v1. Programs that depend on realization timing get no claim | M4/M5: `lazy` values as closure-backed thunks with memoization in the heap, plus `Host.chunk` |
 | `eval`, in-model macros, `ns`, loading | | M3 |
 | Ratios, BigDecimals, sorted collections, metadata, regexes, transients | library breadth, not evaluator structure | M2–M4 |
@@ -653,7 +666,7 @@ Substitution and well-scopedness recurse through the lists by nested structural 
 - `isData t` holds for values built only from `lit`, `coll`, `hmap`, `ent` and `vref`.
 - `CljM.V` and λK's `Datum` embed into data (§3.4).
 
-**Closure identity by activation stamps** (proposed; still open, Q8).
+**Closure identity by activation stamps** (decided, D10).
 
 - In λK a `lam` is a value, and a step never allocates. CljCore keeps both properties and adds
   identity at no extra move.
@@ -782,7 +795,7 @@ Four normalizations connect them:
   (setd  [g (List Nat)] [v Tm] [k Tm])         ; set!: caught by the innermost `bound` frame for g
   (store [id Nat] [v Tm] [k Tm])               ; reset! / vreset!
   (alloc [vol Bool] [v Tm] [k Tm])             ; atom / volatile!
-  (emit  [s Tm] [k Tm])                        ; output (M1 stretch)
+  (emit  [s Tm] [k Tm])                        ; output (M2; until then printing is noClaim)
   (thrown [x Tm])
   (noClaim)
   (wrong)                                      ; a free variable: excluded by well-scopedness
@@ -865,7 +878,7 @@ Four normalizations connect them:
   (setRoot    SetRoot)                       ; set! outside binding: throws | sets root
   (bindNonDyn Bool)
   (arityCheck Bool)                          ; JVM throws ArityException; cljs pads (no claim)
-  (staticReject Bool)                        ; compiler hosts reject non-tail recur; SCI does not
+  (staticReject Bool)                        ; compiling hosts reject non-tail recur; SCI does not (D11)
   (directLink Bool)                          ; false: late binding; true: redefinition is no claim
   (chunk      Nat))                          ; 32 (with laziness, M4/M5)
 ```
@@ -1067,7 +1080,7 @@ Every step leaves these passing: `clojure -M:formal:test-formal`, `clojure -M:te
 
 | Step | Change | Impact on klara-lk |
 |---|---|---|
-| K0 | CljCore is built and released in Ansatz (M1 S1–S5) | none: klara-lk pins 0.2.686 |
+| K0 | CljCore is built and released in Ansatz (M1a and M1b: S1–S5) | none: klara-lk pins 0.2.686 |
 | K1 | klara-lk bumps the pin | the usual migration cost (cf. 0.2.686) |
 | K2 | `klara.lk.cljcore`: `coreK`, `ρ` (chains to lists), `ιK`, profile `K`, and an *executable* Theorem A: a differential over `gen.clj` programs with the extension forms off, plus `order-program` | additive |
 | K3 | The `klara` pseudo-host on the M0 corpus; the delta register as data | additive |
@@ -1177,9 +1190,9 @@ Ansatz (Q10).
 
 ### 5.4 Order of work
 
-1. Fuel-indexed big-step and its equivalence with small-step (M1 S5).
+1. Fuel-indexed big-step and its equivalence with small-step (M1b, S5).
 2. The denotation and its adequacy, merged with M2's translator adequacy.
-3. The renderer (M2/M3), and the public document.
+3. The renderer and the public document (M2).
 4. Optionally, the ωCPO model.
 
 ---
@@ -1324,30 +1337,43 @@ In M2 the same run is repeated with the JIT on.
 
 ---
 
-## 8. M1 build plan
+## 8. Build plan: M1a, M1b, M2
 
 Sizes are rough estimates: lines of Ansatz DSL plus Clojure, for one person.
 
+The milestones:
+
+- **M1a = S1a, S1b, S2, S3** (about 4 weeks). An executable reference semantics for the special
+  forms and state, conforming on the corresponding M0 probes.
+- **M1b = S4, S5.** The library and the host profiles on the full M0 corpus, plus the metatheory,
+  including the clocked big-step equivalence.
+- **M2 = S6, S7**, the Klara bridge, together with the denotation and translator adequacy (§5.1,
+  §6), the renderer and the public document (§5.2, §5.3), and output (D8).
+
+The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b need none of them.
+
 | Step | Content | Exit criterion | Size | Time |
 |---|---|---|---|---|
-| **S0** | Ratify revision 2; answer the open questions of §9 | decided | — | — |
-| **S1a: spike** | Define `Tm` with typed children in two variants: a mutual block `{Tm, Arity, Entry, Catch}`, and `Prod` nesting. Add `subst`, `isVal` and 3–5 lemmas (closed-value substitution, `WS` preservation, one `ev` case) | Measured elaboration and kernel time and proof effort; a variant chosen; fallback to chains only if Ansatz struggles; Ansatz gaps filed (e.g. a surface for mutual blocks) | 300–500 | 1–2 days |
+| **S0** | Ratify revision 2. The Klara questions (Q1–Q5, Q11) can wait until S6 | decided | — | — |
+| **S1a: spike** | Define `Tm` with typed children in two variants: a mutual block `{Tm, Arity, Entry, Catch}`, and `Prod` nesting. Add `subst`, `isVal` and 3–5 lemmas (closed-value substitution, `WS` preservation, one `ev` case) | Measured elaboration and kernel time and proof effort; a variant chosen; fallback to chains only if Ansatz struggles; Ansatz gaps filed. **If the mutual-block variant wins**, a Lean-faithful surface for mutual inductives (Lean's `mutual inductive … end`) is added to Ansatz: an Ansatz task, budgeted into S1a, in its own PR, and not CljCore code | 300–500 (+ the Ansatz surface if needed) | 1–2 days (+ 2–3 days for the surface, a guess) |
 | **S1b** | L0 and types (`Atom` with bit doubles, `Kind`, `Ord`, `ErrKind`, `Sel`, `Tm`, `PrimOp`, `PrimRes`, `Host`, `Oracle`, `VarCell`/`World`/`Heap`/`Config`/`Out`/`Result`); `subst`, `inst` with stamping, `isVal`, `isData`, `WS`; `ansatz.clj-core.embed` with `ιV`/`πV`/`ιM`/`πM` and their round-trip theorems under the stated preconditions; lazy `install!` | Kernel-checked; codegen'd round trips under unit tests; nothing AOT'd | 900–1,200 | 4–5 days |
 | **S2** | Evaluator and front end, pure part: `ev`/`move`/`step`/`run` over `lit coll hmap ent fnv grp app let_ if_ letfn_ glob prim throw_ try_ def_ vref`; a minimal primitive table; the loader with stamping; the front end (1.12 macroexpansion with intercepts, resolution, `loop*`/`recur` desugaring with tail and arity checks, `destructure-bindings`, `:inline` arities) | M0 "3.1 special forms core" (24) and "3.1 arity errors" (5): no `model-bug` for jvm112 against clj-1.12 and bb, nor for the js profile against cljs/nbb; probes 3, 7, 8, 9 of §7.3 | 1,300–1,600 | 1.5–2 weeks |
-| S3 | State: interning, stamps, `binding_`/`bound`/`setv`, `alter-var-root`, atoms, volatiles, `quiet`; oracle choice points for hashed iteration and large map literals; output if cheap | M0 "3.1 vars and dynamic binding" (13), "3.1 argument and let evaluation order" (20), "3.1 map/set literal evaluation order" (6), the atom/volatile rows: no `model-bug`; §7.3 probes 2, 4, 5, 6, 16 | 600–800 | 1 week |
-| S4 | Library and profiles: the jvm112 table (CljM through the embedding, throw refinements, bit-level double comparisons); the prelude; the jvm113/bb/cljs/nbb profiles; the harness runner with the oracle search and the verdicts of §7.2 | Full M0 corpus (3,551 probes): no `model-bug` on any profile; `unresolved` and coverage reported (targets: ≥ 60 % of contract instances, ≥ 35 % of hand probes; guesses) | 1,100–1,400, plus 400 for the harness | 1.5–2 weeks |
-| S5 | Metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting, `noClaim` absorbing; **the clocked big-step relation and its equivalence with `run`**; the generic budgeted-observation library; `ObsC`, `ObsK`, `ObsC ⊆ ObsK`; the host-refinement theorem stated, and its evaluator part proved | Kernel-checked; no `sorry`; only Lean's standard axioms | 2,300–2,800 | 2–2.5 weeks |
-| S6 | Klara bridge (after pin bump K1): `coreK`, `ρ`, `ιK`, profile `K`, executable Theorem A, the register with the monitor, the `klara` pseudo-host | 0 unexplained disagreements on ≥ 500 seeds and on the M0 corpus; klara-lk green | 800–1,000 | 1–1.5 weeks |
-| S7 (stretch; may slip to M2) | Theorem A proved; Theorem B obligations for `count get = + < assoc` and `conj` on vectors | Kernel-checked | 1,500–2,500 | 2+ weeks |
+| **S3** | State: interning, stamps, `binding_`/`bound`/`setv`, `alter-var-root`, atoms, volatiles, `quiet`; oracle choice points for hashed iteration and large map literals (output is M2, D8) | M0 "3.1 vars and dynamic binding" (13), "3.1 argument and let evaluation order" (20), "3.1 map/set literal evaluation order" (6), the atom/volatile rows: no `model-bug`; §7.3 probes 2, 4, 5, 6, 16 | 600–800 | 1 week |
+| S4 (M1b) | Library and profiles: the jvm112 table (CljM through the embedding, throw refinements, bit-level double comparisons); the prelude; the jvm113/bb/cljs/nbb profiles; the harness runner with the oracle search and the verdicts of §7.2 | Full M0 corpus (3,551 probes): no `model-bug` on any profile; `unresolved` and coverage reported (targets: ≥ 60 % of contract instances, ≥ 35 % of hand probes; guesses) | 1,100–1,400, plus 400 for the harness | 1.5–2 weeks |
+| S5 (M1b) | Metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting, `noClaim` absorbing; **the clocked big-step relation and its equivalence with `run`**; the generic budgeted-observation library; `ObsC`, `ObsK`, `ObsC ⊆ ObsK`; the host-refinement theorem stated, and its evaluator part proved | Kernel-checked; no `sorry`; only Lean's standard axioms | 2,300–2,800 | 2–2.5 weeks |
+| S6 (M2) | Klara bridge (after pin bump K1; needs Q1–Q5, Q11): `coreK`, `ρ`, `ιK`, profile `K`, executable Theorem A, the register with the monitor, the `klara` pseudo-host | 0 unexplained disagreements on ≥ 500 seeds and on the M0 corpus; klara-lk green | 800–1,000 | 1–1.5 weeks |
+| S7 (M2) | Theorem A proved; Theorem B obligations for `count get = + < assoc` and `conj` on vectors | Kernel-checked | 1,500–2,500 | 2+ weeks |
 
-After M1, in the order of §5.4:
+Besides S6 and S7, M2 holds, in the order of §5.4:
 
-- M2: the denotation with adequacy, merged with the translator adequacy;
-- M2/M3: the renderer and the public "Clojure Core Semantics" draft;
-- laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of scope, and M0's
+- the denotation with adequacy, merged with the translator adequacy;
+- the renderer and the public "Clojure Core Semantics" draft;
+- output (`emit`, D8).
+
+Laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of scope, and M0's
   `:lazy*`/`:chunk*` probes stay mostly no claim.
 
-**The first two steps are S1 (spike, then types) and S2 (evaluator and front end).**
+**The first two steps are S1 (spike, then types) and S2 (evaluator and front end)**, both in M1a.
 
 **Risks.**
 
@@ -1359,7 +1385,8 @@ After M1, in the order of §5.4:
 - **R4: no-claim creep.** Coverage and `unresolved` are reported (§7.2).
 - **R5: move alignment for Theorem A.** Fallback: an `Agree`-level statement.
 - **R6: pin bumps in klara-lk.** One bump per CljCore release.
-- **R7: closure identity on cljs.** M0 follow-up probe (Q12).
+- **R7: closure identity on cljs.** Stamps are decided (D10); whether cljs or nbb reuse function
+  objects remains an M0 follow-up probe (Q12).
 - **R8: CljM's `none`.** It conflates throws and no claim, so `try` coverage stays low until throw
   refinements land.
 - **R9: strings and doubles across universes.** Preconditions in the embedding theorems (§3.4).
@@ -1372,7 +1399,7 @@ After M1, in the order of §5.4:
 
 ## 9. Questions
 
-### 9.1 Decided in review (revision 2)
+### 9.1 Decided in review
 
 | | Decision | Section |
 |---|---|---|
@@ -1383,30 +1410,33 @@ After M1, in the order of §5.4:
 | D5 | Laziness is eager in v1 (`quiet`); infinite seqs are out of scope until M4/M5 | §1.4, §1.6, §8 |
 | D6 | Three universes, not merged, with the proved embedding chain `Value → CljM.V → Tm` and the `a/defn` contract as a theorem schema | §3.4 |
 | D7 | Small-step is the reference. Clocked big-step first, then the denotation with adequacy (merged with M2), then the renderer and the public document | §5 |
+| D8 | Output (`emit`) is not in M1; it comes in M2 (was Q6) | §1.5, §3.5, §8 |
+| D9 | Protocols, multimethods and records stay excluded until M4 (was Q7) | §1.6 |
+| D10 | Closure identity by activation stamps. The cljs/nbb function-object reuse probe remains an M0 follow-up (Q12) (was Q8) | §3.3 |
+| D11 | Static rejection is a claim only for compiling hosts (`staticReject`); for SCI hosts it is no claim (was Q9) | §3.6, §7.2 |
 
 ### 9.2 Open
 
-1. **Small-map order (Δ9).** Keep canonical order (congruence of `=`) or insertion order
-   (compatibility)?
-2. **Code points or UTF-16 (Δ11)?**
-3. **Which deltas does Klara change?** Recommended:
-   - change Δ10, Δ12, Δ14 and Δ20;
-   - make vector `compare` length-first (Δ13);
-   - record the rest.
-4. **Exceptions in `K`.** Should Klara adopt `ex-info`/`ex-data`/`ex-message` as data, so that
-   unmodified catch code runs?
-5. **Single arity (Δ23).** Should λK adopt multi-arity and variadic `fn` and `apply`?
-6. **Output in M1** (the `emit` outcome), or M2?
-7. **Protocols, multimethods and records** excluded until M4: confirm.
-8. **Closure identity.** Activation stamps (proposed), or no claim on closure equality?
-9. **Rejection.** A claim only for compiler hosts (`staticReject`): confirm.
-10. **Own repository.** Should CljCore later move to a repository of its own that depends on Ansatz
-    (§5.3)? When: after the public document, or after M2?
-11. **Namespaces for `K`,** and **ownership of the delta register** (klara-lk, checked by the
-    pseudo-host): confirm.
-12. **M0 follow-up probes**, to run before S4:
-    - a non-BMP `count` through CljM's contract rows: does CljM claim a code-point count?
-    - `(quot Long/MIN_VALUE -1)` (Δ22);
-    - `(keyword nil)` (Δ21);
-    - cljs and nbb function-object reuse for closure-free `fn*` (§3.3);
-    - the hash-order consistency probes (§7.3 item 16).
+The numbering is kept stable; Q6–Q9 moved to §9.1. The **Klara questions (Q1–Q5, Q11) block only
+the bridge** (S6, S7 in M2), not M1a or M1b.
+
+- **Q1. Small-map order (Δ9).** Keep canonical order (congruence of `=`) or insertion order
+  (compatibility)?
+- **Q2. Code points or UTF-16 (Δ11)?**
+- **Q3. Which deltas does Klara change?** Recommended:
+  - change Δ10, Δ12, Δ14 and Δ20;
+  - make vector `compare` length-first (Δ13);
+  - record the rest.
+- **Q4. Exceptions in `K`.** Should Klara adopt `ex-info`/`ex-data`/`ex-message` as data, so that
+  unmodified catch code runs?
+- **Q5. Single arity (Δ23).** Should λK adopt multi-arity and variadic `fn` and `apply`?
+- **Q10. Own repository.** Should CljCore later move to a repository of its own that depends on
+  Ansatz (§5.3)? When: after the public document, or after M2?
+- **Q11. Namespaces for `K`,** and **ownership of the delta register** (klara-lk, checked by the
+  pseudo-host): confirm.
+- **Q12. M0 follow-up probes**, to run before S4:
+  - a non-BMP `count` through CljM's contract rows: does CljM claim a code-point count?
+  - `(quot Long/MIN_VALUE -1)` (Δ22);
+  - `(keyword nil)` (Δ21);
+  - cljs and nbb function-object reuse for closure-free `fn*` (§3.3, D10);
+  - the hash-order consistency probes (§7.3 item 16).
