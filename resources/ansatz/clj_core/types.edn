@@ -1,0 +1,191 @@
+;; CljCore S1b: the types (doc/clj-core-design.md §3.2, §3.3, §3.5, §3.6).
+;; Read with the Clojure reader (*read-eval* off) and evaluated in order by
+;; ansatz.clj-core/install! in the namespace ansatz.clj-core.kernel (alias a = ansatz.core),
+;; with ansatz.config/*clj-surface* false (bodies in Lean style). Forms already declared are
+;; skipped. Constructor order is the runtime tag: append only.
+
+;; ── L0 (§3.2) ──────────────────────────────────────────────────────────────────────────────
+;; A name is the UTF-16 code units of a qualified symbol "ns/name": (List Nat).
+
+(a/inductive CljCore.Atom []
+  (nil)
+  (bool [b Bool])
+  (long [i Int])                       ; JVM: [-2^63, 2^63); JS tower: a safe integer
+  (big  [i Int])                       ; 1N and promoted results (JVM only)
+  (dbl  [bits UInt64])                 ; IEEE binary64 as its bit pattern
+  (char [c Nat])                       ; a UTF-16 unit (Host.charIsStr: cljs reads \a as "a")
+  (str  [u (List Nat)])                ; UTF-16 code units, as all five hosts count them
+  (kw   [ns (Option (List Nat))] [name (List Nat)])
+  (sym  [ns (Option (List Nat))] [name (List Nat)]))
+
+;; Iteration order: insertion (lists, vectors, seqs, array maps) or hashed (the oracle's, §3.5)
+(a/inductive CljCore.Ord [] (ins) (hashed))
+(a/inductive CljCore.Kind [] (list) (vec) (seq [o CljCore.Ord]) (set))   ; maps are `hmap`
+
+(a/inductive CljCore.ErrKind []
+  (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported))
+
+;; catch selectors: Throwable/:default, Exception (not Error kinds), ExceptionInfo, one kind
+(a/inductive CljCore.Sel [] (all) (exception) (exInfo) (kind [k CljCore.ErrKind]))
+
+;; The primitive table (§1.4). Minimal here; S2 fills it (append only).
+(a/inductive CljCore.PrimOp []
+  (add) (sub) (lt) (eq) (identical) (count) (conj) (get) (assoc))
+
+;; ── Terms (§3.3): the mutual block {Tm, Arity, Entry, Catch} ───────────────────────────────
+;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with
+;; self) or the k group members (grp, letfn_), then n parameters, then the rest parameter.
+;; let_ and a Catch handler bind 1. fnv/grp ids are activation stamps (0 = unstamped).
+
+(mutual-inductive
+ (inductive CljCore.Tm []
+   ;; values
+   (lit    [a CljCore.Atom])
+   (coll   [k CljCore.Kind] [items (List CljCore.Tm)])
+   (hmap   [o CljCore.Ord] [es (List CljCore.Entry)])
+   (ent    [e CljCore.Entry])
+   (fnv    [id Nat] [self Bool] [ars (List CljCore.Arity)])
+   (grp    [id Nat] [fs (List (List CljCore.Arity))] [i Nat])
+   (vref   [g (List Nat)])
+   (cell   [id Nat])
+   (exn    [k CljCore.ErrKind] [msg CljCore.Tm] [data CljCore.Tm] [cause CljCore.Tm])
+   ;; control
+   (var    [i Nat])
+   (app    [f CljCore.Tm] [as (List CljCore.Tm)])
+   (let_   [e CljCore.Tm] [b CljCore.Tm])
+   (if_    [c CljCore.Tm] [t CljCore.Tm] [e CljCore.Tm])
+   (letfn_ [fs (List (List CljCore.Arity))] [b CljCore.Tm])
+   (glob   [g (List Nat)])
+   (prim   [op CljCore.PrimOp] [as (List CljCore.Tm)])
+   (throw_ [e CljCore.Tm])
+   (try_   [b CljCore.Tm] [cs (List CljCore.Catch)] [fin (Option CljCore.Tm)])
+   (def_   [g (List Nat)] [e (Option CljCore.Tm)])
+   (setv   [g (List Nat)] [e CljCore.Tm])
+   (binding_ [ps (List (Prod (List Nat) CljCore.Tm))] [b CljCore.Tm])
+   ;; runtime forms
+   (bound  [fr (List (Prod (List Nat) CljCore.Tm))] [b CljCore.Tm])
+   (quiet  [b CljCore.Tm]))
+ (structure CljCore.Arity [] (n Nat) (rest Bool) (body CljCore.Tm))
+ (structure CljCore.Entry [] (k CljCore.Tm) (v CljCore.Tm))
+ (structure CljCore.Catch [] (sel CljCore.Sel) (h CljCore.Tm)))
+
+;; The result of a primitive (§1.4): a value, a failure of a kind with a message (a term, as
+;; exn's), or no claim.
+(a/inductive CljCore.PrimRes []
+  (ok [v CljCore.Tm])
+  (fail [k CljCore.ErrKind] [msg CljCore.Tm])
+  (noClaim))
+
+;; ── Host record (§3.6) ─────────────────────────────────────────────────────────────────────
+
+(a/inductive CljCore.Tower [] (jvm) (js))
+;; any: the order is quantified by the oracle; fixed f: a profile's own order (Klara's K)
+(a/inductive CljCore.HashOrd [] (any) (fixed [f (=> CljCore.Tm Nat)]))
+(a/inductive CljCore.DefVal [] (var) (value) (nil))
+(a/inductive CljCore.SetRoot [] (throws) (sets))
+
+(a/structure CljCore.Host []
+  (tower      CljCore.Tower)
+  (charIsStr  Bool)
+  (arrayMap   (=> Nat Bool Bool))                     ; (entries, all keys keywords) → array map
+  (hashOrd    CljCore.HashOrd)
+  (prims      (=> CljCore.PrimOp (List CljCore.Tm) CljCore.PrimRes))
+  (throwAny   Bool)
+  (catches    (=> CljCore.Sel CljCore.ErrKind (Option Bool)))   ; none: no claim
+  (defValue   CljCore.DefVal)
+  (setRoot    CljCore.SetRoot)
+  (bindNonDyn Bool)
+  (arityCheck Bool)
+  (staticReject Bool)
+  (directLink Bool)
+  (chunk      Nat))
+
+;; The primitive table of every profile until S2 fills it: no claim.
+(a/defn CljCore.primsNone [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  CljCore.PrimRes.noClaim)
+
+;; JVM catch selection. Error kinds are AssertionError only; ArityException is an
+;; IllegalArgumentException.
+(a/defn CljCore.isError [k :- CljCore.ErrKind] Bool
+  (match k (CljCore.ErrKind.assertion) true _ false))
+
+(a/defn CljCore.errKindEq [a :- CljCore.ErrKind, b :- CljCore.ErrKind] Bool
+  (Nat.beq (CljCore.ErrKind.toCtorIdx a) (CljCore.ErrKind.toCtorIdx b)))
+
+(a/defn CljCore.catchesKindJvm [s :- CljCore.ErrKind, k :- CljCore.ErrKind] Bool
+  (match s
+    (CljCore.ErrKind.illegalArg) (Bool.or (CljCore.errKindEq k CljCore.ErrKind.illegalArg)
+                                        (CljCore.errKindEq k CljCore.ErrKind.arity))
+    _ (CljCore.errKindEq s k)))
+
+(a/defn CljCore.catchesJvm [s :- CljCore.Sel, k :- CljCore.ErrKind] (Option Bool)
+  (match s
+    (CljCore.Sel.all) (Option.some true)
+    (CljCore.Sel.exception) (Option.some (Bool.not (CljCore.isError k)))
+    (CljCore.Sel.exInfo) (Option.some (CljCore.errKindEq k CljCore.ErrKind.info))
+    (CljCore.Sel.kind s2) (Option.some (CljCore.catchesKindJvm s2 k))))
+
+;; cljs: :default catches everything, ExceptionInfo its own; the JS error classes of the other
+;; kinds are not modelled (no claim).
+(a/defn CljCore.catchesJs [s :- CljCore.Sel, k :- CljCore.ErrKind] (Option Bool)
+  (match s
+    (CljCore.Sel.all) (Option.some true)
+    (CljCore.Sel.exInfo) (Option.some (CljCore.errKindEq k CljCore.ErrKind.info))
+    _ (Option.none Bool)))
+
+(a/defn CljCore.arrayMap8 [n :- Nat, kw :- Bool] Bool (Nat.ble n 8))
+
+;; Clojure 1.12 on the JVM (M0 clj-1.12).
+(a/defn CljCore.jvm112 [] CljCore.Host
+  (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap8 CljCore.HashOrd.any
+                   CljCore.primsNone false CljCore.catchesJvm CljCore.DefVal.var
+                   CljCore.SetRoot.throws false true true false 32))
+
+;; ClojureScript (M0 cljs).
+(a/defn CljCore.js [] CljCore.Host
+  (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
+                   CljCore.primsNone true CljCore.catchesJs CljCore.DefVal.value
+                   CljCore.SetRoot.sets true false true false 32))
+
+;; ── Oracle (§3.5) ──────────────────────────────────────────────────────────────────────────
+;; Every choice Clojure leaves unspecified. A permutation is chosen by an index (mod n!), so
+;; every oracle is valid by construction.
+
+(a/structure CljCore.Oracle []
+  (hashOrder (=> CljCore.Tm Nat))     ; iteration order of a hashed collection, by its value
+  (litOrder  (=> Nat Nat)))           ; evaluation order of a large map literal, by choice counter
+
+(a/defn CljCore.zeroTm [t :- CljCore.Tm] Nat 0)
+(a/defn CljCore.zeroNat [q :- Nat] Nat 0)
+
+;; The oracle that always picks permutation 0 (the identity).
+(a/defn CljCore.oracle0 [] CljCore.Oracle
+  (CljCore.Oracle.mk CljCore.zeroTm CljCore.zeroNat))
+
+;; ── Configurations and outcomes (§3.5) ─────────────────────────────────────────────────────
+
+(a/structure CljCore.VarCell [] (root (Option CljCore.Tm)) (stamp Nat) (dynamic Bool))
+(a/inductive CljCore.World [] (empty) (bind [g (List Nat)] [c CljCore.VarCell] [rest CljCore.World]))
+(a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v CljCore.Tm] [rest CljCore.Heap]))
+
+;; world, last stamp issued, heap, allocation counter (last closure/cell id issued), choice
+;; counter, output trace (newest first), term
+(a/inductive CljCore.Config []
+  (mk [w CljCore.World] [s Nat] [h CljCore.Heap] [a Nat] [q Nat] [out (List CljCore.Tm)] [t CljCore.Tm]))
+
+;; one-step outcome of a term
+(a/inductive CljCore.Out []
+  (val)
+  (next  [a Nat] [q Nat] [e CljCore.Tm])
+  (pub   [g (List Nat)] [v CljCore.Tm] [k CljCore.Tm])
+  (setd  [g (List Nat)] [v CljCore.Tm] [k CljCore.Tm])
+  (store [id Nat] [v CljCore.Tm] [k CljCore.Tm])
+  (alloc [vol Bool] [v CljCore.Tm] [k CljCore.Tm])
+  (emit  [s CljCore.Tm] [k CljCore.Tm])
+  (thrown [x CljCore.Tm])
+  (noClaim)
+  (wrong)
+  (call  [g (List Nat)] [v CljCore.Tm] [as (List CljCore.Tm)] [F (=> CljCore.Tm CljCore.Tm)]))
+
+(a/inductive CljCore.Result [] (val [v CljCore.Tm]) (thrown [x CljCore.Tm]) (noClaim) (exhausted))
+(a/inductive CljCore.Move [] (go [c CljCore.Config]) (halt [r CljCore.Result]))

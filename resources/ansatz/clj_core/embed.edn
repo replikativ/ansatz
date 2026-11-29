@@ -1,0 +1,690 @@
+;; CljCore S1b: the embedding chain Value → CljM.V → Tm (doc/clj-core-design.md §3.4).
+;; Read and evaluated in order by ansatz.clj-core.embed/install!, after CljCore's types and
+;; syntax, the Value type, the CljM model and its codecs, and the opaque CljCore.dblBits.
+
+;; ── Characters and UTF-16 ──────────────────────────────────────────────────────────────────
+;; A Lean Char is a code point; every Clojure host counts strings in UTF-16 units.
+
+;; A unit that is a character by itself: not a surrogate, below 2^16.
+(a/defn CljCore.bmpUnit [n :- Nat] Bool
+  (Bool.or (Nat.blt n 55296) (Bool.and (Nat.blt 57343 n) (Nat.blt n 65536))))
+
+;; the surrogate pair of a code point n ≥ 2^16, before rest
+(a/defn CljCore.surr [n :- Nat, rest :- (List Nat)] (List Nat)
+  (List.cons Nat (+ 55296 (HDiv.hDiv (- n 65536) 1024))
+             (List.cons Nat (+ 56320 (HMod.hMod (- n 65536) 1024)) rest)))
+
+(a/defn CljCore.utf16 [cs :- (List Char)] (List Nat)
+  (match cs
+    (List.nil) (List.nil Nat)
+    (List.cons c r)
+    (match (Nat.blt (Char.toNat c) 65536)
+      true (List.cons Nat (Char.toNat c) (CljCore.utf16 r))
+      false (CljCore.surr (Char.toNat c) (CljCore.utf16 r)))))
+
+(a/defn CljCore.consO [c :- Char, r :- (Option (List Char))] (Option (List Char))
+  (match r
+    (Option.none) (Option.none (List Char))
+    (Option.some cs) (Option.some (List Char) (List.cons Char c cs))))
+
+;; The characters of UTF-16 units; none on a lone surrogate or a unit ≥ 2^16.
+(a/defn CljCore.unutf16 [u :- (List Nat)] (Option (List Char))
+  (match u
+    (List.nil) (Option.some (List Char) (List.nil Char))
+    (List.cons x r)
+    (match (CljCore.bmpUnit x)
+      true (CljCore.consO (Char.ofNat x) (CljCore.unutf16 r))
+      false (match (Bool.and (Nat.ble 55296 x) (Nat.blt x 56320))
+              false (Option.none (List Char))
+              true (match r
+                     (List.nil) (Option.none (List Char))
+                     (List.cons y r2)
+                     (match (Bool.and (Nat.ble 56320 y) (Nat.blt y 57344))
+                       false (Option.none (List Char))
+                       true (CljCore.consO (Char.ofNat (+ 65536 (+ (* (- x 55296) 1024) (- y 56320))))
+                                           (CljCore.unutf16 r2))))))))
+
+;; ── Qualified names: the JVM's Symbol.intern split at the first '/', unless the name is "/" ─
+
+(a/defn CljCore.consFst [c :- Char, p :- (Option (Prod (List Char) (List Char)))] (Option (Prod (List Char) (List Char)))
+  (match p
+    (Option.none) (Option.none (Prod (List Char) (List Char)))
+    (Option.some q) (Option.some (Prod (List Char) (List Char))
+                                 (Prod.mk (List Char) (List Char) (List.cons Char c (Prod.fst q)) (Prod.snd q)))))
+
+(a/defn CljCore.breakSlash [cs :- (List Char)] (Option (Prod (List Char) (List Char)))
+  (match cs
+    (List.nil) (Option.none (Prod (List Char) (List Char)))
+    (List.cons c r) (match (Nat.beq (Char.toNat c) 47)
+                      true (Option.some (Prod (List Char) (List Char)) (Prod.mk (List Char) (List Char) (List.nil Char) r))
+                      false (CljCore.consFst c (CljCore.breakSlash r)))))
+
+(a/defn CljCore.splitNs [cs :- (List Char)] (Prod (Option (List Char)) (List Char))
+  (match (CljCore.breakSlash cs)
+    (Option.none) (Prod.mk (Option (List Char)) (List Char) (Option.none (List Char)) cs)
+    (Option.some q) (match (Bool.and (List.isEmpty Char (Prod.fst q)) (List.isEmpty Char (Prod.snd q)))
+                      true (Prod.mk (Option (List Char)) (List Char) (Option.none (List Char)) cs)
+                      false (Prod.mk (Option (List Char)) (List Char) (Option.some (List Char) (Prod.fst q)) (Prod.snd q)))))
+
+(a/defn CljCore.joinNs [ns :- (Option (List Char)), nm :- (List Char)] (List Char)
+  (match ns
+    (Option.none) nm
+    (Option.some n) (List.append Char n (List.cons Char (Char.ofNat 47) nm))))
+
+;; ── ιM : CljM.V → Tm ───────────────────────────────────────────────────────────────────────
+
+;; A CljM integer: a long in range, a BigInt outside it (CljM folds both, clj_model.clj vlong).
+(a/defn CljCore.intAtom [i :- Int] CljCore.Atom
+  (match (CljM.inLong i) true (CljCore.Atom.long i) false (CljCore.Atom.big i)))
+
+(a/defn CljCore.strUnits [s :- String] (List Nat) (CljCore.utf16 (String.toList s)))
+
+(a/defn CljCore.nsUnits [ns :- (Option (List Char))] (Option (List Nat))
+  (match ns
+    (Option.none) (Option.none (List Nat))
+    (Option.some n) (Option.some (List Nat) (CljCore.utf16 n))))
+
+(a/defn CljCore.kwAtom [s :- String] CljCore.Atom
+  (let [p (CljCore.splitNs (String.toList s))]
+    (CljCore.Atom.kw (CljCore.nsUnits (Prod.fst p)) (CljCore.utf16 (Prod.snd p)))))
+
+(a/defn CljCore.symAtom [s :- String] CljCore.Atom
+  (let [p (CljCore.splitNs (String.toList s))]
+    (CljCore.Atom.sym (CljCore.nsUnits (Prod.fst p)) (CljCore.utf16 (Prod.snd p)))))
+
+;; The items of a list term, the entries of a map term (a converted chain).
+(a/defn CljCore.items [t :- CljCore.Tm] (List CljCore.Tm)
+  (match t (CljCore.Tm.coll k xs) xs _ (List.nil CljCore.Tm)))
+
+(a/defn CljCore.entries [t :- CljCore.Tm] (List CljCore.Entry)
+  (match t (CljCore.Tm.hmap o es) es _ (List.nil CljCore.Entry)))
+
+;; JVM 1.12: a map of at most 8 entries is an array map (insertion order), else hashed.
+(a/defn CljCore.mapOrd [n :- Nat] CljCore.Ord
+  (match (Nat.ble n 8) true CljCore.Ord.ins false CljCore.Ord.hashed))
+
+(a/defn CljCore.seqOrd [o :- Bool] CljCore.Ord
+  (match o true CljCore.Ord.ins false CljCore.Ord.hashed))
+
+;; a map term of entries es, ordered as JVM 1.12 orders a map of that size
+(a/defn CljCore.mkMap [es :- (List CljCore.Entry)] CljCore.Tm
+  (CljCore.Tm.hmap (CljCore.mapOrd (List.length CljCore.Entry es)) es))
+
+;; ιM. A chain (vcons/ventry … vnil) becomes a list/map term whose items/entries the enclosing
+;; collection takes; a chain cell in value position (ill-formed) stays a list or map term.
+(a/defn CljCore.iotaM [x :- CljM.V] CljCore.Tm
+  (match x
+    (CljM.V.vnil) (CljCore.Tm.lit CljCore.Atom.nil)
+    (CljM.V.vbool b) (CljCore.Tm.lit (CljCore.Atom.bool b))
+    (CljM.V.vlong i) (CljCore.Tm.lit (CljCore.intAtom i))
+    (CljM.V.vdouble f) (CljCore.Tm.lit (CljCore.Atom.dbl (CljCore.dblBits f)))
+    (CljM.V.vchar c) (CljCore.Tm.lit (CljCore.Atom.char (Char.toNat c)))
+    (CljM.V.vstr s) (CljCore.Tm.lit (CljCore.Atom.str (CljCore.strUnits s)))
+    (CljM.V.vkw s) (CljCore.Tm.lit (CljCore.kwAtom s))
+    (CljM.V.vsym s) (CljCore.Tm.lit (CljCore.symAtom s))
+    (CljM.V.vcons h t) (CljCore.Tm.coll CljCore.Kind.list
+                                         (List.cons CljCore.Tm (CljCore.iotaM h) (CljCore.items (CljCore.iotaM t))))
+    (CljM.V.ventry k w r) (CljCore.Tm.hmap CljCore.Ord.ins
+                                            (List.cons CljCore.Entry (CljCore.Entry.mk (CljCore.iotaM k) (CljCore.iotaM w))
+                                                       (CljCore.entries (CljCore.iotaM r))))
+    (CljM.V.vlist it) (CljCore.Tm.coll CljCore.Kind.list (CljCore.items (CljCore.iotaM it)))
+    (CljM.V.vlseq o it) (CljCore.Tm.coll (CljCore.Kind.seq (CljCore.seqOrd o)) (CljCore.items (CljCore.iotaM it)))
+    (CljM.V.vvec it) (CljCore.Tm.coll CljCore.Kind.vec (CljCore.items (CljCore.iotaM it)))
+    (CljM.V.vmap e) (CljCore.mkMap (CljCore.entries (CljCore.iotaM e)))
+    (CljM.V.vset it) (CljCore.Tm.coll CljCore.Kind.set (CljCore.items (CljCore.iotaM it)))))
+
+;; ── πM : Tm → Option CljM.V ────────────────────────────────────────────────────────────────
+
+(a/defn CljCore.validChar [n :- Nat] Bool
+  (Bool.or (Nat.blt n 55296) (Bool.and (Nat.blt 57343 n) (Nat.blt n 1114112))))
+
+(a/defn CljCore.strOf [u :- (List Nat)] (Option String)
+  (match (CljCore.unutf16 u)
+    (Option.none) (Option.none String)
+    (Option.some cs) (Option.some String (String.ofList cs))))
+
+;; the namespace part: none stays none (some none); undecodable units are none
+(a/defn CljCore.nsOf [ns :- (Option (List Nat))] (Option (Option (List Char)))
+  (match ns
+    (Option.none) (Option.some (Option (List Char)) (Option.none (List Char)))
+    (Option.some u) (match (CljCore.unutf16 u)
+                      (Option.none) (Option.none (Option (List Char)))
+                      (Option.some cs) (Option.some (Option (List Char)) (Option.some (List Char) cs)))))
+
+(a/defn CljCore.qualOf [ns :- (Option (List Nat)), nm :- (List Nat)] (Option String)
+  (match (CljCore.nsOf ns)
+    (Option.none) (Option.none String)
+    (Option.some n) (match (CljCore.unutf16 nm)
+                      (Option.none) (Option.none String)
+                      (Option.some cs) (Option.some String (String.ofList (CljCore.joinNs n cs))))))
+
+(a/defn CljCore.mapV [f :- (=> String CljM.V), o :- (Option String)] (Option CljM.V)
+  (match o (Option.none) (Option.none CljM.V) (Option.some s) (Option.some CljM.V (f s))))
+
+(a/defn CljCore.atomM [x :- CljCore.Atom] (Option CljM.V)
+  (match x
+    (CljCore.Atom.nil) (Option.some CljM.V CljM.V.vnil)
+    (CljCore.Atom.bool b) (Option.some CljM.V (CljM.V.vbool b))
+    (CljCore.Atom.long i) (match (CljM.inLong i) true (Option.some CljM.V (CljM.V.vlong i)) false (Option.none CljM.V))
+    (CljCore.Atom.big i) (Option.some CljM.V (CljM.V.vlong i))
+    (CljCore.Atom.dbl u) (Option.some CljM.V (CljM.V.vdouble (Float.ofBits u)))
+    (CljCore.Atom.char n) (match (CljCore.validChar n)
+                            true (Option.some CljM.V (CljM.V.vchar (Char.ofNat n)))
+                            false (Option.none CljM.V))
+    (CljCore.Atom.str u) (CljCore.mapV CljM.V.vstr (CljCore.strOf u))
+    (CljCore.Atom.kw ns nm) (CljCore.mapV CljM.V.vkw (CljCore.qualOf ns nm))
+    (CljCore.Atom.sym ns nm) (CljCore.mapV CljM.V.vsym (CljCore.qualOf ns nm))))
+
+;; a converted item chain, wrapped by the collection kind
+(a/defn CljCore.collM [k :- CljCore.Kind, c :- CljM.V] CljM.V
+  (match k
+    (CljCore.Kind.list) (CljM.V.vlist c)
+    (CljCore.Kind.vec) (CljM.V.vvec c)
+    (CljCore.Kind.seq o) (match o (CljCore.Ord.ins) (CljM.V.vlseq true c) (CljCore.Ord.hashed) (CljM.V.vlseq false c))
+    (CljCore.Kind.set) (CljM.V.vset c)))
+
+;; A map: CljM's vmap is an array map up to 8 entries and a hash map above; a hashed map of at
+;; most 8 entries (e.g. after dissoc on a hash map) has no CljM counterpart.
+(a/defn CljCore.mapM [o :- CljCore.Ord, n :- Nat, c :- CljM.V] (Option CljM.V)
+  (match o
+    (CljCore.Ord.ins) (Option.some CljM.V (CljM.V.vmap c))
+    (CljCore.Ord.hashed) (match (Nat.ble n 8) true (Option.none CljM.V) false (Option.some CljM.V (CljM.V.vmap c)))))
+
+(a/defn CljCore.optCons [h :- (Option CljM.V), t :- (Option CljM.V)] (Option CljM.V)
+  (match h
+    (Option.none) (Option.none CljM.V)
+    (Option.some x) (match t (Option.none) (Option.none CljM.V) (Option.some y) (Option.some CljM.V (CljM.V.vcons x y)))))
+
+(a/defn CljCore.optEntry [p :- (Option (Prod CljM.V CljM.V)), t :- (Option CljM.V)] (Option CljM.V)
+  (match p
+    (Option.none) (Option.none CljM.V)
+    (Option.some q) (match t (Option.none) (Option.none CljM.V)
+                      (Option.some y) (Option.some CljM.V (CljM.V.ventry (Prod.fst q) (Prod.snd q) y)))))
+
+(a/defn CljCore.optPair [k :- (Option CljM.V), v :- (Option CljM.V)] (Option (Prod CljM.V CljM.V))
+  (match k
+    (Option.none) (Option.none (Prod CljM.V CljM.V))
+    (Option.some x) (match v (Option.none) (Option.none (Prod CljM.V CljM.V))
+                      (Option.some y) (Option.some (Prod CljM.V CljM.V) (Prod.mk CljM.V CljM.V x y)))))
+
+(a/defn CljCore.optColl [k :- CljCore.Kind, c :- (Option CljM.V)] (Option CljM.V)
+  (match c (Option.none) (Option.none CljM.V) (Option.some x) (Option.some CljM.V (CljCore.collM k x))))
+
+(a/defn CljCore.optMap [o :- CljCore.Ord, n :- Nat, c :- (Option CljM.V)] (Option CljM.V)
+  (match c (Option.none) (Option.none CljM.V) (Option.some x) (CljCore.mapM o n x)))
+
+;; a map entry as a value is a 2-vector
+(a/defn CljCore.optEnt [p :- (Option (Prod CljM.V CljM.V))] (Option CljM.V)
+  (match p
+    (Option.none) (Option.none CljM.V)
+    (Option.some q) (Option.some CljM.V (CljM.V.vvec (CljM.V.vcons (Prod.fst q) (CljM.V.vcons (Prod.snd q) CljM.V.vnil))))))
+
+;; πM: data terms only (closures, vars, cells, exceptions and control terms are none).
+(a/mutual
+ (a/defn CljCore.piM [t :- CljCore.Tm] (Option CljM.V)
+   (match t
+     (CljCore.Tm.lit x) (CljCore.atomM x)
+     (CljCore.Tm.coll k xs) (CljCore.optColl k (CljCore.piMs xs))
+     (CljCore.Tm.hmap o es) (CljCore.optMap o (List.length CljCore.Entry es) (CljCore.piMes es))
+     (CljCore.Tm.ent e) (CljCore.optEnt (CljCore.piMe e))
+     _ (Option.none CljM.V)))
+ (a/defn CljCore.piMe [e :- CljCore.Entry] (Option (Prod CljM.V CljM.V))
+   (match e (CljCore.Entry.mk k v) (CljCore.optPair (CljCore.piM k) (CljCore.piM v))))
+ (a/defn CljCore.piMs [xs :- (List CljCore.Tm)] (Option CljM.V)
+   (match xs
+     (List.nil) (Option.some CljM.V CljM.V.vnil)
+     (List.cons x r) (CljCore.optCons (CljCore.piM x) (CljCore.piMs r))))
+ (a/defn CljCore.piMes [es :- (List CljCore.Entry)] (Option CljM.V)
+   (match es
+     (List.nil) (Option.some CljM.V CljM.V.vnil)
+     (List.cons x r) (CljCore.optEntry (CljCore.piMe x) (CljCore.piMes r)))))
+
+;; ── ιV / πV : the boundary codecs ──────────────────────────────────────────────────────────
+
+(a/defn CljCore.iotaV [v :- Value] CljM.V (CljM.ofValue v))
+(a/defn CljCore.piV [x :- CljM.V] (Option Value) (CljM.toValue? x))
+
+;; ── Lemmas: characters, UTF-16, qualified names ────────────────────────────────────────────
+
+(a/theorem CljCore.char_ofNat_mk [v :- UInt32, h :- (UInt32.isValidChar v)]
+  (= Char (Char.ofNat (Char.toNat (Char.mk v h))) (Char.mk v h))
+  (simp only [Char.ofNat])
+  (split)
+  (all_goals (try (cases v)))
+  (all_goals (try (rfl)))
+  (all_goals (simp_all [Char.toNat UInt32.isValidChar])))
+
+;; Lean's Char.ofNat_toNat
+(a/theorem CljCore.char_ofNat_toNat [c :- Char] (= Char (Char.ofNat (Char.toNat c)) c)
+  (cases c)
+  (apply CljCore.char_ofNat_mk))
+
+(a/theorem CljCore.char_valid [c :- Char]
+  (Or (< (Char.toNat c) 55296) (And (< 57343 (Char.toNat c)) (< (Char.toNat c) 1114112)))
+  (cases c)
+  (rename_i v h)
+  (simp_all [Char.toNat UInt32.isValidChar Nat.isValidChar]))
+
+(a/theorem CljCore.unutf16_bmp [x :- Nat, r :- (List Nat), hb :- (= Bool (CljCore.bmpUnit x) true)]
+  (= (Option (List Char)) (CljCore.unutf16 (List.cons Nat x r)) (CljCore.consO (Char.ofNat x) (CljCore.unutf16 r)))
+  (cases r)
+  (rw [CljCore.unutf16.eq_2])
+  (simp [hb])
+  (rw [CljCore.unutf16.eq_3])
+  (simp [hb]))
+
+(a/theorem CljCore.unutf16_pair [hi :- Nat, lo :- Nat, r :- (List Nat),
+                                 hb :- (= Bool (CljCore.bmpUnit hi) false),
+                                 hh :- (= Bool (Bool.and (Nat.ble 55296 hi) (Nat.blt hi 56320)) true),
+                                 hl :- (= Bool (Bool.and (Nat.ble 56320 lo) (Nat.blt lo 57344)) true)]
+  (= (Option (List Char)) (CljCore.unutf16 (List.cons Nat hi (List.cons Nat lo r)))
+     (CljCore.consO (Char.ofNat (+ 65536 (+ (* (- hi 55296) 1024) (- lo 56320)))) (CljCore.unutf16 r)))
+  (rw [CljCore.unutf16.eq_3])
+  (simp [hb hh hl]))
+
+;; the arithmetic of a surrogate pair, with d = n - 2^16, q = d / 1024 and m = d % 1024. (No
+;; Nat subtraction of a literal reaches omega: Ansatz's omega exceeds the WHNF depth on n - 65536.)
+(a/theorem CljCore.utf16_pair_arith [n :- Nat, q :- Nat, m :- Nat, d :- Nat, hd :- (= Nat (+ d 65536) n),
+                                     h2 :- (< n 1114112), hq :- (= Nat (+ (* 1024 q) m) d), hm :- (< m 1024)]
+  (And (= Bool (CljCore.bmpUnit (+ 55296 q)) false)
+       (And (= Bool (Bool.and (Nat.ble 55296 (+ 55296 q)) (Nat.blt (+ 55296 q) 56320)) true)
+            (And (= Bool (Bool.and (Nat.ble 56320 (+ 56320 m)) (Nat.blt (+ 56320 m) 57344)) true)
+                 (= Nat (+ 65536 (+ (* (- (+ 55296 q) 55296) 1024) (- (+ 56320 m) 56320))) n))))
+  (refine' (And.intro _ (And.intro _ (And.intro _ _))))
+  (cases hc (CljCore.bmpUnit (+ 55296 q)))
+  (rfl)
+  (simp only [CljCore.bmpUnit Bool.or_eq_true Bool.and_eq_true Nat.blt_eq] at hc)
+  (omega)
+  (simp only [Bool.and_eq_true Nat.blt_eq Nat.ble_eq])
+  (omega)
+  (simp only [Bool.and_eq_true Nat.blt_eq Nat.ble_eq])
+  (omega)
+  (simp only [Nat.add_sub_cancel_left])
+  (omega))
+
+(a/theorem CljCore.unutf16_surr [n :- Nat, rest :- (List Nat), h1 :- (<= 65536 n), h2 :- (< n 1114112)]
+  (= (Option (List Char)) (CljCore.unutf16 (CljCore.surr n rest)) (CljCore.consO (Char.ofNat n) (CljCore.unutf16 rest)))
+  (have hd (= Nat (+ (- n 65536) 65536) n))
+  (exact (Nat.sub_add_cancel h1))
+  (have ha (And (= Bool (CljCore.bmpUnit (+ 55296 (HDiv.hDiv (- n 65536) 1024))) false)
+                (And (= Bool (Bool.and (Nat.ble 55296 (+ 55296 (HDiv.hDiv (- n 65536) 1024)))
+                                       (Nat.blt (+ 55296 (HDiv.hDiv (- n 65536) 1024)) 56320)) true)
+                     (And (= Bool (Bool.and (Nat.ble 56320 (+ 56320 (HMod.hMod (- n 65536) 1024)))
+                                            (Nat.blt (+ 56320 (HMod.hMod (- n 65536) 1024)) 57344)) true)
+                          (= Nat (+ 65536 (+ (* (- (+ 55296 (HDiv.hDiv (- n 65536) 1024)) 55296) 1024)
+                                             (- (+ 56320 (HMod.hMod (- n 65536) 1024)) 56320)))
+                             n)))))
+  (exact (CljCore.utf16_pair_arith n _ _ (- n 65536) hd h2
+                                   (Nat.div_add_mod (- n 65536) 1024)
+                                   (Nat.mod_lt (- n 65536) (Nat.zero_lt_succ 1023))))
+  (unfold CljCore.surr)
+  (exact (Eq.trans (CljCore.unutf16_pair _ _ rest (And.left ha) (And.left (And.right ha)) (And.left (And.right (And.right ha))))
+                   (congrArg (fn [k :- Nat] (CljCore.consO (Char.ofNat k) (CljCore.unutf16 rest)))
+                             (And.right (And.right (And.right ha)))))))
+
+(a/theorem CljCore.unutf16_utf16 [cs :- (List Char)]
+  (= (Option (List Char)) (CljCore.unutf16 (CljCore.utf16 cs)) (Option.some (List Char) cs))
+  (induction cs)
+  (simp [CljCore.utf16 CljCore.unutf16])
+  (rename_i c r ih)
+  (have hv (Or (< (Char.toNat c) 55296) (And (< 57343 (Char.toNat c)) (< (Char.toNat c) 1114112))))
+  (exact (CljCore.char_valid c))
+  (simp only [CljCore.utf16])
+  (split)
+  (rename_i hlt)
+  (simp only [])
+  (rw [CljCore.unutf16_bmp])
+  (simp [ih CljCore.consO CljCore.char_ofNat_toNat])
+  (simp only [CljCore.bmpUnit Bool.or_eq_true Bool.and_eq_true Nat.blt_eq])
+  (simp only [Nat.blt_eq] at hlt)
+  (cases hv)
+  (apply Or.inl)
+  (assumption)
+  (apply Or.inr)
+  (rename_i hh)
+  (exact (And.intro (And.left hh) hlt))
+  (rename_i hge)
+  (show (= (Option (List Char)) (CljCore.unutf16 (CljCore.surr (Char.toNat c) (CljCore.utf16 r))) (Option.some (List Char) (List.cons Char c r))))
+  (simp only [<- Bool.not_eq_true Nat.blt_eq] at hge)
+  (have h1 (<= 65536 (Char.toNat c)))
+  (omega)
+  (have h2 (< (Char.toNat c) 1114112))
+  (omega)
+  (rw [(CljCore.unutf16_surr _ _ h1 h2)])
+  (simp [ih CljCore.consO CljCore.char_ofNat_toNat]))
+
+(a/theorem CljCore.breakSlash_spec [cs :- (List Char)]
+  (forall [p :- (Prod (List Char) (List Char))]
+    (=> (= (Option (Prod (List Char) (List Char))) (CljCore.breakSlash cs) (Option.some (Prod (List Char) (List Char)) p))
+        (= (List Char) (List.append Char (Prod.fst p) (List.cons Char (Char.ofNat 47) (Prod.snd p))) cs)))
+  (induction cs)
+  (intro p h)
+  (simp [CljCore.breakSlash] at h)
+  (rename_i c r ih)
+  (intro p h)
+  (simp only [CljCore.breakSlash] at h)
+  (split at h)
+  (rename_i h47)
+  (simp only [Nat.beq_eq] at h47)
+  (cases h)
+  (have hc (= Char c (Char.ofNat 47)))
+  (rw [<- h47 CljCore.char_ofNat_toNat])
+  (simp [hc])
+  (cases hb (CljCore.breakSlash r))
+  (simp [hb CljCore.consFst] at h)
+  (rename_i q)
+  (simp [hb CljCore.consFst] at h)
+  (cases h)
+  (simp)
+  (exact (ih q hb)))
+
+(a/theorem CljCore.joinNs_splitNs [cs :- (List Char)]
+  (= (List Char) (CljCore.joinNs (Prod.fst (CljCore.splitNs cs)) (Prod.snd (CljCore.splitNs cs))) cs)
+  (simp only [CljCore.splitNs])
+  (cases hb (CljCore.breakSlash cs))
+  (simp [CljCore.joinNs])
+  (rename_i q)
+  (simp only [])
+  (split)
+  (simp [CljCore.joinNs])
+  (simp [CljCore.joinNs])
+  (exact (CljCore.breakSlash_spec cs q hb)))
+
+(a/theorem CljCore.nsOf_nsUnits [n :- (Option (List Char))]
+  (= (Option (Option (List Char))) (CljCore.nsOf (CljCore.nsUnits n)) (Option.some (Option (List Char)) n))
+  (cases n)
+  (all_goals (simp [CljCore.nsOf CljCore.nsUnits CljCore.unutf16_utf16])))
+
+(a/theorem CljCore.qualOf_split [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)), s :- String]
+  (= (Option String)
+     (CljCore.qualOf (CljCore.nsUnits (Prod.fst (CljCore.splitNs (String.toList s))))
+                     (CljCore.utf16 (Prod.snd (CljCore.splitNs (String.toList s)))))
+     (Option.some String s))
+  (simp [CljCore.qualOf CljCore.nsOf_nsUnits CljCore.unutf16_utf16 CljCore.joinNs_splitNs hstr]))
+
+;; ── Round trip πM ∘ ιM ─────────────────────────────────────────────────────────────────────
+(a/theorem CljCore.atomM_nil []
+  (= (Option CljM.V) (CljCore.atomM CljCore.Atom.nil) (Option.some CljM.V CljM.V.vnil))
+  (simp [CljCore.atomM]))
+
+(a/theorem CljCore.atomM_bool [b :- Bool]
+  (= (Option CljM.V) (CljCore.atomM (CljCore.Atom.bool b)) (Option.some CljM.V (CljM.V.vbool b)))
+  (simp [CljCore.atomM]))
+
+;; A well-formed CljM.V in a position: 0 a value, 1 an item chain, 2 an entry chain. Chain cells
+;; only in chains, chains only under collections; no doubles (Lean's Float is opaque).
+(a/defn CljCore.wfM [mode :- Nat, x :- CljM.V] Bool
+  (match x
+    (CljM.V.vnil) true
+    (CljM.V.vbool b) (Nat.beq mode 0)
+    (CljM.V.vlong i) (Nat.beq mode 0)
+    (CljM.V.vdouble f) false
+    (CljM.V.vchar c) (Nat.beq mode 0)
+    (CljM.V.vstr s) (Nat.beq mode 0)
+    (CljM.V.vkw s) (Nat.beq mode 0)
+    (CljM.V.vsym s) (Nat.beq mode 0)
+    (CljM.V.vcons h t) (Bool.and (Nat.beq mode 1) (Bool.and (CljCore.wfM 0 h) (CljCore.wfM 1 t)))
+    (CljM.V.ventry k w r) (Bool.and (Nat.beq mode 2)
+                                    (Bool.and (CljCore.wfM 0 k) (Bool.and (CljCore.wfM 0 w) (CljCore.wfM 2 r))))
+    (CljM.V.vlist it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))
+    (CljM.V.vlseq o it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))
+    (CljM.V.vvec it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))
+    (CljM.V.vmap e) (Bool.and (Nat.beq mode 0) (CljCore.wfM 2 e))
+    (CljM.V.vset it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))))
+
+(a/theorem CljCore.atomM_intAtom [i :- Int]
+  (= (Option CljM.V) (CljCore.atomM (CljCore.intAtom i)) (Option.some CljM.V (CljM.V.vlong i)))
+  (cases h (CljM.inLong i))
+  (all_goals (simp [CljCore.intAtom CljCore.atomM h])))
+
+(a/theorem CljCore.atomM_char [c :- Char]
+  (= (Option CljM.V) (CljCore.atomM (CljCore.Atom.char (Char.toNat c))) (Option.some CljM.V (CljM.V.vchar c)))
+  (have hv (= Bool (CljCore.validChar (Char.toNat c)) true))
+  (have h (Or (< (Char.toNat c) 55296) (And (< 57343 (Char.toNat c)) (< (Char.toNat c) 1114112))))
+  (exact (CljCore.char_valid c))
+  (simp only [CljCore.validChar Bool.or_eq_true Bool.and_eq_true Nat.blt_eq])
+  (exact h)
+  (simp [CljCore.atomM hv CljCore.char_ofNat_toNat]))
+
+(a/theorem CljCore.atomM_str [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)), s :- String]
+  (= (Option CljM.V) (CljCore.atomM (CljCore.Atom.str (CljCore.strUnits s))) (Option.some CljM.V (CljM.V.vstr s)))
+  (simp [CljCore.atomM CljCore.strOf CljCore.strUnits CljCore.unutf16_utf16 hstr CljCore.mapV]))
+
+(a/theorem CljCore.atomM_kw [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)), s :- String]
+  (= (Option CljM.V) (CljCore.atomM (CljCore.kwAtom s)) (Option.some CljM.V (CljM.V.vkw s)))
+  (simp [CljCore.kwAtom CljCore.atomM (CljCore.qualOf_split hstr s) CljCore.mapV]))
+
+(a/theorem CljCore.atomM_sym [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)), s :- String]
+  (= (Option CljM.V) (CljCore.atomM (CljCore.symAtom s)) (Option.some CljM.V (CljM.V.vsym s)))
+  (simp [CljCore.symAtom CljCore.atomM (CljCore.qualOf_split hstr s) CljCore.mapV]))
+
+(a/theorem CljCore.optMap_mapOrd [n :- Nat, c :- CljM.V]
+  (= (Option CljM.V) (CljCore.optMap (CljCore.mapOrd n) n (Option.some CljM.V c)) (Option.some CljM.V (CljM.V.vmap c)))
+  (cases h (Nat.ble n 8))
+  (all_goals (simp [CljCore.optMap CljCore.mapM CljCore.mapOrd h])))
+
+(a/theorem CljCore.collM_seqOrd [o :- Bool, c :- CljM.V]
+  (= CljM.V (CljCore.collM (CljCore.Kind.seq (CljCore.seqOrd o)) c) (CljM.V.vlseq o c))
+  (cases o)
+  (all_goals (simp [CljCore.collM CljCore.seqOrd])))
+
+(a/theorem CljCore.collM_list [c :- CljM.V] (= CljM.V (CljCore.collM CljCore.Kind.list c) (CljM.V.vlist c))
+  (simp [CljCore.collM]))
+(a/theorem CljCore.collM_vec [c :- CljM.V] (= CljM.V (CljCore.collM CljCore.Kind.vec c) (CljM.V.vvec c))
+  (simp [CljCore.collM]))
+(a/theorem CljCore.collM_set [c :- CljM.V] (= CljM.V (CljCore.collM CljCore.Kind.set c) (CljM.V.vset c))
+  (simp [CljCore.collM]))
+
+(a/theorem CljCore.piM_iotaM_all [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)), x :- CljM.V]
+  (And (=> (= Bool (CljCore.wfM 0 x) true) (= (Option CljM.V) (CljCore.piM (CljCore.iotaM x)) (Option.some CljM.V x)))
+       (And (=> (= Bool (CljCore.wfM 1 x) true)
+                (= (Option CljM.V) (CljCore.piMs (CljCore.items (CljCore.iotaM x))) (Option.some CljM.V x)))
+            (=> (= Bool (CljCore.wfM 2 x) true)
+                (= (Option CljM.V) (CljCore.piMes (CljCore.entries (CljCore.iotaM x))) (Option.some CljM.V x)))))
+  (induction x)
+  ;; The induction hypotheses are conjunctions; they are split first (simp_all cannot use an
+  ;; And of implications as a rewrite rule: Ansatz simp builds its proof as an application of
+  ;; the whole conjunction).
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vcons
+  (rename_i ih0 ih1)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (obtain [ih10 ih11 ih12] := ih1)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; ventry
+  (rename_i ih0 ih1 ih2)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (obtain [ih10 ih11 ih12] := ih1)
+  (obtain [ih20 ih21 ih22] := ih2)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vlist
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vlseq
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vvec
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vmap
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vset
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd]))
+
+;; ιM then πM is the identity on well-formed CljM values (strings by the hypothesis
+;; String.ofList ∘ String.toList = id, Lean's String.ofList_toList).
+(a/theorem CljCore.piM_iotaM [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)),
+                              x :- CljM.V, h :- (= Bool (CljCore.wfM 0 x) true)]
+  (= (Option CljM.V) (CljCore.piM (CljCore.iotaM x)) (Option.some CljM.V x))
+  (exact (And.left (CljCore.piM_iotaM_all hstr x) h)))
+
+;; ── Round trip πV ∘ ιV ─────────────────────────────────────────────────────────────────────
+
+;; No key of chain c is CljM.keq-equal to k (an undecided comparison counts as distinct, as
+;; CljM.dropKey has it).
+(a/defn CljCore.freshIn [k :- CljM.V, c :- CljM.V] Bool
+  (match c
+    (CljM.V.ventry k2 w r) (Bool.and (Bool.not (Option.getD Bool (CljM.keq k k2) false)) (CljCore.freshIn k r))
+    (CljM.V.vcons h t) (Bool.and (Bool.not (Option.getD Bool (CljM.keq k h) false)) (CljCore.freshIn k t))
+    _ true))
+
+;; No two keys (map entries) or items (set chains) of chain c are CljM.keq-equal.
+(a/defn CljCore.nodupC [c :- CljM.V] Bool
+  (match c
+    (CljM.V.ventry k w r) (Bool.and (CljCore.freshIn k r) (CljCore.nodupC r))
+    (CljM.V.vcons h t) (Bool.and (CljCore.freshIn h t) (CljCore.nodupC t))
+    _ true))
+
+;; A well-formed Value in a position: 0 a value, 1 an item chain, 2 an entry chain. Chain cells
+;; only in chains, chains only under vvec/vmap/vset; longs in range; maps of at most 8 entries
+;; and sets of at most 1 element (larger ones iterate in hash order, which CljM.toValue?
+;; refuses); no duplicate keys or set elements.
+(a/defn CljCore.wfV [mode :- Nat, v :- Value] Bool
+  (match v
+    (Value.vnil) true
+    (Value.vbool b) (Nat.beq mode 0)
+    (Value.vint i) (Bool.and (Nat.beq mode 0) (CljM.inLong i))
+    (Value.vstr s) (Nat.beq mode 0)
+    (Value.vkw s) (Nat.beq mode 0)
+    (Value.vcons h t) (Bool.and (Nat.beq mode 1) (Bool.and (CljCore.wfV 0 h) (CljCore.wfV 1 t)))
+    (Value.vvec it) (Bool.and (Nat.beq mode 0) (CljCore.wfV 1 it))
+    (Value.vmap e) (Bool.and (Nat.beq mode 0)
+                             (Bool.and (CljCore.wfV 2 e)
+                                       (Bool.and (Nat.ble (CljM.clen (CljM.ofV true e)) 8)
+                                                 (CljCore.nodupC (CljM.ofV true e)))))
+    (Value.ventry k w r) (Bool.and (Nat.beq mode 2)
+                                   (Bool.and (CljCore.wfV 0 k) (Bool.and (CljCore.wfV 0 w) (CljCore.wfV 2 r))))
+    (Value.vfloat f) (Nat.beq mode 0)
+    (Value.vset it) (Bool.and (Nat.beq mode 0)
+                              (Bool.and (CljCore.wfV 1 it)
+                                        (Bool.and (Nat.ble (CljM.clen (CljM.ofV true it)) 1)
+                                                  (CljCore.nodupC (CljM.ofV true it)))))))
+
+(a/theorem CljCore.dropKey_fresh [k :- CljM.V, c :- CljM.V]
+  (=> (= Bool (CljCore.freshIn k c) true) (= CljM.V (CljM.dropKey k c) c))
+  (induction c)
+  (all_goals (intro h))
+  (all_goals (simp_all [CljCore.freshIn CljM.dropKey])))
+
+(a/theorem CljCore.dedupe_nodup [c :- CljM.V]
+  (=> (= Bool (CljCore.nodupC c) true) (= CljM.V (CljM.dedupe c) c))
+  (induction c)
+  (all_goals (intro h))
+  (all_goals (simp_all [CljCore.nodupC CljM.dedupe CljCore.dropKey_fresh])))
+
+(a/theorem CljCore.piV_iotaV_all [v :- Value]
+  (And (=> (= Bool (CljCore.wfV 0 v) true) (= (Option Value) (CljM.toV false (CljM.ofV false v)) (Option.some Value v)))
+       (And (=> (= Bool (CljCore.wfV 1 v) true) (= (Option Value) (CljM.toV true (CljM.ofV true v)) (Option.some Value v)))
+            (=> (= Bool (CljCore.wfV 2 v) true) (= (Option Value) (CljM.toV true (CljM.ofV true v)) (Option.some Value v)))))
+  (induction v)
+  ;; split the conjunctive induction hypotheses first (see CljCore.piM_iotaM_all)
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  ;; vcons
+  (rename_i ih0 ih1)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (obtain [ih10 ih11 ih12] := ih1)
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  ;; vvec
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  ;; vmap
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  ;; ventry
+  (rename_i ih0 ih1 ih2)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (obtain [ih10 ih11 ih12] := ih1)
+  (obtain [ih20 ih21 ih22] := ih2)
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup])
+  ;; vset
+  (rename_i ih0)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (simp_all [CljCore.wfV CljM.ofV CljM.toV CljCore.dedupe_nodup]))
+
+;; ιV then πV is the identity on well-formed Values: the boundary codecs of a/foreign ^:model
+;; (CljM.ofValue, CljM.toValue?) are inverse there.
+(a/theorem CljCore.piV_iotaV [v :- Value, h :- (= Bool (CljCore.wfV 0 v) true)]
+  (= (Option Value) (CljCore.piV (CljCore.iotaV v)) (Option.some Value v))
+  (simp only [CljCore.piV CljCore.iotaV CljM.toValue? CljM.ofValue])
+  (exact (And.left (CljCore.piV_iotaV_all v) h)))
