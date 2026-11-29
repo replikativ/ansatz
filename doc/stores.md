@@ -2,8 +2,10 @@
 
 A store is published **per import**, never per ansatz release. Its identity is
 
-    <name>-<library tag>-f<store format>[-r<revision>]      e.g. mathlib-v4.33.1-f1
+    <name>-<library tag>-f<store format>[-r<revision>]      e.g. mathlib-v4.36.0-f3
 
+- **name** — the store's branch (`:branch` in its manifest, `mathlib`): the name `init!` resolves,
+  whatever directory the import was written to.
 - **library tag** — what was imported (`MATHLIB_TAG` in `scripts/setup-mathlib.sh`).
 - **store format** — `ansatz.store/write-format` is the format new imports emit;
   `ansatz.store/readable-formats` is the set this build reads. Fetch selects the highest

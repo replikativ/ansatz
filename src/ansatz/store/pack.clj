@@ -31,13 +31,19 @@
       (loop [] (let [r (.read in buf)] (when (pos? r) (.update md buf 0 r) (recur)))))
     (apply str (map #(format "%02x" %) (.digest md)))))
 
+(defn store-name
+  "The name a store is published and fetched under: its manifest's branch (`mathlib`), which is
+   what `init!` resolves, not the directory it was imported into (`mathlib-v4.36.0-f3`)."
+  [store-path manifest]
+  (or (:branch manifest) (.getName (io/file store-path))))
+
 (defn store-id
   "The published identity of the store at `store-path`: name, library tag and store format,
-   e.g. `mathlib-v4.33.1-f1`. `revision` marks a re-import of the same library and format."
+   e.g. `mathlib-v4.36.0-f3`. `revision` marks a re-import of the same library and format."
   ([store-path] (store-id store-path nil))
   ([store-path revision]
    (let [m (store/check-format! store-path)
-         nm (.getName (io/file store-path))
+         nm (store-name store-path m)
          tag (or (get-in m [:provenance :library/tag])
                  (throw (ex-info "store manifest has no :provenance :library/tag — re-run the setup script"
                                  {:store store-path})))]
@@ -63,7 +69,7 @@
                        {:file file :size (.length f) :sha256 (sha256-hex f) :files files})))
         descriptor (merge (select-keys m [:artifact/cohort :store/capabilities])
                           {:store/id id
-                           :store/name (.getName (io/file store-path))
+                           :store/name (store-name store-path m)
                            :store/format (:store/format m)
                            :library (:provenance m)
                            :provenance (:provenance m)

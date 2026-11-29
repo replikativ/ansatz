@@ -303,3 +303,17 @@
                                                  (keys requirements))))
                 (is (= path (fetch/ensure-store! "mathlib" :requirements requirements))))))
           (finally (.stop server 0)))))))
+
+(deftest a-versioned-import-directory-publishes-under-its-branch
+  (let [root (temp-dir)
+        src (str (io/file root "mathlib-v0.0.1-test-f3"))
+        artifacts (str (io/file root "artifacts"))]
+    (try
+      (.mkdirs (io/file src))
+      (make-store! src "mathlib")
+      (let [d (pack/pack! src artifacts)
+            id (str "mathlib-v0.0.1-test-f" store/store-format)]
+        (is (= id (:store/id d) (pack/store-id src)))
+        (is (= "mathlib" (:store/name d)))
+        (is (= ["mathlib"] (keys (edn/read-string (slurp (io/file artifacts id "index-entry.edn")))))))
+      (finally (delete-dir root)))))

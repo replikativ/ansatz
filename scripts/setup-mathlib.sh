@@ -36,8 +36,8 @@ DEFAULT_ROOT="${ANSATZ_STORE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/ansatz/st
 STORE_DIR="${1:-$DEFAULT_ROOT/mathlib}"
 PARENT_DIR="$(dirname "$PROJECT_DIR")"
 LIB_DIR="$PARENT_DIR/mathlib4"
-MATHLIB_TAG="${MATHLIB_TAG:-v4.33.1}"
-LEAN4EXPORT_TAG="${LEAN4EXPORT_TAG:-v4.33.0}"
+MATHLIB_TAG="${MATHLIB_TAG:-v4.36.0}"
+LEAN4EXPORT_TAG="${LEAN4EXPORT_TAG:-v4.36.0-rc1}"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/checkout-pinned.sh"
 

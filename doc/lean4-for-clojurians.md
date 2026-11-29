@@ -114,7 +114,7 @@ Both systems implement identical CIC:
 
 ### Lean 4 → Ansatz
 
-All 707,508 declarations of Mathlib v4.33.1 are imported via [lean4export](https://github.com/leanprover/lean4export) into Ansatz's store — which `(a/init! "mathlib")` downloads for you — and every one of them has been re-checked by Ansatz's kernel. When you write `(apply mul_le_of_le_one_left)` in Ansatz, you're applying a theorem proved in Mathlib and verified by the CIC kernel.
+All 739,167 declarations of Mathlib v4.36.0 are imported via [lean4export](https://github.com/leanprover/lean4export) into Ansatz's store — which `(a/init! "mathlib")` downloads for you — and every one of them has been re-checked by Ansatz's kernel. When you write `(apply mul_le_of_le_one_left)` in Ansatz, you're applying a theorem proved in Mathlib and verified by the CIC kernel.
 
 ### Ansatz → Lean 4
 
