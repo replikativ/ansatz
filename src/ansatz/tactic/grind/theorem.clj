@@ -135,6 +135,32 @@
           (action/fail! "definition equation inventory unavailable" {:hint hint}))
       [(named st nm)])))
 
+(defn activate-match-eqns
+  "Internalize.lean addMatchEqns (Config.matchEqs, `:match-eqs`, default true): the first application of a
+   `match` auxiliary function in the graph activates that matcher's equations as E-matching
+   theorems, whichever theorem or hypothesis introduced it. A definition's equation theorems
+   keep a `match` on a non-variable discriminant in their right-hand side (insertSorted.eq_2 :
+   insertSorted x (hd :: tl) = match x.ble hd with ...), so `grind [f]` needs no matcher hint.
+   The equations come from the env's :match-eqns inventory, which `grind` prepares on entry.
+   Lean activates the congruence form (Match.genMatchCongrEqns, HEq conclusions); this graph
+   has no HEq propagation, so the ordinary equations, which E-match modulo the graph, are used."
+  [branch]
+  (let [env (:env (:tc branch))
+        inventory (env/get-extension env :match-eqns {})]
+    (reduce (fn [branch [head apps]]
+              (let [nm (when (instance? ansatz.kernel.Name head) (name/->string head))]
+                (if (and nm (get-in branch [:config :match-eqs]) (contains? inventory nm)
+                         (not (contains? (:match-eqs-active branch) nm)))
+                  (let [gen (reduce min Long/MAX_VALUE
+                                    (keep #(:gen (eg/get-enode (:graph branch) %)) apps))
+                        gen (if (= gen Long/MAX_VALUE) 0 gen)]
+                    (-> branch
+                        (update :match-eqs-active (fnil conj #{}) nm)
+                        (update :theorems into (map #(assoc % :gen gen))
+                                (for-hint (:tc branch) (name/from-string nm)))))
+                  branch)))
+            branch (get-in branch [:graph :app-map]))))
+
 (defn- match-constraints [gs unknowns pat term choice max-gen]
   ;; EMatch.lean matchArg?/processMatch/processChoices: each nested argument is
   ;; its own matching constraint. Backtrack over its class, retaining the shared

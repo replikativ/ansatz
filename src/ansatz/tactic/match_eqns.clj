@@ -207,12 +207,12 @@
          (catch Exception _ nil)))
      (sort-by (comp - key) lctx))))
 
-(defn- prove-by-stuck-cases [type names guard-names higher-guard? extra-budget]
+(defn- prove-by-stuck-cases [env type names guard-names higher-guard? extra-budget]
   ;; Lean MatchEqs.proveCondEqThm repeatedly tries refl/contradiction, then
   ;; casesOnStuckLHS. This fallback follows that loop on the inductive locals
   ;; still present in the equality target; simp handles the resulting iota and
   ;; precedence-hypothesis reductions. Each proof is checked by the kernel.
-  (let [[ps _] (proof/start-proof @state/ansatz-env type)
+  (let [[ps _] (proof/start-proof env type)
         ps (basic/intros ps names)
         ;; Only split original discriminants. Splitting fields introduced by
         ;; `cases` repeats the same Nat branch indefinitely.
@@ -267,7 +267,7 @@
         (extract/verify ps)
         (extract/extract ps)))))
 
-(defn- prove-conditional-equation [type binders guards]
+(defn- prove-conditional-equation [env type binders guards]
   ;; Lean MatchEqs.proveCondEqThm tries reflexivity and contradiction, then
   ;; repeatedly splits stuck discriminants. The proof driver above follows
   ;; that shape and checks the extracted term with the kernel.
@@ -275,7 +275,7 @@
         guard-names (mapv #(symbol (nth names %))
                           (range (count binders) (+ (count binders) (count guards))))
         higher-guard? (some #(and (e/forall? %) (= "x" (e/forall-name %))) guards)]
-    (try (prove-by-stuck-cases type names guard-names higher-guard?
+    (try (prove-by-stuck-cases env type names guard-names higher-guard?
                                (apply max 0 (map nat-pattern-depth guards)))
          (catch Exception e
            (throw (ex-info "match-eqns: could not prove conditional equation"
@@ -336,14 +336,15 @@
   [st ty]
   (e/sort-level (red/whnf (:env st) (tc/infer-type st ty) (:lctx st))))
 
-(defn get-equations-for
-  "Generate matcher equations and a splitter on demand. Non-overlapping matchers
-   receive a transparent splitter alias."
-  [match-name]
-  (if-let [cached (get (env/get-extension @state/ansatz-env :match-eqns {}) match-name)]
-    cached
-    (let [env0 @state/ansatz-env
-          info (mtch/matcher-info env0 match-name)
+(defn realize-equations
+  "`env` with matcher `match-name`'s equations realized (Lean MatchEqs.lean getEquationsFor:
+   the splitter, eq_i, congr_eq_i, their equation inventory and the :match-eqns entry); `env`
+   itself when it already holds them. Pure: the equations are added to the given env only.
+   Non-overlapping matchers receive a transparent splitter alias."
+  [env0 match-name]
+  (if (get (env/get-extension env0 :match-eqns {}) match-name)
+    env0
+    (let [info (mtch/matcher-info env0 match-name)
           _ (when-not info (throw (ex-info "match-eqns: no MatcherInfo for matcher" {:name match-name})))
           ci (env/lookup! env0 (name/from-string match-name))
           lvls (vec (.levelParams ci))
@@ -411,7 +412,7 @@
                    proof-open (e/app* (e/const' (name/from-string "Eq.refl") [elim-lvl]) res-ty rhs)
                    eq-ty (close-foralls eq-ty-open binders)
                    eq-val (if (seq guards)
-                            (prove-conditional-equation eq-ty binders guards)
+                            (prove-conditional-equation env0 eq-ty binders guards)
                             (close-lambdas proof-open binders))
                    eq-name (str eq-base (inc i))]
                {:name eq-name :type eq-ty :value eq-val
@@ -482,72 +483,78 @@
               (when (and (instance? ansatz.kernel.KernelAbort ex) (re-find #"interrupted" (str (ex-message ex))))
                 (throw ex))
               nil))]
-    ;; Install (idempotent): add the splitter def + each eq_i theorem to the GLOBAL env.
-      (swap! state/ansatz-env
-             (fn [env]
-               (let [[env splitter-info]
-                     (cond
-                       (env/lookup env (name/from-string splitter-name))
-                       [env (mi/get-matcher-info-core? env splitter-name)]
+    ;; Install (idempotent): add the splitter def + each eq_i theorem to env0.
+      (let [env env0]
+        (let [[env splitter-info]
+              (cond
+                (env/lookup env (name/from-string splitter-name))
+                [env (mi/get-matcher-info-core? env splitter-name)]
 
-                       (and (mi/non-overlapping? info)
-                            (zero? (mi/get-num-discr-eqs info)))
-                       [(env/check-constant env (env/mk-def (name/from-string splitter-name)
-                                                            lvls mtype mconst :hints :abbrev))
-                        info]
+                (and (mi/non-overlapping? info)
+                     (zero? (mi/get-num-discr-eqs info)))
+                [(env/check-constant env (env/mk-def (name/from-string splitter-name)
+                                                     lvls mtype mconst :hints :abbrev))
+                 info]
 
-                       :else
-                       (let [{:keys [ctx input]} (match/input-from-matcher env match-name splitter-name)
-                             res (match/mk-matcher ctx (assoc input :is-splitter (:overlaps info)))]
-                         (when (seq (:counter-examples res))
-                           (throw (ex-info "Splitter is not exhaustive"
-                                           {:kind :match-splitter-error
-                                            :matcher match-name
-                                            :counter-examples (:counter-examples res)})))
-                         [(:env res) (:info res)]))]
-                 (let [env (reduce (fn [env {:keys [name type value]}]
-                                     (if (env/lookup env (ansatz.kernel.name/from-string name))
-                                       env
-                                       (env/check-constant env (env/mk-thm (ansatz.kernel.name/from-string name)
-                                                                           lvls type value))))
-                                   env results)
+                :else
+                (let [{:keys [ctx input]} (match/input-from-matcher env match-name splitter-name)
+                      res (match/mk-matcher ctx (assoc input :is-splitter (:overlaps info)))]
+                  (when (seq (:counter-examples res))
+                    (throw (ex-info "Splitter is not exhaustive"
+                                    {:kind :match-splitter-error
+                                     :matcher match-name
+                                     :counter-examples (:counter-examples res)})))
+                  [(:env res) (:info res)]))]
+          (let [env (reduce (fn [env {:keys [name type value]}]
+                              (if (env/lookup env (ansatz.kernel.name/from-string name))
+                                env
+                                (env/check-constant env (env/mk-thm (ansatz.kernel.name/from-string name)
+                                                                    lvls type value))))
+                            env results)
                        ;; congruence equations: checked after the equations they use. An
                        ;; existing declaration counts only if it is that theorem; one that fails
                        ;; to check is skipped (the ordinary equations do not depend on it)
-                       [env congr-names]
-                       (reduce (fn [[env names] {:keys [name type value]}]
-                                 (let [nm (ansatz.kernel.name/from-string name)]
-                                   (if-let [^ansatz.kernel.ConstantInfo old (env/lookup env nm)]
+                [env congr-names]
+                (reduce (fn [[env names] {:keys [name type value]}]
+                          (let [nm (ansatz.kernel.name/from-string name)]
+                            (if-let [^ansatz.kernel.ConstantInfo old (env/lookup env nm)]
                                      ;; (its universes compared positionally with ours)
-                                     [env (cond-> names (and (.isThm old) (= (count (.levelParams old)) (count lvls))
-                                                             (= (e/instantiate-level-params
-                                                                 (.type old) (zipmap (.levelParams old) (map lvl/param lvls)))
-                                                                type))
-                                                  (conj name))]
-                                     (try [(env/check-constant env (env/mk-thm nm lvls type value)) (conj names name)]
-                                          (catch Exception ex
+                              [env (cond-> names (and (.isThm old) (= (count (.levelParams old)) (count lvls))
+                                                      (= (e/instantiate-level-params
+                                                          (.type old) (zipmap (.levelParams old) (map lvl/param lvls)))
+                                                         type))
+                                           (conj name))]
+                              (try [(env/check-constant env (env/mk-thm nm lvls type value)) (conj names name)]
+                                   (catch Exception ex
                                             ;; an interrupted check is cancellation, not a skip
-                                            (when (and (instance? ansatz.kernel.KernelAbort ex)
-                                                       (re-find #"interrupted" (str (ex-message ex))))
-                                              (throw ex))
-                                            [env names])))))
-                               [env []] congr-results)]
+                                     (when (and (instance? ansatz.kernel.KernelAbort ex)
+                                                (re-find #"interrupted" (str (ex-message ex))))
+                                       (throw ex))
+                                     [env names])))))
+                        [env []] congr-results)]
                  ;; Make the equations available to simp by default (the matcher reduces in each
                  ;; split branch via eqᵢ — Lean's simpMatchTargetCore; we route it through simp's set).
-                   (let [env (reduce (fn [env {:keys [name]}]
-                                       (-> env
-                                           (env/update-extension :simp-lemmas #{} conj name)
-                                           (simp-sources/mark-local-registration name)))
-                                     env results)
-                         names (mapv (comp name/from-string :name) results)
-                         env (eqns/register-eqn-thms env match-name names [])]
-                     (env/update-extension env :match-eqns {} assoc match-name
-                                           {:eqn-names (mapv :name results)
-                                            :splitter-name splitter-name
-                                            :splitter-info splitter-info
-                                            :congr-eqn-names congr-names
-                                            :info info :levels lvls}))))))
-      (get (env/get-extension @state/ansatz-env :match-eqns {}) match-name))))
+            (let [env (reduce (fn [env {:keys [name]}]
+                                (-> env
+                                    (env/update-extension :simp-lemmas #{} conj name)
+                                    (simp-sources/mark-local-registration name)))
+                              env results)
+                  names (mapv (comp name/from-string :name) results)
+                  env (eqns/register-eqn-thms env match-name names [])]
+              (env/update-extension env :match-eqns {} assoc match-name
+                                    {:eqn-names (mapv :name results)
+                                     :splitter-name splitter-name
+                                     :splitter-info splitter-info
+                                     :congr-eqn-names congr-names
+                                     :info info :levels lvls}))))))))
+
+(defn get-equations-for
+  "Realize matcher `match-name`'s equations in the session env (realize-equations) and
+   return its :match-eqns entry."
+  [match-name]
+  (or (get (env/get-extension @state/ansatz-env :match-eqns {}) match-name)
+      (get (env/get-extension (swap! state/ansatz-env realize-equations match-name) :match-eqns {})
+           match-name)))
 
 ;; ── split-matcher: applyMatchSplitter ──
 ;; The splitter is the eliminator. We do `by-cases`
