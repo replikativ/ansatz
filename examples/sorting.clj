@@ -158,5 +158,6 @@
 (println "  1. Type-checked by the CIC kernel (same type theory as Lean 4)")
 (println "  2. Compiled to native Clojure (defrecord, flat calls, persistent lists)")
 (println "  3. Equipped with equation theorems for use in proofs")
-(println "  4. Termination-verified via fuel-based Nat.rec measures")
+(println "  4. Termination-checked: structural recursion, or a kernel-checked")
+(println "     :termination-by measure (WellFounded.fix) — merge sort is ^:partial (trusted)")
 (println "  5. Correctness properties formally proved (insertion sort preserves sortedness)")
