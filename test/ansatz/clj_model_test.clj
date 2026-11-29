@@ -393,7 +393,7 @@
         (is (= [2 1] (lit 1)) "a long")
         (is (= [3 9223372036854775808N] (lit 9223372036854775808N)) "out of range: a BigInt atom")
         (is (= [6 '(55357 56832)] (lit "😀")) "strings are UTF-16 units")
-        (is (= [7 '(97) '(98 47 99)] (lit :a/b/c)) "the namespace splits at the first /")
+        (is (= [7 '(97) '(98 47 99)] (lit (keyword "a/b/c"))) "the namespace splits at the first /")
         (is (= [7 nil '(47)] (lit (keyword "/"))) "the name / has no namespace")
         (is (= [4 (emb/float-bits -0.0)] (lit -0.0)) "a double is its bit pattern")
         (is (= nil (nth (iotaM (m/edn->cljv {1 2})) 1)) "a small map is an array map (Ord.ins)")
