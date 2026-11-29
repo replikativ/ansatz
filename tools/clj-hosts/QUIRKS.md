@@ -1,0 +1,101 @@
+# Clojure quirks register
+
+Behaviour the harness has found that a formal semantics must either model, leave as "no claim", or
+exclude. One row per quirk, with the probes that show it (ids in `results/matrix.md`) and how
+CljCore treats it (`doc/clj-core-design.md`).
+
+**Coverage is partial by design.** Clojure has no standard, and its hosts differ in many corners. We
+do not try to cover every edge case. Behaviour that is not listed here, and not specified in the
+model, is **no claim**: the model makes no promise, and no host result contradicts it. A row is added
+when a probe finds a new quirk. It is promoted from "no claim" to a modelled treatment only when a
+use needs it.
+
+Treatment values:
+
+- **Host**: a field of the `Host` record (per-dialect choice).
+- **Oracle**: an unspecified choice the semantics quantifies over.
+- **Model**: specified directly, the same on all hosts.
+- **No claim**: deliberately not specified (the model answers none).
+- **Host bug**: a dialect deviates from the others in a way that looks unintended. It is recorded,
+  not modelled, and only that host's profile is affected.
+- **Out of scope**: excluded from CljCore v1 (§1.6).
+
+Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.145 on node), nbb
+(1.6.215). "JVM" means clj-1.12, clj-1.13 and bb; "JS" means cljs and nbb.
+
+## Numbers
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| `(= 1 1.0)` is false on JVM, true on JS; numeric categories differ | JVM vs JS | `:num/*` | Host (tower) |
+| Long overflow throws on JVM; JS loses precision | JVM vs JS | `:ovf/*` | Host (tower) |
+| `(quot Long/MIN_VALUE -1)` and `(abs Long/MIN_VALUE)` return `MIN` silently on JVM, while `(- MIN)` and `(* MIN -1)` throw | JVM | `:minval/*` | Model (JVM tower), in the primitive table |
+| `/` gives a Ratio on JVM, a double on JS; cljs rejects Ratio literals at compile time, nbb reads `1/2` as `0.5` | JVM vs JS; cljs vs nbb | `:div/ratio`, `:big/ratio-literal` | Host (tower); Ratio out of scope in v1 |
+| JVM division by zero returns `##Inf` when a double literal is involved, throws only on a fully boxed call; bb always throws | clj vs bb | `:div0/*` | No claim (compiler path) |
+| `(let [x ##NaN] (= x x))` false on clj (primitive local), true on bb (boxed) | clj vs bb | `:nan/*` | No claim (compiler path) |
+| `(bigdec 1)` is `1M` on 1.12, `1.0M` on 1.13 | clj-1.12 vs 1.13 | `:lib/bigdec-long` | Out of scope (BigDecimal) |
+| nbb reads `-0.0` inside a fn body as `+0` | nbb | `cm :add/float` | Host bug |
+| Ill-typed arithmetic: `(+ "a" 1)` is `"a1"` on cljs, `(+ nil 1)` is `1` | JS | `:bad/*` | No claim |
+
+## Strings, characters, names
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| Strings count UTF-16 units: `(count "😀")` is 2; `subs` can split a surrogate pair | all | `:nb/*`, `:str/count-non-bmp` | Model (UTF-16) |
+| `seq`/`nth` of a string give chars on JVM, one-unit strings on JS; `\a` is `"a"` on cljs | JVM vs JS | `:nb/seq*`, `:char/*` | Host (`charIsStr`) |
+| `(keyword \a)` is nil on JVM, `:a` on cljs | JVM vs JS | `:name/keyword-of-char` | Host (`charIsStr`) |
+| `(keyword nil)` nil, `(keyword "")` `:`, `(keyword "" "a")` `:/a` (not `= :a`), `(symbol nil "a")` `a` | all | `:kwedge/*` | Model |
+| `split` with `#""` gives a leading `""` on cljs; `trim` removes NBSP on cljs only; `subs` out of range throws on JVM, clamps on cljs; `replace` with `"$0"` differs | JVM vs JS | `:str/*` | Host (library profile) |
+| `(str (map inc [1 2]))` prints `clojure.lang.LazySeq@402` on JVM | JVM | `:strof/lazy-seq` | No claim (printing) |
+| `(compare "a" "b")` magnitude: -31 on JVM, -1 on cljs; only the sign is shared | JVM vs JS | `:sorted/compare-magnitude` | Model (sign only); magnitude no claim |
+
+## Collections and order
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| Array maps iterate in insertion order up to 8 entries; clj-1.13 keeps keyword-keyed maps as array maps up to 64 | all; 1.13 | `:order/*`, `:hord/*` | Host (small-map rule, version-indexed) |
+| A 9+ entry map literal evaluates its values in hash order on 1.12/cljs/bb, in source order on 1.13 | 1.12 vs 1.13 | `:order/map-literal-9` | Oracle (`litOrder`), Host (1.13) |
+| Hash iteration order: deterministic within a run; equal hash maps and sets with distinct hashes iterate alike whatever the insertion order | all | `:hord/same-map-twice`, `:hord/*` | Oracle (function of the contents) |
+| Hash collisions keep insertion order (`"Aa"`/`"BB"` on all hosts; ints `0`/`2147483647` on JS) | all; JS | `:hord/str-collision-20`, `:hord/int-mod-collision-20` | Oracle (function of the value incl. insertion history) |
+| `(dissoc (assoc m k v) k)` iterates differently from `m` when the `assoc` promoted an array map | all (at the host's threshold) | `:hord/*` | Oracle + Host (small-map rule) |
+| Small sets (≤ 8) iterate in insertion order on cljs/nbb (array-map backed), never on JVM | JS | `:hord/set-kw-3-hash-set`, `:hord/set-kw-8-into` | Host |
+| Small set literals: cljs keeps JVM hash order (JVM reader), nbb builds them in insertion order | cljs vs nbb | `#{:a :b :c}` contract rows | Host |
+| Number hashes differ (`(hash 1)`: 1 on cljs, 1392991556 on JVM); string, keyword and symbol hashes agree | JVM vs JS | `:hash/*` | Host (number hash); otherwise Model |
+| `merge` on non-maps: `(merge [1] [2 3])`, `(merge {:a 1} [:b 2])`, `(merge nil :a)` changed in 1.13 (now as cljs) | 1.12 vs 1.13 | `:lib/*`, `cm :merge/any` | Host (version); CljM claims the 1.12 result (pin to 1.12 or answer none) |
+| `select-keys` on a non-map throws on 1.12, returns `{}` on 1.13 and cljs | 1.12 vs 1.13/cljs | `cm :select-keys/*` | Host (version) |
+| `(contains? '(1) 0)`, `(reduce max [])`, `(get [1 2] 1.5)` throw on JVM, return on cljs | JVM vs JS | `:err/*` | Host (library profile) |
+| `dissoc` of a record field keeps the record type on bb | bb | `:rec/dissoc-field` | Host bug; records out of scope in v1 |
+| `compare-and-set!` against an equal but distinct vector succeeds on cljs, fails on JVM | JVM vs JS | `:ident/atom-cas-equal-value` | Host (identity of data); no claim on data identity |
+| `(identical? :a :a)` true on JVM, false on cljs | JVM vs JS | `:ident/*` | No claim (identity of data) |
+
+## Evaluation
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| Function position and arguments evaluate left to right; `(hash-map k1 v1 k2 v2)` on cljs evaluates both keys before the values | all; cljs | `:order/hash-map-fn-args` | Model; Host (cljs `hash-map`) |
+| Every evaluation of `fn*` creates a fresh object; a fn is `=` only to itself; no host reuses closure-free fns | all | `:fnid/*`, `:eq/fn-identity`, `:ident/fn` | Model (activation stamps) |
+| A non-tail `recur` is rejected at compile time by clj and cljs; accepted by bb (throws ClassCastException) and nbb (returns `"[object Object]1"`) | SCI hosts | `:eval/recur-non-tail` | Model (static rejection, compiling hosts); Host bug (SCI) |
+| A wrong-arity `recur` loops forever on bb | bb | `:eval/recur-arity-mismatch` | Host bug |
+| `(nil 1)` is rejected at compile time by clj and cljs, thrown at run time by SCI | SCI hosts | `:err/call-nil` | Host (`staticReject`) |
+| `def` returns the var on JVM, the value on cljs | JVM vs cljs | `:eval/def-returns-var` | Host |
+| cljs compiles an undeclared var with only a warning and fails at run time; nbb rejects it at analysis time | cljs vs nbb | `:dyn/bound-fn`, `:state/future`, `:str/format`, `:big/bigdec` | Host |
+| cljs `case` on a grouped list constant emits a call and throws TypeError | cljs | `:case/list-test-vector-value` | Host bug |
+| A dynamic binding is not captured by a closure created inside `binding` | all | `:dyn/binding-not-captured` | Model |
+| Core macro expansions (`when`, `cond`, `->`) agree; syntax-quote expansion differs by reader | all; by reader | `:macro/*` | Model (expansions); reader out of scope in v1 (M3) |
+
+## Laziness and exceptions
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| Chunk size 32 everywhere (33 for `sequence` with a transducer, 1 for lists and `iterate`); zero-argument `(range)` is unchunked on JVM, chunked on cljs | all; JVM vs JS | `:chunk/*`, `:chunk/range-infinite` | Out of scope in v1 (eager under `quiet`); Host later |
+| Re-realizing a lazy seq whose thunk threw: JVM rethrows without rerunning, bb returns `()`, cljs reruns the thunk | three-way | `:lazyex/second-realization` | Out of scope in v1; no claim |
+| Built-in errors throw on all hosts in 28 of 34 probes; class and message differ | all | `:err/*` | Model (throws), class/message no claim; Host (exception taxonomy) |
+| `ex-info` with nil data: `ex-data` is `{}` on JVM, nil on cljs; `(throw 1)` throws the value on cljs | JVM vs JS | `:ex/ex-info-nil-data`, `:throw/any`, `:ex/throw-non-throwable` | Host (`throwAny`) |
+| Nested lazy `map` depth before a stack overflow differs (JVM compiler vs SCI) | clj vs bb | `:stack/nested-lazy` | No claim (resource limits) |
+
+## Missing functions
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| bb has no `println-str` | bb | — | Host (library table) |
+| `bound-fn`, `future`, `format`, `bigdec` are undeclared on cljs | cljs | `:dyn/bound-fn`, `:state/future`, `:str/format`, `:big/bigdec` | Host (library table) |

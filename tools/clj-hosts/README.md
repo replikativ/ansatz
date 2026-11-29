@@ -133,6 +133,9 @@ line per contract row. `results/results.edn` is the full data, one map per probe
 
 ## Findings (run of 2026-11-29)
 
+The quirks below are collected, one row each with their treatment in CljCore, in
+[QUIRKS.md](QUIRKS.md).
+
 Corpus: 3551 probes, 485 hand-written (6 files, one per section of the report's §3 tables) and
 3066 generated from the contract rows (183 CljM rows and 135 `a/defn` rows; one DSL row has an
 `Option Unit` parameter, which has no Clojure spelling, and is skipped). Each probe ran on all five
