@@ -3,32 +3,31 @@
    the classpath resource API, with separate checked and TRUST replay delays.
    Full Init remains optional: prefer its local PSS store, then checked streaming
    replay of its NDJSON export."
-  (:require [ansatz.export.parser :as parser]
-            [ansatz.kernel.env :as env]
-            [ansatz.kernel.name :as name]
-            [ansatz.tactic.instance :as instance]
+  (:require [ansatz.core :as core]
+            [ansatz.export.parser :as parser]
             [ansatz.export.replay :as replay]
             [ansatz.export.storage :as storage]
             [clojure.java.io :as io]))
 
-(defn with-instance-registry
-  "Attach Lean's bundled Init registry to a replayed Init test environment."
+(defn with-bundled-metadata
+  "Attach Lean's bundled Init metadata to a replayed Init test environment, as a `load-init!`
+   session does (core/with-bundled-metadata): attributes (reducibility, simp, classes, …),
+   matchers and the instance registry. Lean never has an environment without the attributes of
+   what it imports."
   [base]
-  (env/with-extension base :instances
-    (instance/load-bundled-instances
-     {:present? #(some? (env/lookup base (name/from-string %)))})))
+  (core/with-bundled-metadata base))
 
 (defn- store-env [store-dir branch]
   (when (.exists (java.io.File. store-dir))
     (some-> (try (storage/load-env (storage/open-store store-dir) branch)
                  (catch Throwable _ nil))
-            with-instance-registry)))
+            with-bundled-metadata)))
 
 (defn ndjson-env
   "Stream an optional export into a test environment with the bundled instance registry."
   [f]
   (when (.exists (java.io.File. f))
-    (with-instance-registry (:env (replay/replay-file-streaming f)))))
+    (with-bundled-metadata (:env (replay/replay-file-streaming f)))))
 
 (def init-full-ndjson-env
   "Full Init streamed from the optional export, shared by tests exercising that fixture."
@@ -54,7 +53,7 @@
   (parser/with-parser-state
     (parser/parse-ndjson-string @bundled-init-text)
     (fn [parsed]
-      (with-instance-registry
+      (with-bundled-metadata
         (:env (replay/replay (:decls parsed) :verify? verify? :stop-on-error? true))))))
 
 (def bundled-init-env

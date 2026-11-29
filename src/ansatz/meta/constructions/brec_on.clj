@@ -67,8 +67,8 @@
                                     (u/mk-lambda-fvars ctx ys (e/sort' rlvl)))) motives)
                            (map #(build-below-minor-premise ctx rlvl motives (u/infer-type ctx %)) minors)
                            ism))]
-    (u/add-definition env ctx below-name (vec (.levelParams rec))
-                      (vec (concat params motives ism)) (e/sort' rlvl) val)))
+    (u/add-reducible-definition env ctx below-name (vec (.levelParams rec))
+                                (vec (concat params motives ism)) (e/sort' rlvl) val)))
 
 (defn build-brec-on-minor-premise [ctx rlvl motives belows fs minor-type]
   (let [[args t] (u/forall-telescope ctx minor-type)]
@@ -111,10 +111,10 @@
         vs (vec (concat params motives ism fs))
         ma (u/app (nth motives idx) ism) ba (u/app (nth belows idx) ism)
         go-name (str brec-name ".go")
-        env (u/add-definition env ctx go-name (vec (.levelParams rec)) vs (mk-pprod ctx ma ba) go-val)
+        env (u/add-reducible-definition env ctx go-name (vec (.levelParams rec)) vs (mk-pprod ctx ma ba) go-val)
         _ (u/set-env! ctx env)
         go-app (u/app (u/const' go-name ls) vs)
-        env (u/add-definition env ctx brec-name (vec (.levelParams rec)) vs ma (proj ctx 0 go-app))
+        env (u/add-reducible-definition env ctx brec-name (vec (.levelParams rec)) vs ma (proj ctx 0 go-app))
         _ (u/set-env! ctx env)
         lhs (u/app (u/const' brec-name ls) vs)
         rhs (u/app (nth fs idx) (conj ism (proj ctx 1 go-app)))

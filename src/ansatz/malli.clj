@@ -28,6 +28,7 @@
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.name :as name]
+            [ansatz.meta :as meta]
             [ansatz.kernel.tc :as tc]))
 
 (defn- nm [s] (name/from-string s))
@@ -94,8 +95,10 @@
                            (let [proj-name (nm (str tname "." f))
                                  pv (e/lam "self" ind (e/proj kname idx (e/bvar 0)) :default)
                                  pt (tc/infer-type (tc/mk-tc-state acc-env) pv)]
-                             (env/check-constant acc-env
-                                                 (env/mk-def proj-name [] pt pv :hints :abbrev))))
+                             ;; a structure projection: reducible (Lean mkProjections)
+                             (-> (env/check-constant acc-env
+                                                     (env/mk-def proj-name [] pt pv :hints :abbrev))
+                                 (meta/set-reducible proj-name))))
                          env1 (map-indexed vector entries))]
         (reset! (deref (requiring-resolve 'ansatz.core/ansatz-env)) env2)
         (swap! (deref (requiring-resolve 'ansatz.core/structure-registry))

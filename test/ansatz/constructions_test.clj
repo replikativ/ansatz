@@ -27,7 +27,7 @@
   (delay
     (with-open [in (GZIPInputStream. (java.io.FileInputStream. "test-data/kernel-reference/constructions.ndjson.gz"))]
       (let [parsed (parser/parse-ndjson-string (slurp in))]
-        (try (test-env/with-instance-registry (:env (replay/replay (:decls parsed))))
+        (try (test-env/with-bundled-metadata (:env (replay/replay (:decls parsed))))
              (finally (.close ^java.io.Closeable (:exprs parsed))))))))
 
 (defn- lookup [env n] (env/lookup env (name/from-string n)))

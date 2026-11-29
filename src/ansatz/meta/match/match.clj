@@ -301,10 +301,16 @@
                 :proj (visit (e/proj-struct x)) nil))]
       (visit expr) @out)))
 
-(defn mk-matcher-aux-definition [ctx n type value info lps]
+(defn mk-matcher-aux-definition
+  "Lean v4.36.0 Match.lean mkMatcherAuxDefinition: the matcher is `instanceReducible` (instances
+   often contain `match`es that must unfold at `.instances` transparency) unless its name is
+   private. Lean's splitters are private (MatchEqs.lean getEquationsForImpl names them under
+   `mkPrivateName`), Ansatz's are not, so a splitter gets no status."
+  [ctx n type value info lps splitter?]
   (let [ci (u/mk-definition-val-inferring-unsafe (:env @ctx) n lps type value :abbrev)
         out (env/check-constant (:env @ctx) ci)]
-    (mi/add-matcher-info out n info)))
+    (cond-> (mi/add-matcher-info out n info)
+      (not splitter?) (u/set-reducibility-status n "instanceReducible"))))
 
 (defn input-from-matcher
   "Reconstruct MkMatcherInput from a matcher declaration, as Lean's
@@ -419,7 +425,7 @@
               value (u/mk-lambda-fvars ctx params value)
               pos (when-not (lvl/level-zero? gen) (.indexOf lps elim-name))
               info (mi/matcher-info (count params) nd alt-infos pos discr-infos (:overlaps @state))
-              out (mk-matcher-aux-definition ctx matcher-name type value info lps)
+              out (mk-matcher-aux-definition ctx matcher-name type value info lps is-splitter)
               levels (mapv #(if (= % elim-name) elim (lvl/param %)) lps)
               matcher (u/app (u/const' matcher-name levels) params)]
           {:matcher matcher :counter-examples [] :unused-alt-idxs unused

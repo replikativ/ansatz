@@ -4,7 +4,6 @@
    The kernel defeq backend has no transparency setting; head/arity filtering
    restricts comparisons as in Lean's keyed matching."
   (:require [ansatz.kernel.expr :as e]
-            [ansatz.kernel.env :as env]
             [ansatz.meta :as meta]))
 
 (defn- head-num-args [expr]
@@ -71,9 +70,5 @@
                          (visit-children expr offset))
                        (visit-children expr offset))
                      (visit-children expr offset)))]
-           (binding [meta/*transparency* transparency
-                     meta/*instance-name?* (or meta/*instance-name?*
-                                               (when (= transparency :instances)
-                                                 (into #{} (map :name)
-                                                       (mapcat val (env/get-extension (:env st) :instances {})))))]
+           (binding [meta/*transparency* transparency]
              (visit expr 0))))))))

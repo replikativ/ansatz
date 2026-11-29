@@ -30,9 +30,12 @@
    `classes`, and a registry of [class instance priority] rows in declaration order."
   [decls classes rows]
   (let [env (reduce (fn [en [n ty kind value lps]]
-                      (env/check-constant en (if (= kind :def)
-                                               (env/mk-def (nm n) (or lps []) ty value :hints :abbrev)
-                                               (env/mk-axiom (nm n) (or lps []) ty))))
+                      (if (= kind :def)
+                        ;; Lean's `abbrev`: the hint and the `@[reducible]` status
+                        (meta/set-reducible
+                         (env/check-constant en (env/mk-def (nm n) (or lps []) ty value :hints :abbrev))
+                         (nm n))
+                        (env/check-constant en (env/mk-axiom (nm n) (or lps []) ty))))
                     (base) decls)
         env (env/with-extension env :classes (into (env/get-extension env :classes #{}) classes))
         registry (inst/parse-instance-tsv (map (fn [[cl i p]] (str cl "\t" i "\t" (or p 1000))) rows))]

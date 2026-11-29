@@ -1355,13 +1355,9 @@
 
 (def ^:dynamic *transparency*
   "Lean's `TransparencyMode` for meta-layer unification: `:default` unfolds every definition;
-   `:instances` (instance synthesis) only reducible ones and instances (`*instance-name?*`).
-   Metavariable-free comparisons still go to the kernel, which unfolds everything."
+   `:instances` (instance synthesis) only reducible and instance-reducible ones
+   (`can-unfold-default?`)."
   :default)
-
-(def ^:dynamic *instance-name?*
-  "Under `:instances` transparency: which constants are instances (set by instance synthesis)."
-  nil)
 
 (declare whnf-at reducible-const? can-unfold-default?)
 
@@ -1374,7 +1370,7 @@
             h (if (e/proj? h) (e/get-app-fn (e/proj-struct h)) h)]
         (and (e/const? h)
              (let [n (e/const-name h)]
-               (can-unfold-default? env n *transparency* *instance-name?*))))))
+               (can-unfold-default? env n *transparency*))))))
 
 (defn- whnf-t
   "`whnf` at the current transparency."
@@ -1384,7 +1380,7 @@
   ;; unify with `Int.ofNat a` through `instNatCastInt`.
   (if (= *transparency* :default)
     (whnf mctx st x)
-    (whnf-at mctx st x *transparency* *instance-name?*)))
+    (whnf-at mctx st x *transparency*)))
 
 (defn- lazy-delta-def-eq
   "Lean's `lazyDeltaReduction` (Meta/ExprDefEq.lean): the two sides are applications of
@@ -1457,17 +1453,61 @@
         (.put ^java.util.concurrent.ConcurrentHashMap cache n (or info ::none))
         info))))
 
+(defn legacy-reducibility?
+  "Was this env's session prepared from an attribute corpus without reducibility rows (a store
+   imported before statuses were exported, or an export loaded without its attributes)? Such an
+   env cannot say what is reducible; it keeps the approximations that predate the metadata (see
+   `get-reducibility-status` and `closed-defeq-at-transparency`). Set by the session loader
+   (core/prepare-proof-session), never inferred from an empty table: Lean always has one."
+  [env]
+  (boolean (env/get-extension env :reducibility-legacy false)))
+
+(def ^:private ^java.util.WeakHashMap instance-name-sets (java.util.WeakHashMap.))
+
+(defn- registered-instance-names
+  "Names in the env's @[instance] registry (memoized per registry value)."
+  [env]
+  (let [idx (env/get-extension env :instances {})]
+    (locking instance-name-sets
+      (or (.get instance-name-sets idx)
+          (let [names (into #{} (comp (mapcat val) (map :name)) idx)]
+            (.put instance-name-sets idx names)
+            names)))))
+
+(defn- legacy-reducibility-status
+  "The pre-metadata approximation for a legacy store: an `abbrev`-hinted definition that is not a
+   class projection is reducible, a registered instance is instance-reducible."
+  [env n]
+  (cond
+    (when-let [ci (env/lookup env n)]
+      (and (= :abbrev (env/get-reducibility-hints ci))
+           (not (:from-class? (projection-fn-info env n)))))
+    "reducible"
+    (contains? (registered-instance-names env) n)
+    "instanceReducible"))
+
 (defn get-reducibility-status
-  "Lean 4.33.1 ReducibilityAttrs.lean:getReducibilityStatus. Imported metadata
-   overrides hints. Legacy stores and local declarations retain the abbrev/class
-   projection fallback; ordinary definitions default to semireducible."
+  "Lean v4.36.0 ReducibilityAttrs.lean:getReducibilityStatusCore: the status recorded in the
+   env's `:reducibility-status` extension (Lean's reducibilityCoreExt/reducibilityExtraExt),
+   `semireducible` when there is none. The kernel's `abbrev` hint is not a status: `abbrev`,
+   structure projections, `casesOn`/`recOn`/… and instances record theirs when they are
+   declared (`set-reducibility-status`), imported declarations carry the store's metadata
+   (a `legacy-reducibility?` store has none, and keeps its approximation)."
   [env n]
   (or (get (env/get-extension env :reducibility-status {}) (name/->string n))
-      (when-let [ci (env/lookup env n)]
-        (when (and (= :abbrev (env/get-reducibility-hints ci))
-                   (not (:from-class? (projection-fn-info env n))))
-          "reducible"))
+      (when (legacy-reducibility? env) (legacy-reducibility-status env n))
       "semireducible"))
+
+(defn set-reducibility-status
+  "Lean v4.36.0 ReducibilityAttrs.lean:setReducibilityStatus (global attribute): a NEW env
+   recording `status` (a ReducibilityStatus string) for the declaration `n`."
+  [env n status]
+  (env/update-extension env :reducibility-status {} assoc (name/->string n) status))
+
+(defn set-reducible
+  "Lean's `setReducibleAttribute`."
+  [env n]
+  (set-reducibility-status env n "reducible"))
 
 (defn reducible-const?
   "Lean 4.33.1 ReducibilityAttrs.lean:isReducible."
@@ -1475,21 +1515,16 @@
   (= "reducible" (get-reducibility-status env n)))
 
 (defn can-unfold-default?
-  "Lean 4.33.1 Meta/GetUnfoldableConst.lean:canUnfoldDefault. An instance
-   predicate is only a compatibility fallback for stores without status metadata."
-  ([env n mode] (can-unfold-default? env n mode nil))
-  ([env n mode instance-name?]
-   (let [status (get-reducibility-status env n)]
-     (case mode
-       :none false
-       :all true
-       :default (not= status "irreducible")
-       (or (= status "reducible")
-           (and (#{:instances :implicit} mode)
-                (or (= status "instanceReducible")
-                    (and (nil? (get (env/get-extension env :reducibility-status {}) (name/->string n)))
-                         instance-name? (instance-name? n))))
-           (and (= mode :implicit) (= status "implicitReducible")))))))
+  "Lean v4.36.0 Meta/GetUnfoldableConst.lean:canUnfoldDefault."
+  [env n mode]
+  (let [status (get-reducibility-status env n)]
+    (case mode
+      :none false
+      :all true
+      :default (not= status "irreducible")
+      (or (= status "reducible")
+          (and (#{:instances :implicit} mode) (= status "instanceReducible"))
+          (and (= mode :implicit) (= status "implicitReducible"))))))
 
 (declare whnf-at)
 
@@ -1506,7 +1541,7 @@
 (defn- unfold-proj-inst
   "Lean's `unfoldProjInst?` (WHNF.lean): at `.instances` or `.implicit` a class projection
    unfolds when its instance projection reduces at `.instances` (`instLENat.1` → `Nat.le`)."
-  [mctx st x instance-name?]
+  [mctx st x]
   (let [env (:env st)
         [h args] (e/get-app-fn-args x)]
     (when-let [{:keys [num-params idx]} (and (e/const? h) (projection-fn-info env (e/const-name h)))]
@@ -1514,7 +1549,7 @@
       ;; so an explicit irreducible status also blocks this special path.
       (when (and (> (count args) num-params)
                  (can-unfold-default? env (e/const-name h) :default))
-        (let [struct (whnf-at mctx st (nth args num-params) :instances instance-name?)
+        (let [struct (whnf-at mctx st (nth args num-params) :instances)
               [sh sargs] (e/get-app-fn-args struct)
               sci (when (e/const? sh) (env/lookup env (e/const-name sh)))]
           (when (and sci (env/ctor? sci))
@@ -1527,43 +1562,42 @@
    backward.whnf.reducibleClassField option. A reducible class field may reduce
    its instance projection at instances transparency; a stuck projection keeps
    the ordinary delta-beta result."
-  [mctx st x mode instance-name?]
+  [mctx st x mode]
   (let [env (:env st)
         unfolded (unfold-const-app env x)]
     (when unfolded
       (if (and (= mode :reducible)
                (:from-class? (projection-fn-info env (e/const-name (e/get-app-fn x)))))
-        (or (unfold-proj-inst mctx st x instance-name?) unfolded)
+        (or (unfold-proj-inst mctx st x) unfolded)
         unfolded))))
 
 (defn whnf-at
   "Lean's `whnf` at a restricted transparency: `whnfCore`, then unfold the head constant when the
    mode allows it, until nothing applies. `:none` is `whnfCore` alone; `:reducible` unfolds
    `reducible-const?` constants;
-   `:instances` additionally unfolds the instances accepted by `instance-name?` and class
-   projections of instances (`unfoldProjInst?`). `:implicit` also permits implicitReducible
-   definitions and uses the same instance-projection path."
-  ([mctx st expr mode] (whnf-at mctx st expr mode nil))
-  ([mctx st expr mode instance-name?]
-   (let [env (:env st)
-         opts {:infer-fn (fn [x] (infer-type mctx st x))
-               :is-def-eq-fn (fn [a b] (kernel-defeq-when-closed? mctx st a b))
-               ;; whnfCore reduces a projection's structure by whnf at the current transparency
-               ;; (`:none` is the DiscrTree's whnfCore, which runs under withReducible)
-               :proj-whnf-fn (fn [_ x] (whnf-at mctx st x (if (= mode :none) :reducible mode) instance-name?))}]
-     (loop [x (zonk-expr mctx expr) fuel 256]
-       (let [x (zonk-expr mctx (red/whnf-no-delta env x (:lctx st) opts))
-             h (e/get-app-fn x)]
-         (if (and (pos? fuel) (e/const? h))
-           (let [n (e/const-name h)
-                 x' (cond
-                      (= mode :none) nil
-                      (can-unfold-default? env n mode instance-name?)
-                      (unfold-default mctx st x mode instance-name?)
-                      ;; Lean 4.33.1 WHNF.lean:unfoldProjInstWhenInstances?.
-                      (#{:instances :implicit} mode) (unfold-proj-inst mctx st x instance-name?))]
-             (if x' (recur x' (dec fuel)) x))
-           x))))))
+   `:instances` additionally unfolds instance-reducible definitions and class projections of
+   instances (`unfoldProjInst?`). `:implicit` also permits implicitReducible definitions and
+   uses the same instance-projection path."
+  [mctx st expr mode]
+  (let [env (:env st)
+        opts {:infer-fn (fn [x] (infer-type mctx st x))
+              :is-def-eq-fn (fn [a b] (kernel-defeq-when-closed? mctx st a b))
+              ;; whnfCore reduces a projection's structure by whnf at the current transparency
+              ;; (`:none` is the DiscrTree's whnfCore, which runs under withReducible)
+              :proj-whnf-fn (fn [_ x] (whnf-at mctx st x (if (= mode :none) :reducible mode)))}]
+    (loop [x (zonk-expr mctx expr) fuel 256]
+      (let [x (zonk-expr mctx (red/whnf-no-delta env x (:lctx st) opts))
+            h (e/get-app-fn x)]
+        (if (and (pos? fuel) (e/const? h))
+          (let [n (e/const-name h)
+                x' (cond
+                     (= mode :none) nil
+                     (can-unfold-default? env n mode)
+                     (unfold-default mctx st x mode)
+                     ;; Lean 4.33.1 WHNF.lean:unfoldProjInstWhenInstances?.
+                     (#{:instances :implicit} mode) (unfold-proj-inst mctx st x))]
+            (if x' (recur x' (dec fuel)) x))
+          x)))))
 
 (defn- explicit-binder-infos
   "Binder infos of the first `n` parameters of `f`'s type (Lean's getFunInfo paramInfo)."
@@ -1734,19 +1768,10 @@
   "env → java Predicate<Name> (weak in the env)."
   (java.util.WeakHashMap.))
 
-(defn- registered-instance-pred
-  "Lean's `isInstance` from the env's @[instance] registry (`:instances`), for stores without
-   reducibility metadata (`can-unfold-default?`'s fallback)."
-  [env]
-  (let [names (delay (into #{} (comp (mapcat val) (map :name))
-                           (env/get-extension env :instances {})))]
-    (fn [n] (contains? @names n))))
-
 (defn- unfold-predicate
   "The names a closed comparison at a restricted transparency may unfold, as a memoizing java
    Predicate<Name>: `can-unfold-default?` at `.implicit` (reducible, instance-reducible,
-   implicit-reducible; an instance by the env's registry where the store has no reducibility
-   metadata), and matchers, which Lean's whnfCore reduces at every transparency (WHNF.lean
+   implicit-reducible), and matchers, which Lean's whnfCore reduces at every transparency (WHNF.lean
    whnfMatcher). `.implicit` for every restricted mode: Lean 4.33.1's isDefEqArgs raises the
    transparency of implicit and instance-implicit arguments to `.implicit` (withImplicitConfig),
    and the kernel's comparison cannot tell argument positions apart. An explicit argument may
@@ -1755,12 +1780,11 @@
   ^java.util.function.Predicate [env]
   (locking unfold-predicates
     (or (.get ^java.util.WeakHashMap unfold-predicates env)
-        (let [inst? (registered-instance-pred env)
-              matchers (env/get-extension env :matcher-info {})
+        (let [matchers (env/get-extension env :matcher-info {})
               memo (java.util.concurrent.ConcurrentHashMap.)
               decide (fn [n]
                        (let [s (name/->string n)]
-                         (boolean (or (can-unfold-default? env n :implicit inst?)
+                         (boolean (or (can-unfold-default? env n :implicit)
                                       ;; a class field (`LE.le α inst a b`) reduces when its
                                       ;; instance does: Lean's unfoldProjInst? at `.instances`
                                       (and (:from-class? (projection-fn-info env n))
@@ -1788,10 +1812,9 @@
    stack where Lean's reducible check fails at once."
   [mctx st a b]
   (if (or (#{:default :all} *transparency*)
-          ;; an environment without Lean's reducibility metadata (a bare test environment, a
-          ;; store imported without attributes) cannot say what is reducible (`outParam` would
-          ;; read as semireducible): it keeps the kernel's unrestricted comparison
-          (empty? (env/get-extension (:env st) :reducibility-status {})))
+          ;; a legacy store cannot say what is reducible (`outParam` would read as
+          ;; semireducible): it keeps the kernel's unrestricted comparison
+          (legacy-reducibility? (:env st)))
     (when (tc/is-def-eq st a b) mctx)
     (let [env (:env st)
           jtc (tc/java-tc-restricted st ::restricted (unfold-predicate env))]

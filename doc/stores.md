@@ -265,8 +265,12 @@ store formats 1, 2 and 3 remain readable. Older
 readers cannot consume the new attribute kind.
 
 Old stores remain readable but cannot recover attributes missing from their
-producer. They retain the legacy abbrev/class-projection and registered-instance
-fallback. To obtain exact status metadata, re-run `scripts/setup-mathlib.sh` with
+producer. A session whose attribute corpus has no `reducibility` rows (an old
+store, or `load-export!` without `:attrs`) is marked `:reducibility-legacy` and
+retains the legacy abbrev/class-projection and registered-instance
+approximation, and closed comparisons at a restricted transparency stay
+unrestricted (`ansatz.meta/legacy-reducibility?`). Every other environment reads
+statuses as Lean does: an absent entry is `semireducible`. To obtain exact status metadata, re-run `scripts/setup-mathlib.sh` with
 a new destination store directory. The script uses an `attrs-v2.ndjson.gz` cache
 name to avoid reusing an older dump. For manual imports, regenerate the attrs
 corpus with `scripts/dump_attrs.lean` in the matching Lean/Mathlib toolchain and
@@ -278,11 +282,14 @@ Bundled Init is regenerated as a complete candidate using
 --lean-root /path/to/leanprover--lean4---v4.33.1 --output /tmp/bundle-candidate`.
 Validate the candidate and promote all six resources and `bundle.edn` together;
 the manifest records the dumper input hash and new attrs resource hash.
-Ordinary ansatz definitions have the semireducible default; local abbrev hints
-retain their existing reducible interpretation. There is currently no general
-Lean-style declaration attribute surface for annotating an `a/defn`; adding one
-is a follow-up. Closed Meta comparisons still use the existing kernel shortcut;
-this metadata change does not alter that transparency policy.
+Ordinary ansatz definitions have the semireducible default. Declarations Ansatz
+generates record the status Lean gives them (`ansatz.meta/set-reducibility-status`):
+structure projections and the auxiliary constructions (`casesOn`, `recOn`,
+`below`, `brecOn`, `noConfusion`, `ctorElim`, …) are `reducible`, matchers and
+registered instances (`ansatz.tactic.instance/register-instance`) are
+`instanceReducible`; a kernel `abbrev` hint alone is not a status. There is
+currently no general Lean-style declaration attribute surface for annotating an
+`a/defn`; adding one is a follow-up.
 
 Reducibility rows and custom-eliminator rows can share the four-slot persisted
 attrs format. Reducibility uses a status string in slot three; induction/cases

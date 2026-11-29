@@ -6,7 +6,8 @@
             [ansatz.kernel.name :as name]
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.reduce :as red]
-            [ansatz.kernel.tc :as tc]))
+            [ansatz.kernel.tc :as tc]
+            [ansatz.meta :as meta]))
 
 (defn const' [n ls] (e/const' (name/from-string (str n)) ls))
 (defn app [f xs] (reduce e/app f xs))
@@ -94,6 +95,19 @@
 (defn add-definition [env ctx n lps xs t val]
   (when-not (identical? env (:env @ctx)) (set-env! ctx env))
   (env/check-constant env (mk-definition ctx n lps xs t val)))
+(defn set-reducibility-status
+  "Lean's `setReducibilityStatus` on the declaration `n` (a name or its string)."
+  [env n status]
+  (meta/set-reducibility-status env (name/from-string (str n)) status))
+(defn set-reducible
+  "Lean's `setReducibleAttribute`, which every auxiliary construction (`casesOn`, `recOn`,
+   `below`, `brecOn`, `noConfusion`, `ctorElim`, …) applies to the definition it adds."
+  [env n]
+  (set-reducibility-status env n "reducible"))
+(defn add-reducible-definition
+  "`add-definition`, then `setReducibleAttribute`."
+  [env ctx n lps xs t val]
+  (set-reducible (add-definition env ctx n lps xs t val) n))
 (defn prop-former? [ctx t]
   (let [[_ b] (forall-telescope ctx t)]
     (and (e/sort? b) (lvl/level-zero? (e/sort-level b)))))

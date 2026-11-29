@@ -18,8 +18,8 @@
    `getUnify` results, and so the order among instances of equal priority, depends on it.
 
    Deviations, forced by what the exported environment records:
-   - \"reducible\" is `ansatz.meta/reducible-const?` (abbrev hints minus class projections); a
-     `@[reducible] def` with regular hints is not unfolded.
+   - \"reducible\" is `ansatz.meta/reducible-const?`, the env's reducibility status (a legacy
+     store without statuses approximates it, see `ansatz.meta/legacy-reducibility?`).
    - the classes are the env's class extension plus the registries' classes (`mk-ctx`).
    - `ansatz.core/structure` gives class projections an explicit `self`; it is read as Lean's
      instance-implicit one (`class-self-position`).

@@ -74,6 +74,7 @@
       (env/check-constant (env/mk-def (name/from-string "SimpInv.E") [] (e/arrow nat (e/arrow nat prop))
                                       (e/lam "a" nat (e/lam "b" nat (eqn (e/bvar 1) (e/bvar 0)) :default) :default)
                                       :hints :abbrev))
+      (meta/set-reducible (name/from-string "SimpInv.E"))
       (ax "SimpInv.e_ab" (e/app* (c "SimpInv.E") (c "SimpInv.a") (c "SimpInv.b")))
       ;; ∀ x, x = x: Lean's checkBadRewrite rejects it
       (ax "SimpInv.refl_all" (e/forall' "x" nat (eqn (e/bvar 0) (e/bvar 0)) :default))
@@ -113,18 +114,20 @@
       (env/check-constant (env/mk-def (name/from-string "SimpInv.idM") [] (e/arrow nat nat)
                                       (e/mdata {} (e/lam "x" nat (e/bvar 0) :default))
                                       :hints :abbrev))
+      (meta/set-reducible (name/from-string "SimpInv.idM"))
       (ax "SimpInv.idM_eq" (e/forall' "x" nat (eqn (e/app (c "SimpInv.idM") (e/bvar 0)) (e/bvar 0)) :default))
       ;; d0 x := x, d(i+1) x := di (di x) (reducible); dchain : ∀ x, d12 x = x, dchain17 for d17
       ((fn [env]
          (let [env (reduce (fn [env i]
-                             (env/check-constant
-                              env (env/mk-def (name/from-string (str "SimpInv.d" i)) [] (e/arrow nat nat)
-                                              (e/lam "x" nat (if (zero? i)
-                                                               (e/bvar 0)
-                                                               (let [p (c (str "SimpInv.d" (dec i)))]
-                                                                 (e/app p (e/app p (e/bvar 0)))))
-                                                     :default)
-                                              :hints :abbrev)))
+                             (-> (env/check-constant
+                                  env (env/mk-def (name/from-string (str "SimpInv.d" i)) [] (e/arrow nat nat)
+                                                  (e/lam "x" nat (if (zero? i)
+                                                                   (e/bvar 0)
+                                                                   (let [p (c (str "SimpInv.d" (dec i)))]
+                                                                     (e/app p (e/app p (e/bvar 0)))))
+                                                         :default)
+                                                  :hints :abbrev))
+                                 (meta/set-reducible (name/from-string (str "SimpInv.d" i)))))
                            env (range 18))]
            (-> env
                (ax "SimpInv.dchain" (e/forall' "x" nat (eqn (e/app (c "SimpInv.d12") (e/bvar 0)) (e/bvar 0)) :default))
@@ -265,11 +268,16 @@
       (let [r (simp-with env [(inv "SimpInv.e_ab")] (c "SimpInv.b"))]
         (is (= (c "SimpInv.a") (:expr r)))
         (is (checks? env (c "SimpInv.b") r)))
-      (testing "also without any reducibility metadata (the abbrev hint decides)"
-        (let [bare (env/with-extension env :reducibility-status {})
-              r (simp-with bare [(inv "SimpInv.e_ab")] (c "SimpInv.b"))]
-          (is (= (c "SimpInv.a") (:expr r)))
-          (is (checks? bare (c "SimpInv.b") r)))))
+      (testing "without a status `E` is semireducible (Lean getReducibilityStatusCore): whnfR
+                does not unfold it, and the rule is a proposition rewritten to True"
+        (let [bare (env/with-extension env :reducibility-status {})]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Cannot be applied to a rule that rewrites to `True`"
+                                (simp-with bare [(inv "SimpInv.e_ab")] (c "SimpInv.b"))))
+          (testing "a legacy store (no statuses exported) keeps the abbrev-hint approximation"
+            (let [legacy (env/with-extension bare :reducibility-legacy true)
+                  r (simp-with legacy [(inv "SimpInv.e_ab")] (c "SimpInv.b"))]
+              (is (= (c "SimpInv.a") (:expr r)))
+              (is (checks? legacy (c "SimpInv.b") r)))))))
     (testing "a quantified conjunct keeps its binder: λ x. Eq.symm (h.1 x)"
       (let [rules (simp/make-simp-lemmas env [(inv "SimpInv.forall_and")])
             goal (e/app* (c "SimpInv.g") (c "SimpInv.x") (c "SimpInv.x"))

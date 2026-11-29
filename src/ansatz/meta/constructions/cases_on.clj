@@ -39,7 +39,7 @@
         major (u/local-decl ctx (e/forall-name major-type) (e/forall-type major-type) (e/forall-info major-type))
         fields (map #(e/proj (.name ind) % major) (range (.numFields ctor)))
         ys (vec (concat params [motive major minor]))]
-    (u/add-definition env ctx target (vec (.levelParams rec)) ys (e/app motive major) (u/app minor fields))))
+    (u/add-reducible-definition env ctx target (vec (.levelParams rec)) ys (e/app motive major) (u/app minor fields))))
 
 (defn mk-cases-on
   ([env n] (mk-cases-on env n (str n ".casesOn")))
@@ -93,4 +93,4 @@
          vs (vec (concat params [motive] ism (keep first processed)))
          val (u/app (u/const' (.name rec) ls)
                     (concat params motive-args (map second processed) ism))]
-     (u/add-definition env ctx target (vec (.levelParams rec)) vs body val))))
+     (u/add-reducible-definition env ctx target (vec (.levelParams rec)) vs body val))))

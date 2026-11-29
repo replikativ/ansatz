@@ -508,10 +508,9 @@
 
 (defn- reducible-whnf
   "`whnfR` for simp's theorem preprocessing (Lean `withSimpGlobalConfig`, reducible
-   transparency). meta/get-reducibility-status falls back to the `abbrev` hint when the env has no
-   reducibility metadata, so an abbreviation unfolds either way."
+   transparency)."
   [st x]
-  (try (meta/whnf-at meta/empty-context st x :reducible (constantly false))
+  (try (meta/whnf-at meta/empty-context st x :reducible)
        (catch clojure.lang.ExceptionInfo _ x)))
 
 (defn- simp-whnf-opts
@@ -834,8 +833,6 @@
   (some? (binding [meta/*transparency* :reducible]
            (meta/is-def-eq meta/empty-context st x y))))
 
-(declare registered-instance-names)
-
 (defn- instances-whnf
   "whnf at `.instances` transparency, for simp's own reductions of terms (a recursor's major
    premise, a `Decidable` instance): Lean's simp never reduces a term at default transparency.
@@ -843,12 +840,11 @@
    symbolic argument and a large literal (`Nat.sub n 9223372036854775807`) that is structural
    recursion on the literal, as deep as its value."
   [st x]
-  (let [env (:env st)]
-    (if (empty? (env/get-extension env :reducibility-status {}))
-      ;; no reducibility metadata to restrict by (see meta/closed-defeq-at-transparency)
-      (#'tc/cached-whnf st x)
-      (try (meta/whnf-at meta/empty-context st x :instances #(contains? (registered-instance-names env) %))
-           (catch clojure.lang.ExceptionInfo _ x)))))
+  (if (meta/legacy-reducibility? (:env st))
+    ;; a legacy store cannot say what is reducible (see meta/closed-defeq-at-transparency)
+    (#'tc/cached-whnf st x)
+    (try (meta/whnf-at meta/empty-context st x :instances)
+         (catch clojure.lang.ExceptionInfo _ x))))
 
 (defn- match-lemma
   "Try to match a simp lemma's LHS pattern against a target expression.
@@ -2081,8 +2077,7 @@
     (if-let [[_ k] (meta/nat-offset meta/empty-context x)]
       (when (pos? k) (env/lookup env nat-succ-name))
       (or (constructor-app st x)
-          (constructor-app st (try (meta/whnf-at meta/empty-context st x :instances
-                                                 #(contains? (registered-instance-names env) %))
+          (constructor-app st (try (meta/whnf-at meta/empty-context st x :instances)
                                    (catch clojure.lang.ExceptionInfo _ x)))))))
 
 (defn- try-reduce-ctor-eq
@@ -2322,19 +2317,6 @@
     "UInt8.ofNat" "UInt8.decEq" "UInt16.ofNat" "UInt16.decEq" "UInt32.ofNat" "UInt32.decEq"
     "UInt64.ofNat" "UInt64.decEq" "HMod.hMod" "Mod.mod"})
 
-(def ^:private ^java.util.WeakHashMap instance-name-sets (java.util.WeakHashMap.))
-
-(defn- registered-instance-names
-  "Names in the environment's @[instance] registry (memoized per registry value)."
-  [env]
-  (if-let [idx (env/get-extension env :instances nil)]
-    (locking instance-name-sets
-      (or (.get instance-name-sets idx)
-          (let [names (into #{} (comp (mapcat val) (map :name)) idx)]
-            (.put instance-name-sets idx names)
-            names)))
-    #{}))
-
 (defn- can-unfold-at-matcher?
   "Lean `canUnfoldAtMatcher` at instances transparency (Meta/WHNF.lean): reducible
    constants and instanceReducible definitions (Lean 4.33.1), and Lean's fixed list. Deviation: the
@@ -2343,8 +2325,7 @@
   (let [ci (env/lookup env const-name)]
     (boolean
      (and ci
-          (or (meta/can-unfold-default? env const-name :instances
-                                        #(contains? (registered-instance-names env) %))
+          (or (meta/can-unfold-default? env const-name :instances)
               ;; WHNF.lean:unfoldProjInst? unfolds a class field at default
               ;; transparency, then reduces its instance at instances transparency.
               ;; This matcher probe uses the reducer's raw projection path; its

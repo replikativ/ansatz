@@ -627,7 +627,7 @@
         registered? (fn [env n] (some #(= (name/from-string n) (:name %))
                                       (get (env/get-extension env :instances {}) (name/from-string "SizeOf"))))
         env (reduce (fn [env n] (if (and (has? n) (not (registered? env n)))
-                                  (instance/add-instance env (name/from-string n)) env))
+                                  (instance/register-instance env (name/from-string n)) env))
                     env ["instSizeOfNat" "Prod._sizeOf_inst" "List._sizeOf_inst"])
         un (name/from-string "u") U (lvl/param un)
         nat (e/const' (name/from-string "Nat") [])
@@ -652,7 +652,7 @@
                                         :default))))
         env (if (registered? env "instSizeOfDefault") env
                 ;; Init/Notation.lean: `low` = 100
-                (instance/add-instance env (name/from-string "instSizeOfDefault") :priority 100))
+                (instance/register-instance env (name/from-string "instSizeOfDefault") :priority 100))
         u1 (name/from-string "u_1") U1 (lvl/param u1)
         unit (e/const' (name/from-string "Unit") [])
         ;; instance [SizeOf α] : SizeOf (Unit → α) where sizeOf f := sizeOf (f ())
@@ -678,7 +678,7 @@
                                                :inst-implicit)
                                         :implicit))))
         env (if (registered? env "instSizeOfForallUnit") env
-                (instance/add-instance env (name/from-string "instSizeOfForallUnit")))]
+                (instance/register-instance env (name/from-string "instSizeOfForallUnit")))]
     ;; Lean's Init generates these types' instances (Init/SizeOf.lean and the inductive
     ;; compiler); a smaller tier may omit them, and synthesis would then pick the zero default
     ;; however a later declaration happened to be ordered
@@ -698,7 +698,7 @@
    Installed in one env update, or not at all: an unsupported shape (an indexed, mutual or
    reflexive nested container) is a no-op,
    a failure is reported in verbose mode and leaves the env unchanged. Not carried over from
-   Lean: the `grind =` attribute on the specs and the instance's `instance_reducible` status.
+   Lean: the `grind =` attribute on the specs.
    Declarations an older Ansatz generated under these names are left as they are (an existing
    `_sizeOf_inst` makes the type ineligible); Malli-generated types do not call this hook."
   [ind-name-str]

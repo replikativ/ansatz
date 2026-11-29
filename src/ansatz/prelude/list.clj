@@ -184,7 +184,9 @@
                                   (= S
                                      (wsum (List.map X S g (List.foldl (List X) X (fn [acc :- (List X) x :- X] (List.cons X x acc)) (List.nil X) l)))
                                      (wsum (List.map X S g l)))
-                                  (simp [foldl_cons_nil])
+                                  ;; rw, not simp: Init's simp set already turns `map g (reverse l)`
+                                  ;; into `reverse (map g l)` (List.map_reverse is @[simp])
+                                  (rw (foldl_cons_nil X l))
                                   (rw (List.map_reverse X S g l))
                                   (rw (wsum_reverse S hc (List.map X S g l)))))
       (catch Throwable _ nil)))
