@@ -144,6 +144,10 @@ hosts, twice per host.
 | contract | 3066 | 2716 | 315 | 35 | 0 | 0 |
 | all | 3551 | 3003 | 493 | 55 | 0 | 0 |
 
+The committed `results/` also include the 80 follow-up probes of `corpus/90-followups.cljc`
+(565 hand probes, 3631 in all; see "Follow-up probes" below). Adding them changed the class of
+no earlier probe.
+
 The splits of the non-common probes:
 - library (JVM hosts vs JS hosts): 398;
 - evaluator-js (nbb ≠ cljs): 98;
@@ -276,6 +280,46 @@ claim behind them are "unpredicted". Probe ids below refer to `results/matrix.md
 - **cljs `case` on a grouped list constant** (`(case x (quote (1 2)) …)`) emits a function
   call and throws TypeError (`:case/list-test-vector-value`). `def` returns the value, not
   the var, on cljs (`:eval/def-returns-var`).
+
+### Follow-up probes (`corpus/90-followups.cljc`)
+
+- **Non-BMP strings are UTF-16 on every host** (`:nb/*`): `(count "😀")` is 2, `(count "a😀b")`
+  is 4, `(subs "a😀b" 1 2)` is a lone high surrogate, the `length` of `"😀"` is 2;
+  `upper-case` and `str` leave the emoji unchanged. Only `seq`/`nth` differ (a char vs a
+  one-unit string). **CljM is sound on these inputs**: run through `ansatz.clj-check` it answers
+  none for `count`, `subs`, `seq`, `first`, `nth`, `vec`, `reverse`, `sort` and `upper-case` of a
+  non-BMP string (the `CljM.bmpL` guard; `upper-case` is ASCII-only), and agrees with Clojure
+  where it answers (`str`, `join`, `=`, `starts-with?`, `ends-with?`, `includes?`, `keyword`,
+  `name`).
+- **`Long/MIN_VALUE`** (`:minval/*`): on the JVM hosts `(quot MIN -1)` and `(abs MIN)` return
+  `MIN` silently, while `(- MIN)` and `(* MIN -1)` throw "long overflow"; `rem` and `mod` give 0.
+  The literal is a double on the JS hosts, so everything there returns `9.223372036854776E18`
+  (and `mod` gives `-0.0`). CljM has no `quot`/`abs`; its `-`, `*` and `dec` answer none at
+  `MIN`.
+- **Keyword/symbol constructors agree on all hosts** (`:kwedge/*`): `(keyword nil)` is nil,
+  `(keyword "")` is `:`, `(keyword nil "a")` is `:a`, `(keyword "" "a")` is `:/a` (namespace
+  `""`, not equal to `:a`), `(symbol nil "a")` is `a`, `name`/`namespace` of nil throw.
+- **No host reuses function objects** (`:fnid/*`): a closure-free inner `fn` yields a fresh,
+  non-`=` object per evaluation on all five hosts; only the same binding is `=` to itself.
+- **Equal maps and sets do not always iterate alike** (`:hord/*`). Iteration is deterministic
+  within a run (`:hord/same-map-twice`), and equal hash maps/sets of distinct hashes iterate
+  identically regardless of insertion order or build path (transient `into` vs `assoc`). But
+  insertion history shows through:
+  - array maps (all hosts up to 8 entries, clj-1.13 up to 64 keyword keys) iterate in
+    insertion order, so `(keys m1)` and `(keys m2)` differ;
+  - `(dissoc (assoc m k v) k)` returns a map that iterates differently from `m` when the
+    `assoc` promoted an array map to a hash map (8 entries on 1.12/bb/cljs, 64 keyword entries
+    on 1.13);
+  - cljs and nbb back a set of at most 8 elements with an array map: small sets iterate in
+    insertion order there (`:hord/set-kw-3-hash-set`, `:hord/set-kw-8-into`), never on the JVM;
+  - hash collisions keep insertion order on every host: `"Aa"` and `"BB"` share a hash, so two
+    equal 20-key maps or sets iterate differently (`:hord/str-collision-20`,
+    `:hord/set-str-collision`); on the JS hosts integers `0` and `2147483647` collide too
+    (`:hord/int-mod-collision-20`).
+
+  So an oracle that keys iteration order on the insertion history is needed (not just
+  over-approximate) for array maps, cljs small sets and colliding keys; for hash-ordered
+  collections without collisions the order is a function of the contents.
 
 ### For M1 (CljCore) and CljM
 

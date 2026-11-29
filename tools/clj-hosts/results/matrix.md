@@ -127,7 +127,7 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:dyn/with-redefs` | `[(with-redefs [probe-static 9] probe-static) probe-static]` | common | `[9 1]` | = | = | = | = |
 | `:dyn/late-binding-1` | `(probe-caller)` | common | `1` | = | = | = | = |
 | `:dyn/late-binding-2` | `(probe-caller)` | common | `2` | = | = | = | = |
-| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x3cbb19f1 "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
+| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x10c78b0a "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
 | `:dyn/bound-fn` (pred. H) | `(let [f (binding [*probe-dyn* 2] (bound-fn [] *probe-dyn*))] (f))` | host-dependent (evaluator-js) | `2` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `2` |
 | `:dyn/var-meta-dynamic` | `(boolean (:dynamic (meta (var *probe-dyn*))))` | common | `true` | = | = | = | = |
 | `:dyn/defonce` | `probe-once` | common | `1` | = | = | = | = |
@@ -714,3 +714,108 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:name/find-keyword` | `[(some? (find-keyword "probe-never-interned-kw-xyz")) (some? (find-keyword "a"))]` | host-dependent (evaluator-js, evaluator-jvm) | `[false true]` | = | `rejected: Could not resolve symbol: find-keyword` | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `rejected: Unable to resolve symbol: find-keyword` |
 | `:name/keyword-identical` (pred. U) | `(identical? (keyword "probe" "k") :probe/k)` | host-dependent (library) | `true` | = | = | `false` | = |
 | `:name/auto-gensym-sym` | `(symbol? (quote x#))` | common | `true` | = | = | = | = |
+
+## F1 non-BMP strings (CljM answers only on BMP strings) — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:nb/count-emoji` | `(count "😀")` | common | `2` | = | = | = | = |
+| `:nb/count-mixed` | `(count "a😀b")` | common | `4` | = | = | = | = |
+| `:nb/subs-mid` | `(subs "a😀b" 1 2)` | common | `"?"` | = | = | = | = |
+| `:nb/seq-emoji` (pred. H) | `(seq "😀")` | host-dependent (library) | `(\? \?)` | = | = | `("�" "�")` | = |
+| `:nb/nth-emoji` (pred. H) | `(nth "😀" 0)` | host-dependent (library) | `\?` | = | = | `"�"` | = |
+| `:nb/length-method` | `#?(:clj (.length "😀") :cljs (.-length "😀"))` | common | `2` | = | = | = | = |
+| `:nb/upper-case` | `(clojure.string/upper-case "😀")` | common | `"😀"` | = | = | = | = |
+| `:nb/upper-case-mixed` | `(clojure.string/upper-case "a😀b")` | common | `"A😀B"` | = | = | = | = |
+| `:nb/str` | `(str "😀")` | common | `"😀"` | = | = | = | = |
+| `:nb/str-roundtrip` | `(= (str "😀") "😀")` | common | `true` | = | = | = | = |
+| `:nb/count-seq-vs-count` | `[(count (seq "a😀b")) (count (vec "a😀b"))]` | common | `[4 4]` | = | = | = | = |
+
+## F2 Long/MIN_VALUE (cljs: the literal reads as a double) — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:minval/quot-lit` | `(quot -9223372036854775808 -1)` | host-dependent (library) | `-9223372036854775808` | = | = | `9223372036854776000` | = |
+| `:minval/quot-local` | `(let [x -9223372036854775808] (quot x -1))` | host-dependent (library) | `-9223372036854775808` | = | = | `9223372036854776000` | = |
+| `:minval/quot-boxed` | `((fn [x y] (quot x y)) (identity -9223372036854775808) (identity -1))` | host-dependent (library) | `-9223372036854775808` | = | = | `9223372036854776000` | = |
+| `:minval/rem-lit` | `(rem -9223372036854775808 -1)` | common | `0` | = | = | = | = |
+| `:minval/rem-boxed` | `((fn [x y] (rem x y)) (identity -9223372036854775808) (identity -1))` | common | `0` | = | = | = | = |
+| `:minval/mod-lit` | `(mod -9223372036854775808 -1)` | host-dependent (library) | `0` | = | = | `-0.0` | = |
+| `:minval/negate` | `(- -9223372036854775808)` | host-dependent (library) | `throws ArithmeticException: long overflow` | = | = | `9223372036854776000` | = |
+| `:minval/negate-boxed` | `((fn [x] (- x)) (identity -9223372036854775808))` | host-dependent (library) | `throws ArithmeticException: long overflow` | = | = | `9223372036854776000` | = |
+| `:minval/unchecked-negate` | `(unchecked-negate -9223372036854775808)` | host-dependent (library) | `-9223372036854775808` | = | = | `9223372036854776000` | = |
+| `:minval/mul-neg1` | `(* -9223372036854775808 -1)` | host-dependent (library) | `throws ArithmeticException: long overflow` | = | = | `9223372036854776000` | = |
+| `:minval/mul-neg1-boxed` | `((fn [x y] (* x y)) (identity -9223372036854775808) (identity -1))` | host-dependent (library) | `throws ArithmeticException: long overflow` | = | = | `9223372036854776000` | = |
+| `:minval/abs` | `(abs -9223372036854775808)` | host-dependent (library) | `-9223372036854775808` | = | = | `9223372036854776000` | = |
+| `:minval/sym` (pred. none) | `#?(:clj (= Long/MIN_VALUE -9223372036854775808) :cljs (= js/Number.MIN_SAFE_INTEGER -90071…` | common | `true` | = | = | = | = |
+
+## F3 keyword and symbol constructors — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:kwedge/keyword-nil` | `(keyword nil)` | common | `nil` | = | = | = | = |
+| `:kwedge/keyword-empty` | `(keyword "")` | common | `:` | = | = | = | = |
+| `:kwedge/keyword-empty-name` | `[(name (keyword "")) (namespace (keyword ""))]` | common | `["" nil]` | = | = | = | = |
+| `:kwedge/keyword-nil-ns` | `(keyword nil "a")` | common | `:a` | = | = | = | = |
+| `:kwedge/keyword-nil-ns-eq` | `[(= (keyword nil "a") :a) (namespace (keyword nil "a"))]` | common | `[true nil]` | = | = | = | = |
+| `:kwedge/keyword-empty-ns` | `[(keyword "" "a") (namespace (keyword "" "a")) (= (keyword "" "a") :a)]` | common | `[:/a "" false]` | = | = | = | = |
+| `:kwedge/symbol-nil-ns` | `(symbol nil "a")` | common | `a` | = | = | = | = |
+| `:kwedge/symbol-nil-ns-eq` | `[(= (symbol nil "a") (quote a)) (namespace (symbol nil "a"))]` | common | `[true nil]` | = | = | = | = |
+| `:kwedge/name-qualified` | `(name :a/b)` | common | `"b"` | = | = | = | = |
+| `:kwedge/namespace-simple` | `(namespace :a)` | common | `nil` | = | = | = | = |
+| `:kwedge/name-nil` | `(name nil)` | common | `throws NullPointerException: Cannot invoke "clojure.lang.Named.getName()" because "x" is …` | = | = | = | = |
+| `:kwedge/namespace-nil` | `(namespace nil)` | common | `throws NullPointerException: Cannot invoke "clojure.lang.Named.getNamespace()" because "x…` | = | = | = | = |
+
+## F4 function-object reuse for closure-free fn* — predicted U
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:fnid/inner-closure-free` | `(let [f (fn [] (fn [] 1))] (identical? (f) (f)))` | common | `false` | = | = | = | = |
+| `:fnid/inner-closure-free-eq` | `(let [f (fn [] (fn [] 1))] (= (f) (f)))` | common | `false` | = | = | = | = |
+| `:fnid/two-literals` | `(identical? (fn [] 1) (fn [] 1))` | common | `false` | = | = | = | = |
+| `:fnid/closures-equal` | `(let [mk (fn [x] (fn [] x))] (= (mk 1) (mk 1)))` | common | `false` | = | = | = | = |
+| `:fnid/mapv-collected` | `(let [fs (mapv (fn [_] (fn [] 1)) (range 3))] (apply = fs))` | common | `false` | = | = | = | = |
+| `:fnid/mapv-collected-identical` | `(let [fs (mapv (fn [_] (fn [] 1)) (range 3))] (identical? (nth fs 0) (nth fs 1)))` | common | `false` | = | = | = | = |
+| `:fnid/loop-collected` | `(loop [i 0 acc []] (if (< i 3) (recur (inc i) (conj acc (fn [] 1))) (apply = acc)))` | common | `false` | = | = | = | = |
+| `:fnid/same-binding` (pred. S) | `(let [f (fn [] 1)] (= f f))` | common | `true` | = | = | = | = |
+
+## F5 hash-order consistency (one host, one run) — predicted U
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:hord/same-map-twice` | `(let [m (into {} (map vector (range 20) (range 20)))] (= (seq m) (seq m)))` | common | `true` | = | = | = | = |
+| `:hord/array-map-2` | `(let [m1 {:a 1 :b 2} m2 {:b 2 :a 1}] [(= m1 m2) (= (keys m1) (keys m2))])` | common | `[true false]` | = | = | = | = |
+| `:hord/hash-map-fn-3` | `(let [m1 (hash-map :a 1 :b 2 :c 3) m2 (hash-map :c 3 :b 2 :a 1)] [(= m1 m2) (= (keys m1) (…` | common | `[true true]` | = | = | = | = |
+| `:hord/hash-map-fn-vs-into-3` | `(let [m1 (hash-map :a 1 :b 2 :c 3) m2 (into {} [[:a 1] [:b 2] [:c 3]])] [(= m1 m2) (= (key…` | common | `[true false]` | = | = | = | = |
+| `:hord/kw-8` | `(let [ks (map #(keyword (str "k" %)) (range 8)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (i…` | common | `[true false]` | = | = | = | = |
+| `:hord/kw-9` | `(let [ks (map #(keyword (str "k" %)) (range 9)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (i…` | version-dependent (jvm-version-only) | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-20` | `(let [ks (map #(keyword (str "k" %)) (range 20)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (…` | version-dependent (jvm-version-only) | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-64` | `(let [ks (map #(keyword (str "k" %)) (range 64)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (…` | version-dependent (jvm-version-only) | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-65` | `(let [ks (map #(keyword (str "k" %)) (range 65)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (…` | common | `[true true]` | = | = | = | = |
+| `:hord/kw-70` | `(let [ks (map #(keyword (str "k" %)) (range 70)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (…` | common | `[true true]` | = | = | = | = |
+| `:hord/kw-20-shuffled` | `(let [ks (map #(keyword (str "k" %)) (range 20)) p (concat (take-nth 2 ks) (take-nth 2 (re…` | version-dependent (jvm-version-only) | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-20-reduce-vs-into` | `(let [ks (map #(keyword (str "k" %)) (range 20)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (…` | common | `[true true]` | = | = | = | = |
+| `:hord/int-20` | `(let [ks (range 20) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (into {} (map (fn [k] [k 1]) (…` | common | `[true true]` | = | = | = | = |
+| `:hord/int-100` | `(let [ks (range 100) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (into {} (map (fn [k] [k 1]) …` | common | `[true true]` | = | = | = | = |
+| `:hord/str-20` | `(let [ks (map str (range 20)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (into {} (map (fn [k…` | common | `[true true]` | = | = | = | = |
+| `:hord/str-collision-20` | `(let [ks (concat ["Aa" "BB"] (map str (range 18))) m1 (into {} (map (fn [k] [k 1]) ks)) m2…` | common | `[true true false]` | = | = | = | = |
+| `:hord/int-mod-collision-20` | `(let [ks (concat [0 2147483647] (range 1 19)) m1 (into {} (map (fn [k] [k 1]) ks)) m2 (int…` | host-dependent (library) | `[false true true]` | = | = | `[true true false]` | = |
+| `:hord/assoc-dissoc-3` | `(let [m (into {} (map (fn [k] [k 1]) [:a :b :c]))] (= (seq (dissoc (assoc m :k 1) :k)) (se…` | common | `true` | = | = | = | = |
+| `:hord/assoc-dissoc-8` | `(let [m (into {} (map (fn [k] [(keyword (str "k" k)) 1]) (range 8)))] (= (seq (dissoc (ass…` | version-dependent (jvm-version-only) | `false` | `true` | `false` | = | = |
+| `:hord/assoc-dissoc-8-int` | `(let [m (into {} (map (fn [k] [k 1]) (range 8)))] (= (seq (dissoc (assoc m 100 1) 100)) (s…` | host-dependent (library) | `false` | = | = | `true` | = |
+| `:hord/assoc-dissoc-20` | `(let [m (into {} (map (fn [k] [(keyword (str "k" k)) 1]) (range 20)))] (= (seq (dissoc (as…` | common | `true` | = | = | = | = |
+| `:hord/assoc-dissoc-64` | `(let [m (into {} (map (fn [k] [(keyword (str "k" k)) 1]) (range 64)))] (= (seq (dissoc (as…` | version-dependent (jvm-version-only) | `true` | `false` | `true` | = | = |
+| `:hord/assoc-dissoc-int-20` | `(let [m (into {} (map vector (range 20) (range 20)))] (= (seq (dissoc (assoc m 100 1) 100)…` | common | `true` | = | = | = | = |
+| `:hord/assoc-dissoc-str-collision` | `(let [m (into {} (map (fn [k] [k 1]) (concat ["Aa"] (map str (range 18)))))] (= (seq (diss…` | common | `true` | = | = | = | = |
+| `:hord/dissoc-array-map-order` | `(let [m {:a 1 :b 2 :c 3}] [(vec (keys (dissoc m :a))) (vec (keys (assoc (dissoc m :a) :a 1…` | common | `[[:b :c] [:b :c :a]]` | = | = | = | = |
+| `:hord/set-kw-20` | `(let [ks (map #(keyword (str "k" %)) (range 20)) s1 (into #{} ks) s2 (into #{} (reverse ks…` | common | `[true true]` | = | = | = | = |
+| `:hord/set-kw-3-hash-set` | `(let [s1 (hash-set :a :b :c) s2 (hash-set :c :b :a)] [(= s1 s2) (= (seq s1) (seq s2))])` | host-dependent (library) | `[true true]` | = | = | `[true false]` | = |
+| `:hord/set-kw-8-into` | `(let [ks (map #(keyword (str "k" %)) (range 8)) s1 (into #{} ks) s2 (into #{} (reverse ks)…` | host-dependent (library) | `[true true]` | = | = | `[true false]` | = |
+| `:hord/set-kw-9-into` | `(let [ks (map #(keyword (str "k" %)) (range 9)) s1 (into #{} ks) s2 (into #{} (reverse ks)…` | common | `[true true]` | = | = | = | = |
+| `:hord/set-int-8-disj` | `(let [s (into #{} [7 3 5 1])] [(vec (disj (conj s 100) 100)) (vec s)])` | host-dependent (library) | `[[7 1 3 5] [7 1 3 5]]` | = | = | `[[7 3 5 1] [7 3 5 1]]` | = |
+| `:hord/set-kw-70` | `(let [ks (map #(keyword (str "k" %)) (range 70)) s1 (into #{} ks) s2 (into #{} (reverse ks…` | common | `[true true]` | = | = | = | = |
+| `:hord/set-int-20` | `(let [ks (range 20) s1 (into #{} ks) s2 (into #{} (reverse ks))] [(= s1 s2) (= (seq s1) (s…` | common | `[true true]` | = | = | = | = |
+| `:hord/set-str-collision` | `(let [ks (concat ["Aa" "BB"] (map str (range 18))) s1 (into #{} ks) s2 (into #{} (reverse …` | common | `[true false]` | = | = | = | = |
+| `:hord/set-int-mod-collision` | `(let [ks (concat [0 2147483647] (range 1 19)) s1 (into #{} ks) s2 (into #{} (reverse ks))]…` | host-dependent (library) | `[true true]` | = | = | `[true false]` | = |
+| `:hord/set-conj-disj` | `(let [s (into #{} (range 20))] (= (seq (disj (conj s 100) 100)) (seq s)))` | common | `true` | = | = | = | = |
+| `:hord/set-conj-disj-collision` | `(let [s (into #{} (concat ["Aa"] (map str (range 18))))] (= (seq (disj (conj s "BB") "BB")…` | common | `true` | = | = | = | = |

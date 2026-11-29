@@ -13,11 +13,11 @@
 
 ## Counts
 
-- all probes (3551): common 3003, host-dependent 493, version-dependent 55, nondeterministic 0, runner-error 0
-- hand probes (485): common 287, host-dependent 178, version-dependent 20, nondeterministic 0, runner-error 0
+- all probes (3631): common 3059, host-dependent 511, version-dependent 61, nondeterministic 0, runner-error 0
+- hand probes (565): common 343, host-dependent 196, version-dependent 26, nondeterministic 0, runner-error 0
 - contract instances (3066): common 2716, host-dependent 315, version-dependent 35, nondeterministic 0, runner-error 0
-- non-common probes by split: evaluator-js 98, evaluator-jvm 27, jvm-version-only 33, library 398
-- non-common probes by difference: char-vs-string 4, number-repr 52, rejected-on-some 30, seq-kind 18, throw-kind 2, timeout-on-some 1, value-vs-throws 195
+- non-common probes by split: evaluator-js 98, evaluator-jvm 27, jvm-version-only 39, library 416
+- non-common probes by difference: char-vs-string 4, number-repr 52, rejected-on-some 30, seq-kind 18, throw-kind 2, timeout-on-some 1, value-vs-throws 199
 
 ## Against the report's predicted tables (hand probes)
 
@@ -25,7 +25,7 @@ S predicted shared: `confirmed` if common, else `contradicted`. H predicted host
 `confirmed` if not common, `contradicted` if common. U predicted unspecified: `consistent` if
 not common, `not-observed` if all hosts agreed (U allows agreement).
 
-Verdicts: confirmed 297, consistent 33, contradicted 32, not-observed 36, unpredicted 87
+Verdicts: confirmed 319, consistent 45, contradicted 34, not-observed 67, unpredicted 100
 
 | section | predicted | probes | common | host-dep. | version-dep. | nondet. | verdicts |
 |---|---|---|---|---|---|---|---|
@@ -73,6 +73,11 @@ Verdicts: confirmed 297, consistent 33, contradicted 32, not-observed 36, unpred
 | 3.2 strings (UTF-16 on both hosts) | S | 23 | 14 | 9 | 0 | 0 | confirmed 7, unpredicted 16 |
 | 3.2 str and pr-str of values |  | 10 | 6 | 4 | 0 | 0 | unpredicted 10 |
 | 3.2 keywords and symbols |  | 12 | 8 | 4 | 0 | 0 | consistent 2, not-observed 1, unpredicted 9 |
+| F1 non-BMP strings (CljM answers only on BMP strings) | S | 11 | 9 | 2 | 0 | 0 | confirmed 11 |
+| F2 Long/MIN_VALUE (cljs: the literal reads as a double) | H | 13 | 3 | 10 | 0 | 0 | confirmed 10, contradicted 2, unpredicted 1 |
+| F3 keyword and symbol constructors |  | 12 | 12 | 0 | 0 | 0 | unpredicted 12 |
+| F4 function-object reuse for closure-free fn* | U | 8 | 8 | 0 | 0 | 0 | confirmed 1, not-observed 7 |
+| F5 hash-order consistency (one host, one run) | U | 36 | 24 | 6 | 6 | 0 | consistent 12, not-observed 24 |
 
 ### Contradicted predictions
 
@@ -110,6 +115,8 @@ Verdicts: confirmed 297, consistent 33, contradicted 32, not-observed 36, unpred
 | `:err/get-vector-float-index` | S | host-dependent (library) | `[(get [1 2] 1.5) (nth [1 2] 1.5)]` | `[nil 2]` | = | = | `[2 2]` | = |
 | `:err/reduce-empty-max` | S | host-dependent (library) | `(reduce max [])` | `throws ArityException: Wrong number of args (0) passed to: clojure.core/max` | = | = | `nil` | = |
 | `:err/merge-non-map` | S | version-dependent (evaluator-js) | `(merge {:a 1} [:b 2])` | `{:a 1, :b 2}` | `throws IllegalArgumentException: Don't know how to create ISeq from: clojure.lang.Keyword` | `{:a 1, :b 2}` | = | `throws #object[Error]: :b is not ISeqable` |
+| `:minval/rem-lit` | H | common | `(rem -9223372036854775808 -1)` | `0` | = | = | = | = |
+| `:minval/rem-boxed` | H | common | `((fn [x y] (rem x y)) (identity -9223372036854775808) (identity -1))` | `0` | = | = | = | = |
 
 ### Unspecified observed (version-dependent or nondeterministic), all corpora
 
@@ -170,3 +177,9 @@ Verdicts: confirmed 297, consistent 33, contradicted 32, not-observed 36, unpred
 | `:cm.shrink.merge/i3` | version-dependent (jvm-version-only) | `((fn [m] (vec (keys (merge {:z 0} m)))) (zipmap (map (fn [i] (keyword …` | `[:k8 :k5 :k7 :k9 :k6 :k0 :z :k3 :k4 :k1 :k2]` | `[:z :k0 :k1 :k2 :k3 :k4 :k5 :k6 :k7 :k8 :k9]` | `[:k8 :k5 :k7 :k9 :k6 :k0 :z :k3 :k4 :k1 :k2]` | = | = |
 | `:cm.shrink.merge/i4` | version-dependent (jvm-version-only) | `((fn [m] (vec (keys (merge {:z 0} m)))) (zipmap (map (fn [i] (keyword …` | `[:e :l :k :z :g :c :j :h :b :d :f :i :a]` | `[:z :a :b :c :d :e :f :g :h :i :j :k :l]` | `[:e :l :k :z :g :c :j :h :b :d :f :i :a]` | = | = |
 | `:cm.destr.fn/i5` | version-dependent (jvm-version-only) | `((fn [m] (map (fn [[k v]] [v k]) m)) (zipmap (map (fn [i] (keyword (st…` | `([8 :k8] [5 :k5] [7 :k7] [9 :k9] [6 :k6] [0 :k0] [3 :k3] [4 :k4] [1 :k1] [2 :k2])` | `([0 :k0] [1 :k1] [2 :k2] [3 :k3] [4 :k4] [5 :k5] [6 :k6] [7 :k7] [8 :k8] [9 :k9])` | `([8 :k8] [5 :k5] [7 :k7] [9 :k9] [6 :k6] [0 :k0] [3 :k3] [4 :k4] [1 :k1] [2 :k2])` | = | = |
+| `:hord/kw-9` | version-dependent (jvm-version-only) | `(let [ks (map #(keyword (str "k" %)) (range 9)) m1 (into {} (map (fn […` | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-20` | version-dependent (jvm-version-only) | `(let [ks (map #(keyword (str "k" %)) (range 20)) m1 (into {} (map (fn …` | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-64` | version-dependent (jvm-version-only) | `(let [ks (map #(keyword (str "k" %)) (range 64)) m1 (into {} (map (fn …` | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/kw-20-shuffled` | version-dependent (jvm-version-only) | `(let [ks (map #(keyword (str "k" %)) (range 20)) p (concat (take-nth 2…` | `[true true]` | `[true false]` | `[true true]` | = | = |
+| `:hord/assoc-dissoc-8` | version-dependent (jvm-version-only) | `(let [m (into {} (map (fn [k] [(keyword (str "k" k)) 1]) (range 8)))] …` | `false` | `true` | `false` | = | = |
+| `:hord/assoc-dissoc-64` | version-dependent (jvm-version-only) | `(let [m (into {} (map (fn [k] [(keyword (str "k" k)) 1]) (range 64)))]…` | `true` | `false` | `true` | = | = |
