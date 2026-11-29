@@ -15,7 +15,7 @@
 (def ^:private nat (e/const' (name/from-string "Nat") []))
 (def ^:private u1 (lvl/succ lvl/zero))
 (defn- nat-eq [a b] (e/app* (e/const' (name/from-string "Eq") [u1]) nat a b))
-(defn- fh [ps n] (some (fn [[id d]] (when (= n (:name d)) id)) (:lctx (proof/current-goal ps))))
+(defn- fh [ps n] (some (fn [[id d]] (when (= (str n) (str (:name d))) id)) (:lctx (proof/current-goal ps))))
 
 (deftest test-grind-transitivity
   (let [goal (e/forall' "a" nat (e/forall' "b" nat (e/forall' "c" nat

@@ -221,5 +221,5 @@
   [st term]
   (let [checker (TypeChecker. (:env st))]
     (doseq [[id decl] (sort-by key (:lctx st))]
-      (.addLocal checker (long id) (str (:name decl)) (:type decl)))
+      (.addLocal checker (long id) (:name decl) (:type decl)))
     (.check checker term)))

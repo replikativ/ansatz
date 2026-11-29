@@ -2367,13 +2367,13 @@
 (defn- strip-forall-binders
   "Strip leading forall binders from goal type, introducing fresh fvars.
    Returns [inner-type fvar-infos lctx'] where fvar-infos is a vec of
-   {:id fvar-id :name str :type Expr} in introduction order."
+   {:id fvar-id :name Name :type Expr} in introduction order."
   [st goal-type lctx]
   (loop [ty goal-type, lctx lctx, fvar-infos [], st st]
     (let [ty-whnf (#'tc/cached-whnf st ty)]
       (if (e/forall? ty-whnf)
         (let [fv-id (long (System/nanoTime))
-              binder-name (or (e/forall-name ty-whnf) "x")
+              binder-name (e/forall-name ty-whnf)
               ;; Use original ty's binder type when possible to preserve structure
               ;; (WHNF may unfold LE.le to Nat.le etc.)
               use-original (e/forall? ty)

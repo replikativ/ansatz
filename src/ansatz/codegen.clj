@@ -416,8 +416,9 @@
               self-sym (gensym "wf_")
               f-body-1 (when (e/lam? f-expr) (e/lam-body f-expr))
               f-body-2 (when (and f-body-1 (e/lam? f-body-1)) (e/lam-body f-body-1))
-              x-name (when (e/lam? f-expr) (or (e/lam-name f-expr) "x"))
-              ih-name (when (and f-body-1 (e/lam? f-body-1)) (or (e/lam-name f-body-1) "IH"))
+              ;; depth-unique binder names, as for every lambda (see the :lam case)
+              x-name (str "v" (count names))
+              ih-name (str "v" (inc (count names)))
               compiled-body (when f-body-2
                               (ansatz->clj env f-body-2
                                            (types/bind-type
@@ -1029,6 +1030,18 @@
           body (reduce (fn [f _] (list f nil)) major (range num-fields))]
       (reduce (fn [body arg] (list 'fn [arg] body)) body (reverse missing)))))
 
+(clojure.core/defn- let-local-name
+  "The Clojure local a let binds: its user name when that is a plain one-component name not
+   bound in scope and unlike the generated `vN`/`_N` (so emitted code stays readable and no
+   reference is captured), else the depth-unique name every lambda gets."
+  [n names]
+  (let [s (when (and (name/str-name? n) (name/anonymous? (name/name-prefix n))) (name/name-component n))]
+    (if (and s (re-matches #"[A-Za-z][A-Za-z0-9_\-?!*']*" s)
+             (not (re-matches #"v[0-9]+" s))
+             (not (some #{s} names)))
+      s
+      (str "v" (count names)))))
+
 (clojure.core/defn ansatz->clj
   "Compile Ansatz Expr to Clojure form for eval."
   [env expr names]
@@ -1443,9 +1456,7 @@
         (list (keyword (nth (:fields struct-info) idx)) struct-expr)
         ;; Fallback: nth on vector
         :else (list 'nth struct-expr idx)))
-    ;; A kernel let name may be a Name object (hygienic, not a symbol): use a depth-unique
-    ;; name then, as lambdas do.
-    (e/let? expr) (let [n (let [ln (e/let-name expr)] (if (string? ln) ln (str "v" (count names))))
+    (e/let? expr) (let [n (let-local-name (e/let-name expr) names)
                         value (e/let-value expr)
                         compiled (ansatz->clj env value names)
                         cc (cond

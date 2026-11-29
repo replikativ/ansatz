@@ -158,8 +158,9 @@ Limits of the check:
 - Lean's replay skips unsafe and partial constants. The writer lists them in
   `:non-safe`, and Lean does not check them.
 - `^:partial` functions are admitted as axioms, so they appear in `:axioms`.
-- Binder names stored as strings are written as one-component names, and
-  `let` is written with `nondep: false`. Neither affects checking.
+- `let` is written with `nondep: false`; it does not affect checking. (Binder names are
+  Lean `Name`s in the kernel — a binder spelled as a string is stored as the one-component
+  name — so they are written as they are.)
 
 Results on 2026-11-09:
 

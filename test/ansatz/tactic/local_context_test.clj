@@ -5,11 +5,13 @@
             [ansatz.config :as config]
             [ansatz.meta :as meta]
             [ansatz.kernel.expr :as e]
+            [ansatz.kernel.name :as name]
             [ansatz.kernel.reduce :as red]
             [ansatz.surface.elaborate :as elab]
             [ansatz.tactic.basic :as basic]
             [ansatz.tactic.extract :as extract]
-            [ansatz.tactic.proof :as proof]))
+            [ansatz.tactic.proof :as proof])
+  (:import [ansatz.kernel Name]))
 
 (use-fixtures :once
   (fn [t]
@@ -47,7 +49,7 @@
         [ps _] (proof/start-proof (a/env) ty)
         ;; Deliberately supply a hash map in scrambled insertion order.
         lctx (into {} (for [id [7 2 12 4 10 1 6 9 3 11 5 8]]
-                        [id {:id id :tag :local :name "h" :type ty}]))
+                        [id {:id id :tag :local :name (name/binder "h") :type ty}]))
         ps (-> ps (assoc :next-id 20)
                (update :meta-mctx meta/set-expr-mvar-lctx
                        (:id (proof/current-goal ps)) lctx))
@@ -56,7 +58,21 @@
     (is (= 12 (e/fvar-id (elab/elaborate-in-context (a/env) lctx 'h))))
     (is (= 12 (:id (red/find-from-user-name? (into (sorted-map-by >) lctx) 'h))))
     (is (= 12 (e/fvar-id (extract/extract ps'))))
-    (is (= 11 (:id (red/find-from-user-name? (assoc-in lctx [12 :inaccessible] true) 'h))))))
+    (is (= 11 (:id (red/find-from-user-name? (assoc-in lctx [12 :inaccessible] true) 'h))))
+    (testing "a user name is Lean's Name; the surface may spell it as a symbol or a string"
+      (is (= 12 (:id (red/find-from-user-name? lctx "h"))
+             (:id (red/find-from-user-name? lctx (name/binder 'h))))))))
+
+(deftest local-user-names-are-names
+  ;; Lean LocalDecl.userName : Name — locals the tactics and the elaborator add carry a Name.
+  (let [ty (elab/elaborate (a/env) '(forall [n :- Nat] (=> (= n n) (= n n))))
+        [ps _] (proof/start-proof (a/env) ty)
+        ps (-> ps (basic/intro "n") (basic/intro nil))
+        decls (vals (:lctx (proof/current-goal ps)))]
+    (is (every? #(instance? Name (:name %)) decls))
+    (is (= ["n" "x"] (map (comp str :name) decls)) "an anonymous binder is introduced as x")
+    (is (some? (red/find-from-user-name? (:lctx (proof/current-goal ps)) 'n))))
+  (is (instance? Name (:name (get (red/lctx-add-local {} 1 "h" (e/sort' ansatz.kernel.Level/ZERO_LEVEL)) 1)))))
 
 (deftest split-equations-require-explicit-naming
   (let [ty (elab/elaborate (a/env)

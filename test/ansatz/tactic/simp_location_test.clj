@@ -90,7 +90,7 @@
         [ps _] (proof/start-proof (a/env) type)
         ps (a/run-tactic ps '(intro P Q h1 h2))
         before (:lctx (proof/current-goal ps))
-        id-of (fn [lctx n] (first (for [[id d] lctx :when (= n (:name d))] id)))
+        id-of (fn [lctx n] (first (for [[id d] lctx :when (= (str n) (str (:name d)))] id)))
         h2 (id-of before "h2")
         q (id-of before "Q")
         ps (a/run-tactic ps '(dsimp at h1 h2))
@@ -105,7 +105,7 @@
         [ps _] (proof/start-proof (a/env) type)
         ps (a/run-tactic ps '(intro P h k))
         g (proof/current-goal ps)
-        id-of (fn [n] (first (for [[id d] (:lctx g) :when (= n (:name d))] id)))
+        id-of (fn [n] (first (for [[id d] (:lctx g) :when (= (str n) (str (:name d)))] id)))
         h (id-of "h")
         k (id-of "k")]
     (is (= [k] (simp/get-nondep-prop-hyps ps)))

@@ -486,8 +486,25 @@ public final class Expr {
     // (LeanExprKey.exprEquals) ignores binder names and info, and a cache may reject on
     // `hash(a) != hash(b)` only if equal terms always hash equal. Expr.equals (used by
     // intern/shareCommon, Lean's `expr_bi_map`) is the stricter predicate over the same hash.
+    /**
+     * A binder name as Lean's {@code Expr.lam/forallE/letE binderName : Name}. Every binder
+     * carries a {@link Name}: a Name is kept, a String is the atomic name of that one component
+     * (the surface spells binder names as strings and symbols — "x", "h.1" — and the export
+     * writer has always written them as one-component names), and null is
+     * {@code Name.anonymous}. Anything else is refused. The kernel's own rebuilds pass the Name
+     * they read, so they pay one instanceof test.
+     */
+    public static Name binderName(Object name) {
+        if (name instanceof Name) return (Name) name;
+        if (name == null) return Name.ANONYMOUS_NAME;
+        if (name instanceof String) return Name.mkStr(Name.ANONYMOUS_NAME, (String) name);
+        throw new IllegalArgumentException("a binder name must be a Name or a String, got "
+            + name.getClass().getName() + ": " + name);
+    }
+
     /** Lambda abstraction. */
     public static Expr lam(Object name, Expr type, Expr body, Object binderInfo) {
+        Name n = binderName(name);
         long bodyRange = body.bvarRange();
         long br = Math.max(type.bvarRange(), bodyRange > 0 ? bodyRange - 1 : 0);
         boolean fv = type.hasFVar() || body.hasFVar();
@@ -495,11 +512,12 @@ public final class Expr {
         boolean mv = type.hasMVar() || body.hasMVar();
         int h = (type.structuralHash() * 31 + body.structuralHash()) * 31 + LAM;
         long d = packData(br, h, fv, mv, lp);
-        return new Expr(LAM, d, name, type, body, binderInfo, 0);
+        return new Expr(LAM, d, n, type, body, binderInfo, 0);
     }
 
     /** Pi type / dependent function type. */
     public static Expr forall(Object name, Expr type, Expr body, Object binderInfo) {
+        Name n = binderName(name);
         long bodyRange = body.bvarRange();
         long br = Math.max(type.bvarRange(), bodyRange > 0 ? bodyRange - 1 : 0);
         boolean fv = type.hasFVar() || body.hasFVar();
@@ -507,7 +525,7 @@ public final class Expr {
         boolean mv = type.hasMVar() || body.hasMVar();
         int h = (type.structuralHash() * 31 + body.structuralHash()) * 31 + FORALL;
         long d = packData(br, h, fv, mv, lp);
-        return new Expr(FORALL, d, name, type, body, binderInfo, 0);
+        return new Expr(FORALL, d, n, type, body, binderInfo, 0);
     }
 
     /** Let binding with type annotation. */
@@ -520,6 +538,7 @@ public final class Expr {
      * Like Lean, the flag takes part in structural equality (expr_eq_fn) but not in the hash.
      */
     public static Expr mkLet(Object name, Expr type, Expr value, Expr body, boolean nondep) {
+        Name n = binderName(name);
         long bodyRange = body.bvarRange();
         long br = Math.max(Math.max(type.bvarRange(), value.bvarRange()),
                            bodyRange > 0 ? bodyRange - 1 : 0);
@@ -528,7 +547,7 @@ public final class Expr {
         boolean mv = type.hasMVar() || value.hasMVar() || body.hasMVar();
         int h = ((type.structuralHash() * 31 + value.structuralHash()) * 31 + body.structuralHash()) * 31 + LET;
         long d = packData(br, h, fv, mv, lp);
-        return new Expr(LET, d, name, type, value, body, nondep ? 1 : 0);
+        return new Expr(LET, d, n, type, value, body, nondep ? 1 : 0);
     }
 
     /** The `nondep` flag of a let. */

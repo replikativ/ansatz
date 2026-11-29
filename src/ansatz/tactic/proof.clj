@@ -442,7 +442,7 @@
    the target mentions earlier ones as free variables, which `pp` alone prints as ?fvN)."
   [lctx expr]
   (pp/pp (reduce (fn [x [id decl]]
-                   (if (and (:name decl) (e/has-fvar-flag x))
+                   (if (and (not (name/anonymous? (:name decl))) (e/has-fvar-flag x))
                      (e/instantiate1 (e/abstract1 x id) (e/const' (name/from-string (display-name decl)) []))
                      x))
                  expr lctx)))
@@ -456,7 +456,7 @@
   (let [lctx (:lctx goal)
         hyps (keep (fn [[id decl]]
                      (when (= :local (:tag decl))
-                       (str "  " (if (:name decl) (display-name decl) (str "?fv" id))
+                       (str "  " (if (name/anonymous? (:name decl)) (str "?fv" id) (display-name decl))
                             " : " (display-expr lctx (:type decl)))))
                    lctx)
         goal-str (display-expr lctx (:type goal))]

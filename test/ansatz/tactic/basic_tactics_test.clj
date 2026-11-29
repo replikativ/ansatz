@@ -26,7 +26,7 @@
 
 (defn- find-hyp [ps hyp-name]
   (let [g (proof/current-goal ps)]
-    (some (fn [[id d]] (when (= hyp-name (:name d)) id)) (:lctx g))))
+    (some (fn [[id d]] (when (= (str hyp-name) (str (:name d))) id)) (:lctx g))))
 
 (deftest test-apply-normalization-cache-respects-mvar-assignments
   (let [base (meta/add-expr-mvar-decl meta/empty-context 7001 nat {})
@@ -68,10 +68,10 @@
           ps (basic/intro ps)
           ps (basic/intro ps override)
           names (mapv :name (vals (:lctx (proof/current-goal ps))))]
-      (is (every? string? names))
-      (is (= #{"p" "h"} (set names)))
+      (is (every? #(instance? ansatz.kernel.Name %) names) "Lean's LocalDecl.userName : Name")
+      (is (= #{"p" "h"} (set (map str names))))
       (let [ps (-> ps (basic/revert (find-hyp ps "h")) basic/intro)]
-        (is (every? string? (map :name (vals (:lctx (proof/current-goal ps))))))
+        (is (every? #(instance? ansatz.kernel.Name %) (map :name (vals (:lctx (proof/current-goal ps))))))
         (is (not (e/has-fvar-flag (extract/verify (basic/exact-form ps 'h)))))))))
 
 (deftest test-exact-form-rejects-holes
@@ -238,7 +238,7 @@
           ps (basic/have-tac ps "k" (e/forall' "hp" p-expr p-expr :default))
           ps (basic/show ps 'p)
           current (proof/current-goal ps)]
-      (is (some (fn [[_ d]] (= "k" (:name d))) (:lctx current))
+      (is (some (fn [[_ d]] (= "k" (str (:name d)))) (:lctx current))
           "the body goal introduced by have should be focused")
       (let [ps (basic/assumption ps)
             ps (basic/intro ps "hp")
@@ -395,7 +395,7 @@
                                :default)
           [ps _] (proof/start-proof env goal-type)
           ps (-> ps (basic/intro "p") (basic/intro "hp") (basic/intro "hq"))
-          hq-id (some (fn [[id d]] (when (= "hq" (:name d)) id))
+          hq-id (some (fn [[id d]] (when (= "hq" (str (:name d))) id))
                       (:lctx (proof/current-goal ps)))
           ps (basic/constructor ps)
           n-goals (count (:goals ps))

@@ -7,7 +7,7 @@
    Name.anonymous is represented as Name/ANONYMOUS_NAME.
    Name.str as Name/mkStr.
    Name.num as Name/mkNum."
-  (:import [ansatz.kernel Name]))
+  (:import [ansatz.kernel Expr Name]))
 
 (defn anonymous [] Name/ANONYMOUS_NAME)
 
@@ -35,6 +35,14 @@
       1 (.str n)    ;; STR
       2 (.num n)    ;; NUM
       nil)))
+
+(defn binder
+  "A binder or local user name as Lean has it (`Expr.lam binderName : Name`,
+   `LocalDecl.userName : Name`). A Name is kept; a String or a symbol — how the surface and
+   tactic arguments spell one — is the atomic Name of that one component; nil is
+   Name.anonymous. Expr/binderName applies the same rule to every binder the kernel builds."
+  ^Name [x]
+  (Expr/binderName (if (symbol? x) (str x) x)))
 
 (defn ->string
   "Convert a Name to its dot-separated string representation."
@@ -142,3 +150,8 @@
       a-scoped? (modify-base a #(append-core % b))
       b-scoped? (modify-base b #(append-core a %))
       :else (append-core a b))))
+
+(defn append-after
+  "Lean Name.appendAfter: `suffix` after the base name (`h` → `h'`), macro scopes kept."
+  ^Name [^Name n ^String suffix]
+  (.appendAfter n suffix))

@@ -35,7 +35,7 @@
 (defn- local-id [ps local-name]
   (some (fn [[id d]]
           (when (and (= :local (:tag d))
-                     (= local-name (:name d)))
+                     (= (str local-name) (str (:name d))))
             id))
         (:lctx (proof/current-goal ps))))
 
@@ -358,7 +358,7 @@
           [ps _] (proof/start-proof (env/empty-env) goal-type)
           ps (basic/intros ps ["p" "q" "h" "hp"])
           goal (proof/current-goal ps)
-          h-id (some (fn [[id d]] (when (= "h" (:name d)) id)) (:lctx goal))
+          h-id (some (fn [[id d]] (when (= "h" (str (:name d))) id)) (:lctx goal))
           ps (basic/apply-tac ps (e/fvar h-id))
           ps (basic/assumption ps)]
       (assert-meta-extract-closes ps))))
@@ -373,7 +373,7 @@
           [ps _] (proof/start-proof (env/empty-env) goal-type)
           ps (basic/intros ps ["p" "h"])
           goal (proof/current-goal ps)
-          p-id (some (fn [[id d]] (when (= "p" (:name d)) id)) (:lctx goal))
+          p-id (some (fn [[id d]] (when (= "p" (str (:name d))) id)) (:lctx goal))
           ps (basic/have-tac ps "k" (e/fvar p-id))
           ps (basic/assumption ps)
           ps (basic/assumption ps)]
@@ -402,7 +402,7 @@
           [ps _] (proof/start-proof env goal-type)
           ps (basic/intro ps "b")
           goal (proof/current-goal ps)
-          b-id (some (fn [[id d]] (when (= "b" (:name d)) id)) (:lctx goal))
+          b-id (some (fn [[id d]] (when (= "b" (str (:name d))) id)) (:lctx goal))
           ps (basic/cases ps b-id)
           ps (basic/rfl ps)
           ps (basic/rfl ps)]

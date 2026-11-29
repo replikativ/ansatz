@@ -26,7 +26,7 @@
             [ansatz.tactic.default-instance :as default-instance]
             [ansatz.surface.diagnostics :as diagnostics]
             [ansatz.config :as config])
-  (:import [ansatz.kernel ConstantInfo Expr]))
+  (:import [ansatz.kernel ConstantInfo Expr Name]))
 
 (defn- tactic-error! [msg data]
   (throw (ex-info (str "Tactic error: " msg) (merge {:kind :tactic-error} data))))
@@ -34,11 +34,12 @@
 ;; Forward declarations for mutually-dependent tactics/helpers
 (declare by-cases-dec generalize unify-eq revert match-expr try-clear move-goals-to-front collect-fvar-ids induction-fvars-to-generalize)
 
-(defn- local-name [nm]
-  ;; Lean Meta/Tactic/Intro.lean introNImp stores a Name. Our lctx uses strings.
-  (let [nm (str (or nm "x"))]
-    (assert (string? nm))
-    nm))
+(defn- local-name
+  "The user Name a tactic gives a new local (Lean Meta/Tactic/Intro.lean introNImp stores a
+   Name): `nm` as name/binder takes it; an anonymous one is `x`."
+  [nm]
+  (let [n (name/binder nm)]
+    (if (name/anonymous? n) (name/binder "x") n)))
 
 (defn- add-local [lctx id nm type]
   (red/lctx-add-local lctx id (local-name nm) type))
@@ -750,7 +751,6 @@
        (if (and (e/forall? ty)
                 (not (apply-target-compatible? ps goal ty arg-mvars mvar-id-set)))
          (let [param-name (e/forall-name ty)
-               param-name (if (string? param-name) (name/mk-str (name/anonymous) param-name) param-name)
                param-type (e/forall-type ty)
                binfo (e/forall-info ty)
               ;; Substitute already-resolved holes into the param type
@@ -831,7 +831,7 @@
                                 ;; Register goal's lctx with TC
                                    _ (doseq [[id decl] (:lctx goal)]
                                        (when (= :local (:tag decl))
-                                         (.addLocal jtc (long id) (str (:name decl)) ^ansatz.kernel.Expr (:type decl))))
+                                         (.addLocal jtc (long id) (:name decl) ^ansatz.kernel.Expr (:type decl))))
                                 ;; Register unresolved mvars as locals so TC can handle them
                                    _ (doseq [mid arg-mvars]
                                        (when (proof/mvar-open? ps mid)
@@ -1063,8 +1063,7 @@
                                           (:lctx goal)))))
            child-lctx (if hyp-id
                         (-> (if depends?
-                              (assoc-in (:lctx goal) [hyp-id :name]
-                                        (str (:name (get (:lctx goal) hyp-id)) "✝"))
+                              (update-in (:lctx goal) [hyp-id :name] name/append-after "✝")
                               (dissoc (:lctx goal) hyp-id))
                             (add-local new-id (:name (get (:lctx goal) hyp-id)) new-goal-type)
                             (update new-id red/preserve-user-name (get-in goal [:lctx hyp-id])))
@@ -1124,7 +1123,6 @@
              (let [[ps id] (proof/alloc-id ps)
                    info (e/forall-info t)
                    binder-name (e/forall-name t)
-                   binder-name (if (string? binder-name) (name/from-string binder-name) binder-name)
                    _ (swap! mctx meta/add-expr-mvar-decl id
                             (e/forall-type t) (:lctx goal)
                             {:kind (if (= info :inst-implicit) :synthetic :natural)
@@ -1261,10 +1259,10 @@
                  ;; Only constructor fields are rename_i candidates. Freshen
                  ;; collisions without changing the names of reverted dependents.
                  lctx (reduce (fn [lc fid]
-                                (let [nm (str (get-in lc [fid :name]))
+                                (let [^Name nm (get-in lc [fid :name])
                                       collision? (red/find-from-user-name? (dissoc lc fid) nm)]
                                   (-> lc
-                                      (assoc-in [fid :name] (if collision? (str nm "_" fid) nm))
+                                      (assoc-in [fid :name] (if collision? (.appendAfter nm (str "_" fid)) nm))
                                       (assoc-in [fid :inaccessible] true)))) lctx field-ids)
                  ps (-> ps
                         (update :meta-mctx meta/set-expr-mvar-lctx mvar-id lctx)
@@ -1423,11 +1421,9 @@
                         field-name (when (and ih-major (e/fvar? ih-major))
                                      (get-in lctx [(e/fvar-id ih-major) :name]))
                         fname-raw (e/forall-name t)
-                        fname (if field-name (str "ih_" field-name)
-                                  (cond
-                                    (nil? fname-raw) (str "h" fid)
-                                    (string? fname-raw) fname-raw
-                                    :else (name/->string fname-raw)))
+                        fname (cond field-name (str "ih_" field-name)
+                                    (name/anonymous? fname-raw) (str "h" fid)
+                                    :else fname-raw)
                         lctx' (cond-> (add-local lctx fid fname (head-beta ft))
                                 ih? (assoc-in [fid :is-ih] true))]
                     (recur ps (conj fvars fid) lctx'
@@ -2793,7 +2789,7 @@
   (let [g (proof/current-goal ps)]
     (update ps :meta-mctx meta/set-expr-mvar-lctx (:id g)
             (-> (:lctx g)
-                (assoc-in [fid :name] (str nm))
+                (assoc-in [fid :name] (local-name nm))
                 (assoc-in [fid :inaccessible] false)
                 (update fid dissoc :user-name-scope)))))
 
@@ -3137,7 +3133,7 @@
                            fid (last (sort (remove (set (keys (:lctx goal))) (keys lctx))))]
                        (-> ps
                            (update :meta-mctx meta/set-expr-mvar-lctx gid
-                                   (assoc-in lctx [fid :name] hname))
+                                   (assoc-in lctx [fid :name] (local-name hname)))
                            (proof/set-mvar-user-name gid
                                                      (apply-meta/append-tag (or (:user-name goal) (name/anonymous))
                                                                             (name/from-string tag))))))

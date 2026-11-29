@@ -4,6 +4,7 @@
   "Surface inductive headers and constructors, elaborated before kernel construction."
   (:require [clojure.walk :as walk]
             [ansatz.kernel.expr :as e]
+            [ansatz.kernel.name :as name]
             [ansatz.surface.elaborate :as term]))
 
 (defn- surface-form [form]
@@ -62,7 +63,7 @@
       {:lctx lctx :ids ids}
       (let [id (inc (count ids)) p (first ps)]
         (recur (e/instantiate1 (e/forall-body type) (e/fvar id)) (rest ps)
-               (assoc lctx id {:name (:name p) :type (e/forall-type type) :tag :local})
+               (assoc lctx id {:name (name/binder (:name p)) :type (e/forall-type type) :tag :local})
                (conj ids id))))))
 
 (defn- check-param-occs
@@ -104,7 +105,7 @@
          {:keys [params type]} header
          {:keys [lctx ids]} (open-params type params)
          family-ids (mapv #(+ (inc (count ids)) %) (range (count families)))
-         lctx (reduce (fn [lctx [fid f]] (assoc lctx fid {:name (:name f) :type (:type f) :tag :local}))
+         lctx (reduce (fn [lctx [fid f]] (assoc lctx fid {:name (name/binder (:name f)) :type (:type f) :tag :local}))
                       lctx (map vector family-ids families))
          family-id (nth family-ids k)
          n-indices (count (:indices header))]

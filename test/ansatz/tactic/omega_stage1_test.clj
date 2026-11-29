@@ -149,7 +149,7 @@
         ps (basic/intros ps (conj (mapv #(str "x" %) (range 13)) "h"))
         g (proof/current-goal ps)
         lctx (:lctx g)
-        locals (into {} (map (fn [[id d]] [(:name d) (e/fvar id)])) lctx)
+        locals (into {} (map (fn [[id d]] [(str (:name d)) (e/fvar id)])) lctx)
         h (get locals "h")
         nonneg (fn [x]
                  (let [term (e/app (const-expr "Int.natCast_nonneg") x)
@@ -314,7 +314,7 @@
                                         (= 3 (count args))
                                         (= (first args) (const-expr "Bool")))
                           local-name (when (e/fvar? proof)
-                                       (:name (red/lctx-lookup (:lctx st) (e/fvar-id proof))))
+                                       (str (:name (red/lctx-lookup (:lctx st) (e/fvar-id proof)))))
                           [table' m' n :as result] (add-fact st table m fact)]
                       (cond
                         bool-eq? (swap! events conj {:tag :unsupported :n n

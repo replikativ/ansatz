@@ -78,6 +78,11 @@
       (throw (ex-info "matcher named discriminant is not an equality"
                       {:type type})))))
 
+(def ^:private field-binder-name
+  "The user name of a precedence guard's quantified fields (`∀ x…, ¬ (discrs = patterns)`):
+   it marks those binders when a conditional equation is proved."
+  (name/binder "x"))
+
 (defn- precedence-guard
   "Lean MatchEqs.mkNotAlt, instantiated at the later arm's patterns. A guard says
    that no choice of the earlier arm's fields can make all discriminants equal."
@@ -90,7 +95,7 @@
         lctx (reduce (fn [lctx [id _ type]]
                        (red/lctx-add-local lctx id "x" type))
                      {} scope)
-        field-decls (mapv (fn [[id _ type]] {:tag :local :id id :name "x" :type type})
+        field-decls (mapv (fn [[id _ type]] {:tag :local :id id :name field-binder-name :type type})
                           fields)]
     (simp-h/not-alt environment lctx current-patterns prior-patterns field-decls)))
 
@@ -168,7 +173,7 @@
        (try
          (let [[fields body]
                (loop [ty (:type d) fields []]
-                 (if (and (e/forall? ty) (= "x" (e/forall-name ty)))
+                 (if (and (e/forall? ty) (= field-binder-name (e/forall-name ty)))
                    (let [fid (fresh-id) fv (e/fvar fid)]
                      (recur (e/instantiate1 (e/forall-body ty) fv)
                             (conj fields [fid fv])))
@@ -274,7 +279,7 @@
   (let [names (mapv #(str "x" %) (range (+ (count binders) (count guards))))
         guard-names (mapv #(symbol (nth names %))
                           (range (count binders) (+ (count binders) (count guards))))
-        higher-guard? (some #(and (e/forall? %) (= "x" (e/forall-name %))) guards)]
+        higher-guard? (some #(and (e/forall? %) (= field-binder-name (e/forall-name %))) guards)]
     (try (prove-by-stuck-cases env type names guard-names higher-guard?
                                (apply max 0 (map nat-pattern-depth guards)))
          (catch Exception e
@@ -439,7 +444,7 @@
                   (when congr
                     (let [{:keys [patterns ys rhs-args guards i]} congr
                           st (tc/attach-lctx (tc/mk-tc-state env0)
-                                             (reduce (fn [l [id _ ty n]] (red/lctx-add-local l id (str (or n "x")) ty)) {}
+                                             (reduce (fn [l [id _ ty n]] (red/lctx-add-local l id (or n "x") ty)) {}
                                                      (concat params [motive] discrs altfvs ys)))
                           same? (fn [a b] (tc/is-def-eq st (tc/infer-type st a) (tc/infer-type st b)))]
                       (when (every? true? (map (fn [[_ fv] p] (same? fv p)) discrs patterns))

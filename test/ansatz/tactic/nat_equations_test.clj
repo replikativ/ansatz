@@ -40,9 +40,9 @@
   ([expr transform extra-lctx]
   ;; Inspect P's argument: reflexivity cannot hide a missing equation rewrite.
    (let [nat (c "Nat")
-         lctx {100 {:tag :local :id 100 :name "n" :type nat}
-               101 {:tag :local :id 101 :name "a" :type nat}
-               102 {:tag :local :id 102 :name "P" :type (e/arrow nat (e/sort' lvl/zero))}}
+         lctx {100 {:tag :local :id 100 :name (name/binder "n") :type nat}
+               101 {:tag :local :id 101 :name (name/binder "a") :type nat}
+               102 {:tag :local :id 102 :name (name/binder "P") :type (e/arrow nat (e/sort' lvl/zero))}}
          lctx (merge lctx extra-lctx)
          [ps _] (proof/start-proof (a/env) (e/app (e/fvar 102) expr))
          goal (proof/current-goal ps)
@@ -149,7 +149,7 @@
         list-nat (e/app (e/const' (name/from-string "List") [lvl/zero]) (c "Nat"))
         cons-nat (e/app* (e/const' (name/from-string "List.cons") [lvl/zero]) (c "Nat") x xs)
         expr (e/app* (c "offset-list") cons-nat acc)
-        lctx {103 {:tag :local :id 103 :name "xs" :type list-nat}}
+        lctx {103 {:tag :local :id 103 :name (name/binder "xs") :type list-nat}}
         simplify (fn [names] (transformed-argument expr #(simp/simp % names {:only? true}) lctx))
         expected (e/app* (c "offset-list") xs (#'dt/mk-add-nat acc x))]
     (is (= expr (simplify [])))
@@ -170,10 +170,10 @@
             low-rhs (if opaque? (e/app (e/fvar 105) (e/bvar 0)) (e/bvar 0))
             high-type (e/forall' "x" nat (eq (e/app g high-pattern) high-rhs) :default)
             low-type (e/forall' "x" nat (eq (e/app g (e/bvar 0)) low-rhs) :default)
-            lctx {100 {:name "n" :type nat} 101 {:name "g" :type (e/arrow nat nat)}
-                  102 {:name "high" :type high-type} 103 {:name "low" :type low-type}
-                  104 {:name "highResult" :type (e/arrow nat nat)}
-                  105 {:name "lowResult" :type (e/arrow nat nat)}}
+            lctx {100 {:name (name/binder "n") :type nat} 101 {:name (name/binder "g") :type (e/arrow nat nat)}
+                  102 {:name (name/binder "high") :type high-type} 103 {:name (name/binder "low") :type low-type}
+                  104 {:name (name/binder "highResult") :type (e/arrow nat nat)}
+                  105 {:name (name/binder "lowResult") :type (e/arrow nat nat)}}
             st (tc/mk-tc-state-with-locals environment lctx)
             high (first (#'simp/extract-simp-lemma-term environment high-type high-priority (e/fvar 102)))
             low (first (#'simp/extract-simp-lemma-term environment low-type low-priority (e/fvar 103)))
@@ -262,9 +262,9 @@
             arg [(add n 1) (e/app (c "Nat.succ") n)]]
       (let [call #(e/app* (e/const' fn-name [level]) alpha % a)
             expr (call arg)
-            lctx {100 {:tag :local :name "n" :type (c "Nat")}
-                  101 {:tag :local :name "a" :type a-type}
-                  102 {:tag :local :name "P" :type (e/arrow a-type (e/sort' lvl/zero))}}
+            lctx {100 {:tag :local :name (name/binder "n") :type (c "Nat")}
+                  101 {:tag :local :name (name/binder "a") :type a-type}
+                  102 {:tag :local :name (name/binder "P") :type (e/arrow a-type (e/sort' lvl/zero))}}
             [ps _] (proof/start-proof environment (e/app (e/fvar 102) expr))
             ps (assoc-in ps [:meta-mctx :decls (:id (proof/current-goal ps)) :lctx] lctx)
             simplify (fn [names] (-> (simp/simp ps names {:only? true}) proof/current-goal :type e/app-arg))]
@@ -285,17 +285,17 @@
                                       (eq (e/app g (e/app (c "Nat.succ") (e/bvar 1)))
                                           (e/app high-result (e/bvar 1)))) :default)
         low-type (e/forall' "x" nat (eq (e/app g (e/bvar 0)) (e/app low-result (e/bvar 0))) :default)
-        locals {100 {:tag :local :name "n" :type nat}
-                101 {:tag :local :name "g" :type (e/arrow nat nat)}
-                102 {:tag :local :name "h" :type high-type}
-                103 {:tag :local :name "low" :type low-type}
-                104 {:tag :local :name "P" :type (e/arrow nat (e/sort' lvl/zero))}
-                106 {:tag :local :name "highResult" :type (e/arrow nat nat)}
-                107 {:tag :local :name "lowResult" :type (e/arrow nat nat)}}
+        locals {100 {:tag :local :name (name/binder "n") :type nat}
+                101 {:tag :local :name (name/binder "g") :type (e/arrow nat nat)}
+                102 {:tag :local :name (name/binder "h") :type high-type}
+                103 {:tag :local :name (name/binder "low") :type low-type}
+                104 {:tag :local :name (name/binder "P") :type (e/arrow nat (e/sort' lvl/zero))}
+                106 {:tag :local :name (name/binder "highResult") :type (e/arrow nat nat)}
+                107 {:tag :local :name (name/binder "lowResult") :type (e/arrow nat nat)}}
         high (first (#'simp/extract-simp-lemma-term environment high-type 2000 (e/fvar 102)))
         low (first (#'simp/extract-simp-lemma-term environment low-type 1000 (e/fvar 103)))]
     (doseq [hp? [true false] arg [(add n 1) (e/app (c "Nat.succ") n)]]
-      (let [lctx (cond-> locals hp? (assoc 105 {:tag :local :name "hp" :type (e/app p n)}))
+      (let [lctx (cond-> locals hp? (assoc 105 {:tag :local :name (name/binder "hp") :type (e/app p n)}))
             st (tc/mk-tc-state-with-locals environment lctx)
             index (simp/build-lemma-index st environment [low high])
             expr (e/app g arg)
@@ -316,11 +316,11 @@
                         (e/forall' "inst" inst-type
                                    (eq (e/app g (e/app (c "Nat.succ") (e/bvar 1)))
                                        (e/app result-fn (e/bvar 1))) :inst-implicit) :default)
-        lctx {100 {:tag :local :name "n" :type nat}
-              101 {:tag :local :name "g" :type (e/arrow nat nat)}
-              102 {:tag :local :name "h" :type type}
-              103 {:tag :local :name "inst" :info :inst-implicit :type inst-type}
-              104 {:tag :local :name "result" :type (e/arrow nat nat)}}
+        lctx {100 {:tag :local :name (name/binder "n") :type nat}
+              101 {:tag :local :name (name/binder "g") :type (e/arrow nat nat)}
+              102 {:tag :local :name (name/binder "h") :type type}
+              103 {:tag :local :name (name/binder "inst") :info :inst-implicit :type inst-type}
+              104 {:tag :local :name (name/binder "result") :type (e/arrow nat nat)}}
         lemma (first (#'simp/extract-simp-lemma-term environment type 2000 (e/fvar 102)))]
     (doseq [local? [true false]
             arg [(add n 1) (e/app (c "Nat.succ") n)]]

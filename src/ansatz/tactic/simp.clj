@@ -3229,7 +3229,7 @@
                    ;; OPEN the binder with a fresh fvar; simp the opened body in proper lctx
                  xid (swap! (:next-id st) inc)
                  xf (e/fvar xid)
-                 st' (update st :lctx assoc xid {:name (str lam-nm) :type alpha})
+                 st' (update st :lctx assoc xid {:name lam-nm :type alpha})
                  body-x (e/instantiate1 lam-body xf)
                  b-r (simp-expr* st' env lemma-index body-x (update config :max-depth dec))]
              (if (and (identical? alpha lam-type)
@@ -3271,7 +3271,7 @@
                 ;; The premise has an actual proof variable, scoped over the
                 ;; consequent's proof with implies_congr_ctx (never a fake lemma).
                 xid (when contextual? (swap! (:next-id st) inc))
-                decl (when contextual? {:tag :local :id xid :name "h" :type (:expr p-result)})
+                decl (when contextual? {:tag :local :id xid :name (name/binder "h") :type (:expr p-result)})
                 st' (if contextual? (update st :lctx assoc xid decl) st)
                 q-index (if contextual?
                           (reduce (fn [idx lemma]
@@ -3309,7 +3309,7 @@
                     xid (swap! (:next-id st) inc)
                     xf (e/fvar xid)
                     st' (update st :lctx assoc xid {:tag :local :id xid
-                                                    :name (str (e/forall-name expr)) :type domain})
+                                                    :name (e/forall-name expr) :type domain})
                     body (e/instantiate1 orig-q xf)
                     body' (unfold-dsimp st' env lemma-index body (assoc config :cache (atom {})))]
                 (mk-result (e/forall' (e/forall-name expr) domain (e/abstract1 body' xid)
@@ -3328,7 +3328,7 @@
                          info (e/forall-info expr)
                          prop (e/sort' lvl/zero)
                          xid (swap! (:next-id st) inc)
-                         st' (update st :lctx assoc xid {:tag :local :id xid :name (str nm) :type p2})
+                         st' (update st :lctx assoc xid {:tag :local :id xid :name nm :type p2})
                          a-substr (e/app* (e/const' (name/from-string "Eq.substr") [(lvl/succ lvl/zero)])
                                           prop (e/lam "x" prop (e/bvar 0) :default) p2 p1 h1 (e/fvar xid))
                          body (e/instantiate1 orig-q a-substr)
@@ -3346,7 +3346,7 @@
                    xid (swap! (:next-id st) inc)
                    xf (e/fvar xid)
                    st' (update st :lctx assoc xid {:tag :local :id xid
-                                                   :name (str (e/forall-name expr)) :type domain})
+                                                   :name (e/forall-name expr) :type domain})
                    body (e/instantiate1 orig-q xf)
                    rb (simp-expr* st' env lemma-index body (assoc config :cache (atom {})))
                    new-body (e/abstract1 (:expr rb) xid)
@@ -4708,9 +4708,9 @@
                                                (= 2 (count args)))
                                          ;; And P Q → expand left and right; each conjunct is reached
                                          ;; from the transported whole by its And.left/And.right chain
-                                        (let [[ps' left-reps] (expand ps (nth args 0) (str name-base "\u2081")
+                                        (let [[ps' left-reps] (expand ps (nth args 0) (name/append-after name-base "\u2081")
                                                                       (conj proj [:left (nth args 0) (nth args 1)]))
-                                              [ps' right-reps] (expand ps' (nth args 1) (str name-base "\u2082")
+                                              [ps' right-reps] (expand ps' (nth args 1) (name/append-after name-base "\u2082")
                                                                        (conj proj [:right (nth args 0) (nth args 1)]))]
                                           [ps' (into left-reps right-reps)])
                                          ;; Leaf — allocate one fvar
@@ -4730,7 +4730,7 @@
                                    lctx
                                    (assoc lctx new-fvar-id
                                           {:tag :local :id new-fvar-id
-                                           :name (str name "'") :type new-type :inaccessible inaccessible
+                                           :name (name/append-after name "'") :type new-type :inaccessible inaccessible
                                            :user-name-scope user-name-scope})))
                                lctx
                                replacements')

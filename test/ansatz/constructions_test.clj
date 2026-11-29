@@ -402,6 +402,30 @@
                                                 :hints :abbrev)))
           env (range (inc n))))
 
+(deftest pure-cases-on-builder-takes-frontend-inductives
+  ;; The frontend spells binder names as strings; the kernel stores Names (Lean's binderName).
+  ;; make-declaration refuses any binder that is not a Name, so it used to refuse every
+  ;; a/inductive with :cases-on/malformed-name.
+  (let [env (ind/define-inductive @test-env/bundled-init-env "CaseAudit" [] [['a []] ['b '[n Nat]]])
+        names (fn names [x]
+                (case (e/tag x)
+                  (:lam :forall) (cons (if (e/lam? x) (e/lam-name x) (e/forall-name x))
+                                       (concat (names (if (e/lam? x) (e/lam-type x) (e/forall-type x)))
+                                               (names (if (e/lam? x) (e/lam-body x) (e/forall-body x)))))
+                  :app (concat (names (e/app-fn x)) (names (e/app-arg x)))
+                  nil))
+        built (kernel-cases/make-declaration env (name/from-string "CaseAudit"))
+        existing (lookup env "CaseAudit.casesOn")]
+    (doseq [n ["CaseAudit.b" "CaseAudit.rec" "CaseAudit.casesOn"]
+            :let [ci (lookup env n)]]
+      (is (every? #(instance? ansatz.kernel.Name %)
+                  (concat (names (.type ci)) (when (.value ci) (names (.value ci)))))
+          (str n ": every binder name is a Name")))
+    (is (tc/is-def-eq (tc/mk-tc-state env) (.type built) (.type existing)))
+    (is (tc/is-def-eq (tc/mk-tc-state env) (.value built) (.value existing)))
+    (is (some? (env/check-constant env (env/mk-def (name/from-string "CaseAudit.casesOnKernel")
+                                                   (vec (.levelParams built)) (.type built) (.value built)))))))
+
 (deftest pure-cases-on-builder-uses-projections-where-lean-does
   (let [env @test-env/bundled-init-env
         and-cases (kernel-cases/make-declaration env (name/from-string "And"))

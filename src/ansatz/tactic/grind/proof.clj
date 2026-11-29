@@ -342,8 +342,7 @@
         ;; Infer the body type with `fv : alpha` ADDED to the local context — otherwise infer-type sees
         ;; the opened fvar `fv` as unbound and returns nil, so β falls back to the wrong `λa. Sort v`
         ;; (this mirrors simp's funext construction, which infers in the opened lctx `st'`).
-        nm-str (if (string? name) name (str name))
-        st' (update st :lctx assoc fv {:name nm-str :type alpha})
+        st' (update st :lctx assoc fv {:name (name/binder name) :type alpha})
         body-fv (e/instantiate1 (e/lam-body old-lam) (e/fvar fv))
         beta-body (infer-type st' body-fv)
         v (if beta-body (get-sort-level st' beta-body) lvl/zero)

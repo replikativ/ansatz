@@ -240,7 +240,7 @@
   [env lctx type term]
   (let [checker (doto (TypeChecker. env) (.setFuel (long config/*default-fuel*)))]
     (doseq [[id decl] (sort-by key lctx)]
-      (.addLocal checker (long id) (str (:name decl)) (:type decl)))
+      (.addLocal checker (long id) (:name decl) (:type decl)))
     (let [inferred (.check checker term)]
       (when-not (.isDefEq checker inferred type)
         (error! "normalization certificate does not prove the original goal"

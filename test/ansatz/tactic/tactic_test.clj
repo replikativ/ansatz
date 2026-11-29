@@ -254,7 +254,7 @@
                  (basic/intro "p")
                  (basic/intro "h"))
           goal (proof/current-goal ps)
-          h-id (some (fn [[id d]] (when (= "h" (:name d)) id)) (:lctx goal))
+          h-id (some (fn [[id d]] (when (= "h" (str (:name d))) id)) (:lctx goal))
           st (tc/mk-tc-state-with-locals env (:lctx goal))]
       (is (= :syntheticOpaque (:kind (proof/mvar-decl ps (:id goal)))))
       (is (nil? (meta/is-def-eq (:meta-mctx ps) st
@@ -353,8 +353,8 @@
                  (basic/intro "h"))
           goal-id (:id (proof/current-goal ps))
           lctx (:lctx (proof/current-goal ps))
-          p-id (some (fn [[id d]] (when (= "p" (:name d)) id)) lctx)
-          h-id (some (fn [[id d]] (when (= "h" (:name d)) id)) lctx)
+          p-id (some (fn [[id d]] (when (= "p" (str (:name d))) id)) lctx)
+          h-id (some (fn [[id d]] (when (= "h" (str (:name d))) id)) lctx)
           ps (basic/refine-prime ps (list (symbol "@id") '_ 'h))
           term (meta/zonk-expr (:meta-mctx ps)
                                (meta/expr-assignment (:meta-mctx ps) goal-id))
@@ -495,7 +495,7 @@
           ps (-> ps
                  (basic/intro "p")
                  (basic/intro "h"))
-          h-id (some (fn [[id d]] (when (= "h" (:name d)) id))
+          h-id (some (fn [[id d]] (when (= "h" (str (:name d))) id))
                      (:lctx (proof/current-goal ps)))
           ps (basic/apply-tac ps (e/fvar h-id))
           ids (vec (:goals ps))
@@ -523,7 +523,7 @@
                  (basic/intro "p")
                  (basic/intro "h"))
           goal-id (:id (proof/current-goal ps))
-          h-id (some (fn [[id d]] (when (= "h" (:name d)) id))
+          h-id (some (fn [[id d]] (when (= "h" (str (:name d))) id))
                      (:lctx (proof/current-goal ps)))
           ps (-> ps
                  (proof/set-mvar-user-name goal-id main-tag)

@@ -8,6 +8,7 @@
   (:require [ansatz.kernel.expr :as e]
             [ansatz.kernel.env :as env]
             [ansatz.kernel.level :as lvl]
+            [ansatz.kernel.name :as name]
             [ansatz.config :as config])
   (:import [ansatz.kernel Name ConstantInfo ConstantInfo$RecursorRule Env Reducer]))
 
@@ -29,13 +30,24 @@
 
 (defn find-from-user-name?
   "Lean LocalContext.findFromUserName?: newest accessible declaration wins.
-   :inaccessible represents the macro scope of mkFreshUserName."
+   :inaccessible represents the macro scope of mkFreshUserName. `user-name` is a Name, or a
+   symbol or string as the surface writes one (name/binder)."
   [lctx user-name]
-  (some (fn [[id decl]]
-          (when (and (not (:inaccessible decl))
-                     (= (str user-name) (:name decl)))
-            (assoc decl :id id)))
-        (rseq (ordered-lctx lctx))))
+  (let [user-name (name/binder user-name)]
+    (some (fn [[id decl]]
+            (when (and (not (:inaccessible decl))
+                       (= user-name (:name decl)))
+              (assoc decl :id id)))
+          (rseq (ordered-lctx lctx)))))
+
+(defn with-user-names
+  "`lctx` with every declaration's `:name` a Name (name/binder). The lctx the elaborator and
+   the tactics build already holds Names; this is for a caller's lctx at a public entry point
+   (elaborate-in-context), which may spell user names as strings or symbols."
+  [lctx]
+  (if (every? (fn [[_ d]] (instance? Name (:name d))) lctx)
+    lctx
+    (reduce-kv (fn [m id d] (assoc m id (update d :name name/binder))) lctx lctx)))
 
 (defn user-name-key
   "Lean Name equality includes macro scopes, not only the printed base name."
@@ -53,14 +65,15 @@
 (defn empty-lctx [] (sorted-map))
 
 (defn lctx-add-local
-  "Add a local declaration (assumption) to the local context."
-  [lctx id name type]
-  (assoc (ordered-lctx lctx) id {:tag :local :id id :name name :type type}))
+  "Add a local declaration (assumption) to the local context. Its `:name` is Lean's
+   `LocalDecl.userName : Name` (name/binder)."
+  [lctx id user-name type]
+  (assoc (ordered-lctx lctx) id {:tag :local :id id :name (name/binder user-name) :type type}))
 
 (defn lctx-add-let
-  "Add a let-binding to the local context."
-  [lctx id name type value]
-  (assoc (ordered-lctx lctx) id {:tag :let-decl :id id :name name :type type :value value}))
+  "Add a let-binding to the local context (`:name` as in lctx-add-local)."
+  [lctx id user-name type value]
+  (assoc (ordered-lctx lctx) id {:tag :let-decl :id id :name (name/binder user-name) :type type :value value}))
 
 (defn lctx-lookup [lctx id]
   (get lctx id))

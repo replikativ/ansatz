@@ -145,7 +145,7 @@
                                   (e/forall' "p" (e/sort' lvl/zero) (e/bvar 0) :default))
         ps (a/run-tactic ps '(intro))
         decl (first (vals (:lctx (proof/current-goal ps))))]
-    (is (re-find #"✝" (:name decl)))
+    (is (re-find #"✝" (str (:name decl))))
     (is (:inaccessible decl))))
 
 (deftest simp-all-rejects-locations
@@ -201,7 +201,7 @@
                                   (e/forall' "p" (e/sort' lvl/zero) (e/bvar 0) :default))
         ps (a/run-tactic ps '(intro _))
         decl (first (vals (:lctx (proof/current-goal ps))))]
-    (is (re-find #"✝" (:name decl)))
+    (is (re-find #"✝" (str (:name decl))))
     (is (:inaccessible decl))))
 
 (deftest split-ifs-splits-conditions-inside-conditions-first
@@ -338,7 +338,7 @@
         [ps _] (proof/start-proof (a/env) target)
         ps (basic/intros ps ["i" "j" "x" "y"])
         lctx (:lctx (proof/current-goal ps))
-        local (fn [nm] (e/fvar (some (fn [[id d]] (when (= nm (:name d)) id)) lctx)))
+        local (fn [nm] (e/fvar (some (fn [[id d]] (when (= (str nm) (str (:name d))) id)) lctx)))
         eq-self (fn [x] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
                                 (e/const' (name/from-string "Nat") []) x x))
         ps (basic/split-tac (basic/constructor ps))]
@@ -406,7 +406,7 @@
   (is (proves-reflexive '[x :- Nat] '(=> (ReflexiveW x) (= x x))
                         '[(intro h) (induction h) (observe-reflexive) (rfl)]))
   (is (= ["x" "h" "ih_h"]
-         (mapv (comp :name val) (sort-by key (:lctx (first @reflexive-observed)))))))
+         (mapv (comp str :name val) (sort-by key (:lctx (first @reflexive-observed)))))))
 
 (deftest reflexive-induction-uses-the-pi-typed-ih
   ;; There is no False constructor: the proof must apply the IH to h 0.

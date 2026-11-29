@@ -2414,17 +2414,18 @@
 
 (defn- attach-elab-lctx
   "Populate scope using Lean LocalContext.findFromUserName?; retain all locals
-   for type checking, including inaccessible and shadowed declarations."
+   for type checking, including inaccessible and shadowed declarations. The scope is the
+   surface's: a local is reached by the symbol its user Name prints as."
   [est lctx]
-  (let [lctx (red/ordered-lctx lctx)]
+  (let [lctx (red/with-user-names (red/ordered-lctx lctx))]
     (reduce (fn [est n]
               (if-let [decl (red/find-from-user-name? lctx n)]
-                (assoc-in est [:scope (symbol n)]
+                (assoc-in est [:scope (symbol (name/->string n))]
                           (cond-> {:fvar-id (:id decl) :type (:type decl)}
                             (:as-term decl) (assoc :as-term (:as-term decl))))
                 est))
             (update-in est [:tc :lctx] into lctx)
-            (distinct (keep (comp :name val) lctx)))))
+            (distinct (remove name/anonymous? (map (comp :name val) lctx))))))
 
 (defn- check-expected!
   "Lean's ensureHasType: the elaborated term against its expected type, with the coercion
@@ -2551,7 +2552,8 @@
   "Elaborate an s-expression with a local context from a proof state.
    Local hypotheses are available as symbols.
 
-   lctx is a map {fvar-id → {:name str :type Expr :tag :local/:let ...}}.
+   lctx is a map {fvar-id → {:name Name :type Expr :tag :local/:let ...}}; a :name may also
+   be spelled as a string or symbol (reduce/with-user-names).
    The hypothesis names become available as symbols in the surface syntax.
 
    Example:

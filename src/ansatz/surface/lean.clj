@@ -87,13 +87,7 @@
 (defn- fresh-binder-name
   "Generate a binder name, using the given name or falling back to a generated one."
   [n ctx]
-  (let [base (cond
-               (nil? n) nil
-               (instance? ansatz.kernel.Name n)
-               (let [s (name/->string n)]
-                 (when-not (= s "[anonymous]") s))
-               :else (str n))
-        base (or base "x")
+  (let [base (if (name/anonymous? n) "x" (name/->string n))
         ;; Ensure uniqueness by appending a suffix if name already in context
         candidate (if (some #{base} ctx)
                     (loop [i 1]

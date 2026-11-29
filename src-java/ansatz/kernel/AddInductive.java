@@ -622,7 +622,7 @@ public final class AddInductive {
                         ArrayList<Expr> xs = new ArrayList<>(), ihIndices = new ArrayList<>();
                         int ihIdx = recArgTarget(ui, xs, ihIndices);
                         Expr ihApp = Expr.app(mkApp(recInfos[ihIdx].motive, ihIndices), mkApp(ui, xs));
-                        v.add(mkLocalDecl(appendAfter(lctx.get(ui).name, "_ih"), lctx.mkPi(xs, ihApp)));
+                        v.add(mkLocalDecl(lctx.get(ui).name.appendAfter("_ih"), lctx.mkPi(xs, ihApp)));
                     }
                     Expr minorType = lctx.mkPi(bu, lctx.mkPi(v, cApp));
                     recInfos[dIdx].minors.add(mkLocalDecl(c.name.replacePrefix(indType.name, Name.ANONYMOUS_NAME), minorType));
@@ -783,10 +783,6 @@ public final class AddInductive {
         return b.isStr() ? Name.mkStr(prefix, b.str) : Name.mkNum(prefix, b.num);
     }
 
-    /** Lean's Name.appendAfter (via modifyBase: a hygienic name keeps its macro scopes). */
-    static Object appendAfter(Object n, String suffix) {
-        return n instanceof Name ? ((Name) n).appendAfter(suffix) : String.valueOf(n) + suffix;
-    }
 
     /** Lean's consumeTypeAnnotations: strip optParam, autoParam, outParam and semiOutParam. */
     static Expr consumeTypeAnnotations(Expr e) {

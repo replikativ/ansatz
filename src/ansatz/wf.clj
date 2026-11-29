@@ -370,7 +370,7 @@
    variable only through its declaration. Ids come from `wf-fix-fresh`, so they never repeat;
    `addLocal` keeps the checker's fixed-type invariant."
   [_reducer id nm ty]
-  (.addLocal ^ansatz.kernel.TypeChecker *wf-checker* (long id) (str nm) ^ansatz.kernel.Expr ty))
+  (.addLocal ^ansatz.kernel.TypeChecker *wf-checker* (long id) (name/binder nm) ^ansatz.kernel.Expr ty))
 (def ^:private wf-fix-NAT (e/const' (name/from-string "Nat") []))
 
 (defn- wf-fix-mk-lt [a b]
@@ -1037,7 +1037,7 @@
           (if (= i n) [lctx acc]
               (let [[pn pt _] (nth pairs i)
                     ty (elab/elaborate-in-context env lctx pt nil {:type-position true})
-                    lctx' (assoc lctx (nth ids i) {:name (str pn) :type ty :tag :local})]
+                    lctx' (assoc lctx (nth ids i) {:name (name/binder pn) :type ty :tag :local})]
                 (recur (inc i) lctx' (conj acc ty)))))
         ;; binder types and the return type / theorem statement are types: a
         ;; comparison there is a proposition, as in Lean
@@ -1129,7 +1129,7 @@
         elab-measure (fn [mform]
                        (let [ids (vec (repeatedly n wf-fix-fresh))
                              lctx (into {} (map (fn [id [pn _ _] pt]
-                                                  [id {:name (str pn) :type pt :tag :local}])
+                                                  [id {:name (name/binder pn) :type pt :tag :local}])
                                                 ids pairs param-types))
                              m* (elab/elaborate-in-context measure-env lctx mform)]
                          (e/abstract-many m* ids)))

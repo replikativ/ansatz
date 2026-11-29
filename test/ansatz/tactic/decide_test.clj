@@ -296,8 +296,8 @@
   ;; the closed-goal check (let n := 0; let m := n; m = m is decided).
   (let [nat (e/const' (name/from-string "Nat") [])
         eq (fn [x y] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) nat x y))
-        lctx {901 {:tag :let-decl :id 901 :name "n" :type nat :value (e/lit-nat 0)}
-              902 {:tag :let-decl :id 902 :name "m" :type nat :value (e/fvar 901)}}
+        lctx {901 {:tag :let-decl :id 901 :name (name/binder "n") :type nat :value (e/lit-nat 0)}
+              902 {:tag :let-decl :id 902 :name (name/binder "m") :type nat :value (e/fvar 901)}}
         [ps0 _] (proof/start-proof (require-env) (eq (e/lit-nat 0) (e/lit-nat 0)))
         [ps gid] (proof/fresh-mvar ps0 (eq (e/fvar 902) (e/fvar 902)) lctx)
         ps (update ps :goals (fn [gs] (into [gid] (remove #{gid} gs))))]

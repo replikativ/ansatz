@@ -483,10 +483,13 @@ public final class TypeChecker {
     // ============================================================
 
     /** Public entry for callers that check open terms under known free variables
-     *  (the nested-inductive parameter context, lean4#14577). */
+     *  (the nested-inductive parameter context, lean4#14577). The user name is Lean's
+     *  {@code LocalDecl.userName : Name}; a String or null is taken as {@link Expr#binderName}
+     *  does. */
     public void addLocal(long id, Object name, Expr type) {
         registerPublicLocal(id, type);
-        lctxAddLocal(id, name, type);
+        lctxAddLocal(id, Expr.binderName(name), type);
+        reducer.setLctx(lctx);
     }
 
     // type_checker.h: "free variables are globally unique with fixed types" — the caches are
@@ -504,16 +507,9 @@ public final class TypeChecker {
                 + "free variables must keep a fixed type for the checker's caches (use a fresh id or a fresh checker)");
     }
 
-    private void lctxAddLocal(long id, Object name, Expr type) {
+    private void lctxAddLocal(long id, Name name, Expr type) {
         reserveLocalId(id);
         lctx.put(id, new Object[]{0, name, type});
-    }
-
-    /** Public API: register a local declaration in the type checker's local context. */
-    public void addLocal(long id, String name, Expr type) {
-        registerPublicLocal(id, type);
-        lctxAddLocal(id, name, type);
-        reducer.setLctx(lctx);
     }
 
     /** Generate a fresh fvar id for the caller to register. */
@@ -531,11 +527,11 @@ public final class TypeChecker {
     /** Add a local declaration (convenience for validation code). */
     public void addLocalDecl(long id, Object name, Expr type) {
         registerPublicLocal(id, type);
-        lctxAddLocal(id, name, type);
+        lctxAddLocal(id, Expr.binderName(name), type);
         reducer.setLctx(lctx);
     }
 
-    private void lctxAddLet(long id, Object name, Expr type, Expr value) {
+    private void lctxAddLet(long id, Name name, Expr type, Expr value) {
         reserveLocalId(id);
         lctx.put(id, new Object[]{1, name, type, value});
     }
@@ -610,7 +606,7 @@ public final class TypeChecker {
     /**
      * Add a local to lctx with binder info preserved (for mkPi reconstruction).
      */
-    private void lctxAddLocalWithInfo(long id, Object name, Expr type, Object binderInfo) {
+    private void lctxAddLocalWithInfo(long id, Name name, Expr type, Object binderInfo) {
         reserveLocalId(id);
         lctx.put(id, new Object[]{0, name, type, binderInfo});
     }
@@ -768,7 +764,7 @@ public final class TypeChecker {
                         Expr d = Reducer.instantiateRev((Expr) cur.o1, t.n, t.fvars, 0);
                         if (!inferOnly) ensureSort(inferTypeCore(d, false));
                         long id = freshId();
-                        lctxAddLocalWithInfo(id, cur.o0, d, cur.o3);
+                        lctxAddLocalWithInfo(id, (Name) cur.o0, d, cur.o3);
                         t.push(id);
                         cur = (Expr) cur.o2;
                     }
@@ -790,7 +786,7 @@ public final class TypeChecker {
                         Expr d = Reducer.instantiateRev((Expr) cur.o1, t.n, t.fvars, 0);
                         us.add((Level) ensureSort(inferTypeCore(d, inferOnly)).o0);
                         long id = freshId();
-                        lctxAddLocal(id, cur.o0, d);
+                        lctxAddLocal(id, (Name) cur.o0, d);
                         t.push(id);
                         cur = (Expr) cur.o2;
                     }
@@ -819,7 +815,7 @@ public final class TypeChecker {
                             }
                         }
                         long id = freshId();
-                        lctxAddLet(id, cur.o0, type, val);
+                        lctxAddLet(id, (Name) cur.o0, type, val);
                         t.push(id);
                         cur = (Expr) cur.o3;
                     }
@@ -992,7 +988,7 @@ public final class TypeChecker {
                 if (((Expr) t.o2).bvarRange() > 0 || ((Expr) s.o2).bvarRange() > 0) {
                     if (varSType == null) varSType = instantiateRevList((Expr) s.o1, subst);
                     long id = freshId();
-                    lctxAddLocal(id, s.o0, varSType);
+                    lctxAddLocal(id, (Name) s.o0, varSType);
                     added.add(id);
                     subst.add(Expr.fvar(id));
                 } else {

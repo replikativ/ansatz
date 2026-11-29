@@ -254,8 +254,8 @@
                                          (ansatz.kernel.tc/infer-type st a)) a])
         [l r] (second (e/get-app-fn-args (p/strip-mdata (:type tot))))
         hp (e/fvar 990001) hn (e/fvar 990002)
-        st+ (update st :lctx assoc 990001 {:tag :local :id 990001 :name "h" :type l}
-                    990002 {:tag :local :id 990002 :name "h" :type r})
+        st+ (update st :lctx assoc 990001 {:tag :local :id 990001 :name (name/binder "h") :type l}
+                    990002 {:tag :local :id 990002 :name (name/binder "h") :type r})
         pos (app-rec st+ "mul_nonneg" [(rec hp l) (rec hp l)])
         neg (generic-mul-of-nonpos st+ (rec hn r) (rec hn r) false)
         goal (:type pos)

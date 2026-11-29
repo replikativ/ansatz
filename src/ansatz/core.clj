@@ -1166,7 +1166,7 @@
     (throw (ex-info "Tactic error: too many case variable names" {:kind :tactic-error})))
   (let [lctx (reduce (fn [ctx [fid nm]]
                        (if (or (nil? fid) (= '_ nm)) ctx
-                           (-> ctx (assoc-in [fid :name] (str nm))
+                           (-> ctx (assoc-in [fid :name] (name/binder nm))
                                (assoc-in [fid :inaccessible] false)
                                (update fid dissoc :user-name-scope))))
                      (proof/mvar-lctx ps gid) (map vector fields names))]
@@ -1907,7 +1907,7 @@
                            ;; for annotations even while elaborating a computational body.
                             pt (elab/elaborate-in-context env lctx (second p) nil {:type-position true})]
                         (recur (inc i)
-                               (assoc lctx (nth fids i) {:name (str (first p)) :type pt :tag :local})
+                               (assoc lctx (nth fids i) {:name (name/binder (first p)) :type pt :tag :local})
                                (conj acc pt)))))
         ;; A Subtype-typed param (e.g. a malli [:int {:min k}] refinement) registers with an
         ;; :as-term coercion: body references elaborate as `Subtype.val T P p`, so refined
@@ -1921,7 +1921,7 @@
                                              (vec (e/const-levels h)))
                                    (nth as 0) (nth as 1) (e/fvar fid)))))
          lctx (into {} (map (fn [fid p pt]
-                              [fid (cond-> {:name (str (first p)) :type pt :tag :local}
+                              [fid (cond-> {:name (name/binder (first p)) :type pt :tag :local}
                                      (subtype-val fid pt) (assoc :as-term (subtype-val fid pt)))])
                             fids pairs ptypes))
          ;; Lean elaborates recursive predefinitions with the recursive name in the
@@ -1929,11 +1929,11 @@
          ;; A local avoids carrying a temporary self axiom into matcher declarations.
          self-id (when (:self-name opts) (inc n))
          lctx (if self-id
-                (assoc lctx self-id {:name (str (:self-name opts))
+                (assoc lctx self-id {:name (name/binder (:self-name opts))
                                      :type (:self-type opts) :tag :local})
                 lctx)
          ;; a mutual block: every function of the block is a local ([id name type])
-         lctx (reduce (fn [lctx [id nm t]] (assoc lctx id {:name (str nm) :type t :tag :local}))
+         lctx (reduce (fn [lctx [id nm t]] (assoc lctx id {:name (name/binder nm) :type t :tag :local}))
                       lctx (:selves opts))
          expected (when (and opts ret-type-form (not= '_ ret-type-form))
                     (elab/elaborate-in-context env lctx ret-type-form nil {:type-position true}))
@@ -2186,7 +2186,7 @@
     (.setTransparency tc 0)
     (.setDeltaAllowSet tc (java.util.HashSet. ^java.util.Collection allowed))
     (doseq [[fid decl] lctx]
-      (.addLocal tc (long fid) (str (:name decl)) (:type decl)))
+      (.addLocal tc (long fid) (:name decl) (:type decl)))
     (.whnf (.getReducer tc) expr)))
 
 (clojure.core/defn- install-unfold-equation! [fn-name body]
