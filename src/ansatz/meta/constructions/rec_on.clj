@@ -14,10 +14,11 @@
   [env n target]
   (let [cases (env/lookup env (name/from-string (str n ".casesOn")))]
     (when (and cases (cases-on/cases-on-via-projs? env n))
-      (env/check-constant
-       env (u/mk-definition-val-inferring-unsafe env target (vec (.levelParams cases)) (.type cases)
-                                                 (u/const' (str n ".casesOn") (mapv lvl/param (.levelParams cases)))
-                                                 :abbrev)))))
+      (-> (env/check-constant
+           env (u/mk-definition-val-inferring-unsafe env target (vec (.levelParams cases)) (.type cases)
+                                                     (u/const' (str n ".casesOn") (mapv lvl/param (.levelParams cases)))
+                                                     :abbrev))
+          (u/set-reducible target)))))
 
 (defn mk-rec-on
   ([env n] (mk-rec-on env n (str n ".recOn")))
@@ -34,4 +35,4 @@
          vs (vec (concat (subvec xs 0 ac) (subvec xs (+ ac (.numMinors rec)))
                          (subvec xs ac (+ ac (.numMinors rec)))))
          val (u/app (u/const' (.name rec) (mapv lvl/param (.levelParams rec))) xs)]
-     (u/add-definition env ctx target (vec (.levelParams rec)) vs t val))))
+     (u/add-reducible-definition env ctx target (vec (.levelParams rec)) vs t val))))

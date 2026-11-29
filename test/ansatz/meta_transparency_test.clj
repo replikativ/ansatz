@@ -9,6 +9,7 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [ansatz.core :as a]
             [ansatz.fixtures :as fixtures]
+            [ansatz.kernel.env :as env]
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.tc :as tc]
@@ -27,9 +28,11 @@
 (defn- nat [n] (e/app* (e/const' (name/from-string "OfNat.ofNat") [ansatz.kernel.level/zero]) (c "Nat") (e/lit-nat n)
                        (e/app (c "instOfNatNat") (e/lit-nat n))))
 
-(defn- defeq-at [mode x y]
-  (some? (binding [meta/*transparency* mode]
-           (meta/is-def-eq meta/empty-context (tc/mk-tc-state (a/env)) x y))))
+(defn- defeq-at
+  ([mode x y] (defeq-at (a/env) mode x y))
+  ([environment mode x y]
+   (some? (binding [meta/*transparency* mode]
+            (meta/is-def-eq meta/empty-context (tc/mk-tc-state environment) x y)))))
 
 (deftest closed-comparison-respects-transparency
   (let [lhs (e/app (c "mt-succ") (nat 1))]
@@ -47,6 +50,16 @@
         (is (defeq-at :reducible hadd (e/app* (c "Nat.add") (nat 1) (nat 1))))))
     (testing "Nat offsets need no unfolding (Lean's isDefEqOffsetNat)"
       (is (defeq-at :reducible (e/app (c "Nat.succ") (nat 4)) (nat 5))))))
+
+(deftest an-env-without-statuses-is-not-unrestricted
+  ;; Lean has no environment without a reducibility table; an empty one reads every definition as
+  ;; semireducible (getReducibilityStatusCore), so a restricted comparison stays restricted
+  (let [lhs (e/app (c "mt-succ") (nat 1))
+        bare (env/with-extension (a/env) :reducibility-status {})]
+    (is (not (defeq-at bare :reducible lhs (nat 2))))
+    (is (defeq-at bare :default lhs (nat 2)))
+    (testing "a legacy store (no statuses exported) keeps the kernel's unrestricted comparison"
+      (is (defeq-at (env/with-extension bare :reducibility-legacy true) :reducible lhs (nat 2))))))
 
 (defn- run-simp
   "Prove `prop` over `params` with `tactics` on a 4 MB stack; :proved, or the exception's class."

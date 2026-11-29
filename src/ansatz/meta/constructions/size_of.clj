@@ -471,7 +471,7 @@
                     env (range nm))
         env (reduce (fn [env [j t]]
                       (-> env (mk-size-of-instance t (str root "._sizeOf_" (inc j)))
-                          (inst/add-instance (name/from-string (str t "._sizeOf_inst")))))
+                          (inst/register-instance (name/from-string (str t "._sizeOf_inst")))))
                     env (map-indexed vector all))
         {:keys [spec-auxes deps]} (block-aux-graph env root)
         ;; Lean proves an auxiliary lemma only where a spec needs one (Eq.refl otherwise), an
@@ -503,7 +503,7 @@
         fn-name (str n "._sizeOf_1")
         env (mk-size-of-fn env (str n ".rec") fn-name)
         env (mk-size-of-instance env n fn-name)
-        env (inst/add-instance env (name/from-string (str n "._sizeOf_inst")))
+        env (inst/register-instance env (name/from-string (str n "._sizeOf_inst")))
         info (env/lookup! env (name/from-string n))]
     (-> st
         (assoc :env (reduce (fn [env c] (mk-size-of-spec env info c)) env (.ctors info)))

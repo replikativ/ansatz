@@ -6,7 +6,8 @@
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.reduce :as red]
-            [ansatz.kernel.tc :as tc]))
+            [ansatz.kernel.tc :as tc]
+            [ansatz.meta :as meta]))
 
 (defn projection-binder-info
   "Lean Meta/Structure.lean mkProjections: a projection's parameter is instance-implicit when
@@ -61,10 +62,13 @@
                                                  {:projection (str proj-name)} ex)))))
                env (if (env/lookup env proj-name)
                      env
-                     (env/check-constant env (if prop?
-                                               (env/mk-thm proj-name level-params proj-type proj-val)
-                                               (env/mk-def proj-name level-params proj-type proj-val
-                                                           :hints :abbrev))))
+                     (cond-> (env/check-constant env (if prop?
+                                                       (env/mk-thm proj-name level-params proj-type proj-val)
+                                                       (env/mk-def proj-name level-params proj-type proj-val
+                                                                   :hints :abbrev)))
+                       ;; "we want instance projections to be in reducible canonical form":
+                       ;; a structure's (not a class's) projection definitions are reducible
+                       (not (or prop? class?)) (meta/set-reducible proj-name)))
                proj (reduce e/app (e/const' proj-name levels) proj-args)]
            (recur env (inc i) (e/instantiate1 (e/forall-body ctor-type) proj) (next names)))
          env)))))

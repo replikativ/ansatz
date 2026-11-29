@@ -175,6 +175,11 @@
         matcher-map (if derived (or (:matchers derived) {})
                         (into {} (filter (fn [[n _]] (present? n))) (matchers/bundled-matchers)))
         loaded (matchers/install loaded matcher-map)
+        ;; an attribute corpus exported before reducibility statuses were (a store imported
+        ;; before #408, an export loaded without its attributes): see meta/legacy-reducibility?
+        loaded (cond-> loaded
+                 (not-any? #(= "reducibility" (first %)) tuples)
+                 (env/with-extension :reducibility-legacy true))
         bundled (when-not derived
                   ((requiring-resolve 'ansatz.tactic.instance/load-bundled-instances) {:present? present?}))
         index (if derived
@@ -205,6 +210,15 @@
      {:env loaded :instance-index index :store store :recall-store-path (:store-path store)
       :synth-cache (atom {}) :discr-trie nil :simp-trie nil
       :instance-caches {} :simp-index-caches nil :simp-caches {:env nil :entries {}}})))
+
+(clojure.core/defn with-bundled-metadata
+  "`base` (a replayed bundled Init tier, no store) with the Lean metadata a `load-init!` session
+   installs (prepare-proof-session): the bundled attributes (simp, reducibility, classes, …), the
+   matchers and the instance registry, each intersected with the declarations present. A Lean
+   environment always carries the attributes of what it imports; an environment without them
+   reads every definition as semireducible and no instance as instance-reducible."
+  [base]
+  (:env (prepare-proof-session base nil nil nil)))
 
 (clojure.core/defn- setup-env!
   "Prepare Env extensions and indexes before serialized session activation.
@@ -3821,8 +3835,9 @@
                     (if (< i 0) b (recur (dec i) (e/lam "p" (nth param-types i) b (nth param-infos i)))))
              ty   (tc/infer-type (tc/mk-tc-state (env)) val)
              cidef (env/mk-def child-f lvl-params ty val :hints :abbrev)]
+         ;; reducible, so that it unfolds to the composition Lean elaborates in its place
          (reset! @(requiring-resolve 'ansatz.core/ansatz-env)
-                 (env/check-constant (env) cidef)))))))
+                 (meta/set-reducible (env/check-constant (env) cidef) child-f)))))))
 
 (clojure.core/defn rewrite-inherited-field-refs
   "Rewrite references to a parent's field names inside a child structure field-type form into
@@ -3922,7 +3937,7 @@
   (let [classes (env/get-extension (env) :classes #{})]
     (when (and (contains? classes child) (contains? classes parent))
       ;; registerInstance: global attribute, default priority 1000.
-      (swap! ansatz-env instance/add-instance (name/from-string projection)))))
+      (swap! ansatz-env instance/register-instance (name/from-string projection)))))
 
 (defmacro structure
   "Define a structure (single-constructor inductive with projections).

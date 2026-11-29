@@ -25,8 +25,10 @@
       (parser/with-parser-state
         (parser/parse-ndjson-string (slurp in))
         (fn [parsed]
-          ;; The declaration export does not include Lean's instance registry.
-          (instance/add-instance (:env (replay/replay (:decls parsed) :stop-on-error? true))
+          ;; The declaration export carries no attributes: give it Init's, as Lean's environment
+          ;; has them (`DecidableEq` is reducible, so synthesis sees `Decidable (s = "yes")`).
+          (instance/add-instance (a/with-bundled-metadata
+                                  (:env (replay/replay (:decls parsed) :stop-on-error? true)))
                                  (name/from-string "instDecidableEqString")))))))
 (use-fixtures :each
   (fn [f]

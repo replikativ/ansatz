@@ -133,7 +133,7 @@
                                              (range) alts2))))]
                         (u/mk-lambda-fvars ctx zs1 body))) (range) alts)
          val (u/app cs (concat xs1 [m1] ys1 alts))]
-     (u/add-definition env ctx target (vec (.levelParams cases))
+     (u/add-reducible-definition env ctx target (vec (.levelParams cases))
                        (vec (concat [p] xs1 ys1 xs2 ys2)) nil val))))
 
 (defn mk-no-confusion-core-imp
@@ -167,7 +167,7 @@
          target2 (u/app nct (concat [p] xs1 xs2))
          motive2 (u/mk-lambda-fvars ctx xs2 target2)
          val (mk-eq-ndrec-telescope ctx motive2 val xs1 xs2)]
-     (u/add-definition env ctx target (vec (.levelParams cases)) (vec (concat [p] xs1 xs2)) nil val))))
+     (u/add-reducible-definition env ctx target (vec (.levelParams cases)) (vec (concat [p] xs1 xs2)) nil val))))
 
 (defn mk-no-confusion-ctors [env n]
   (let [{:keys [info cases ls v us]} (cases-data env n)]
@@ -212,7 +212,7 @@
                            fields (loop [t kt n 0]
                                     (if (e/forall? t) (recur (e/forall-body t) (inc n)) n))]
                        (env/update-extension
-                        (u/add-definition env ctx (str ctor ".noConfusion") (vec (.levelParams cases))
+                        (u/add-reducible-definition env ctx (str ctor ".noConfusion") (vec (.levelParams cases))
                                           binders p val)
                         :no-confusion {} assoc (str ctor ".noConfusion")
                         {:kind :per-ctor :arity (dec (count binders)) :num-fields fields}))))))))) env (.ctors info))))
@@ -256,13 +256,13 @@
         single? (= 1 (count (.ctors info)))
         val (if single? (u/mk-arrow ctx p p)
                 (enum-helper-app ctx "noConfusionTypeEnum" {"α" t "f" tag "P" p "x" x "y" y}))
-        env (u/add-definition env ctx (str n ".noConfusionType") lps [p x y] (e/sort' v) val)
+        env (u/add-reducible-definition env ctx (str n ".noConfusionType") lps [p x y] (e/sort' v) val)
         _ (u/set-env! ctx env)
         _ (u/implicit! ctx [p x y])
         h (u/local-decl ctx "h" (u/mk-eq ctx x y))
         val (if single? (let [q (u/local-decl ctx "p" p)] (u/mk-lambda-fvars ctx [q] q))
                 (enum-helper-app ctx "noConfusionEnum" {"α" t "f" tag "P" p "x" x "y" y "h" h}))]
-    (u/add-definition env ctx (str n ".noConfusion") lps [p x y h]
+    (u/add-reducible-definition env ctx (str n ".noConfusion") lps [p x y h]
                       (u/app (u/const' (str n ".noConfusionType") ls) [p x y]) val)))
 
 (defn mk-no-confusion-enum

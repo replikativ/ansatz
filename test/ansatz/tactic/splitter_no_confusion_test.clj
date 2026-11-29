@@ -120,7 +120,7 @@
     (parser/with-parser-state
       (parser/parse-ndjson-string @test-env/bundled-init-text)
       (fn [parsed]
-        (test-env/with-instance-registry
+        (test-env/with-bundled-metadata
           (:env (replay/replay (remove #(= "Nat.ctorIdx" (str (.name ^ansatz.kernel.ConstantInfo %))) (:decls parsed))
                                :verify? false :stop-on-error? true)))))))
 
@@ -157,7 +157,7 @@
     (parser/with-parser-state
       (parser/parse-ndjson-string @test-env/bundled-init-text)
       (fn [parsed]
-        (test-env/with-instance-registry
+        (test-env/with-bundled-metadata
           (:env (replay/replay (remove #(= "noConfusion_of_Nat" (str (.name ^ansatz.kernel.ConstantInfo %))) (:decls parsed))
                                :verify? false :stop-on-error? true)))))))
 

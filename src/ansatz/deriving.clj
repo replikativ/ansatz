@@ -360,7 +360,7 @@
         inst-type (u/mk-forall-fvars ctx binders (e/app (e/const' decidable-eq-name [tl]) tp))
         inst-val (u/mk-lambda-fvars ctx binders (u/app (e/const' dec-eq-name us) binders))
         env (-> (env/check-constant env (env/mk-def inst-name lps inst-type inst-val :hints :abbrev))
-                (instance/add-instance inst-name))]
+                (instance/register-instance inst-name))]
     (println "✓ deriving DecidableEq" type-name-str)
     env))
 
@@ -428,7 +428,7 @@
                                          (e/app (e/const' decidable-eq-name [eq-level]) type-const))
             ci (env/mk-def inst-name ind-levels inst-type term :hints :abbrev)
             env (-> (env/check-constant (:env ps) ci)
-                    (instance/add-instance inst-name))]
+                    (instance/register-instance inst-name))]
         (println "✓ deriving DecidableEq" type-name-str)
       ;; Lean isEnumType (an empty type is not one); a singleton's ofNat needs no lookup table
         (if (and (u/is-enum-type? env ind-ci)

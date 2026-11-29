@@ -27,9 +27,8 @@
 
    Deviations: the resource bound counts resolution steps (`config/*synth-max-steps*`) where Lean
    counts heartbeats; metavariable-free comparisons go to the kernel, which unfolds at default
-   transparency; Lean's reducibility attributes and class extension are not exported, so
-   reducibility and class membership are recovered as `ansatz.meta/reducible-const?` and
-   `ansatz.tactic.instance-index/mk-ctx` describe."
+   transparency; class membership is recovered as `ansatz.tactic.instance-index/mk-ctx`
+   describes."
   (:require [ansatz.bundle :as bundle]
             [clojure.string :as str]
             [clojure.java.io :as io]
@@ -86,6 +85,15 @@
              (update vs pos assoc :priority priority)
              (conj vs {:name inst-name :priority priority :order next-order}))]
     (env/with-extension env :instances (assoc idx cls (try-order vs)))))
+
+(defn register-instance
+  "Lean v4.36.0 Meta/Instances.lean:registerInstance: the declaration becomes
+   `instanceReducible` (it unfolds at `.instances` transparency) and an instance (`add-instance`).
+   Lean's `instance` command and `deriving` give a Prop-valued instance no reducibility status;
+   those callers use `add-instance` directly."
+  [^Env env inst-name & {:keys [priority] :or {priority 1000}}]
+  (-> (meta/set-reducibility-status env inst-name "instanceReducible")
+      (add-instance inst-name :priority priority)))
 
 (defn get-instances
   "The registry entries of a class, in Lean's try order among equal keys."
@@ -228,7 +236,6 @@
     {:ctx ctx
      :entry-data (atom {})
      :tries (atom {})
-     :instance-names (delay (into #{} (map :name) @ordered))
      ;; annotated entries grouped by root key, in insertion order
      :annotated-roots (delay (group-by (comp first :keys)
                                        (filter #(and (ii/annotated? %) (seq (:keys %))) @ordered)))
@@ -317,7 +324,7 @@
 (defn- whnf-i
   "whnf at Lean's `.instances` transparency (TC resolution's setting)."
   [ctx mctx st x]
-  (meta/whnf-at mctx st x :instances (:instance-name? ctx)))
+  (meta/whnf-at mctx st x :instances))
 
 (defn- add-local [st fid nm type bi]
   (assoc st :lctx (assoc (:lctx st) fid {:tag :local :id fid :name nm :type type :binder-info bi})))
@@ -628,8 +635,7 @@
    mvars) for `type` in `mctx` (already one depth deeper than the caller), or nil. Unification
    runs at `.instances` transparency, as Lean's `synthInstance?` configures it."
   [ctx st mctx type]
-  (binding [meta/*transparency* :instances
-            meta/*instance-name?* (:instance-name? ctx)]
+  (binding [meta/*transparency* :instances]
     (synth-main* ctx st mctx type)))
 
 (defn- synth-main*
@@ -787,8 +793,7 @@
   (let [state (index-state env index)
         class? (:class? (:ctx state))]
     {:env env :index index :state state :ictx (:ctx state)
-     :class? (fn [n] (or (class? n) (root-class? state n)))
-     :instance-name? (fn [n] (contains? @(:instance-names state) n))}))
+     :class? (fn [n] (or (class? n) (root-class? state n)))}))
 
 (defn synth-instance
   "Lean's `synthInstance?` in a metacontext: [mctx result] or nil (also nil when the problem is

@@ -89,7 +89,7 @@
                                (or (= status "reducible")
                                    (and (#{:instances :implicit} mode) (= status "instanceReducible"))
                                    (and (= mode :implicit) (= status "implicitReducible"))))
-                             (boolean (meta/can-unfold-default? loaded n mode (constantly true))))))
+                             (boolean (meta/can-unfold-default? loaded n mode)))))
                     (when (str/starts-with? (name/->string n) "ReducibilityFixture.")
                       (doseq [mode [:reducible :instances :implicit :default :all]
                               :let [allowed? (meta/can-unfold-default? loaded n mode)
@@ -175,3 +175,45 @@
           result (meta/whnf-at meta/empty-context {:env environment :lctx lctx} stuck :reducible)]
       (is (e/proj? (e/get-app-fn result)))
       (is (= instance (e/proj-struct (e/get-app-fn result)))))))
+
+(deftest generated-declarations-record-lean-statuses
+  ;; Lean records a status when it declares these (an absent entry reads semireducible,
+  ;; ReducibilityAttrs.lean getReducibilityStatusCore); the kernel's `abbrev` hint is no status.
+  (let [status #(meta/get-reducibility-status (a/env) (name/from-string %))]
+    (a/structure RdPoint [] (px Nat) (py Nat))
+    (a/class RdCls [S Type] (rdOp S))
+    (a/inductive RdTree [] (leaf) (node [l RdTree] [r RdTree]))
+    (a/inductive RdColor [] (red) (green) :deriving [DecidableEq])
+    (a/defn rdHead [xs :- (List Nat)] Nat (match xs nil 0 (cons h t) h))
+    ;; Meta/Structure.lean mkProjections: a structure's projection is reducible, a class's is not
+    (is (= "reducible" (status "RdPoint.px")))
+    (is (= "semireducible" (status "RdCls.rdOp")))
+    ;; Meta/Constructions: setReducibleAttribute on every auxiliary construction
+    (doseq [n ["RdTree.casesOn" "RdTree.recOn" "RdTree.below" "RdTree.brecOn"
+               "RdTree.noConfusionType" "RdTree.noConfusion"]
+            :when (env/lookup (a/env) (name/from-string n))]
+      (is (= "reducible" (status n)) n))
+    (is (env/lookup (a/env) (name/from-string "RdTree.casesOn")))
+    ;; Match.lean mkMatcherAuxDefinition: a (public) matcher is instanceReducible
+    (is (= "instanceReducible" (status "rdHead.match_1")))
+    ;; MutualDef.lean / Deriving/Basic.lean registerInstance: a data instance is instanceReducible
+    (is (= "instanceReducible" (status "instDecidableEqRdColor")))
+    (is (= "semireducible" (status "rdHead")))))
+
+(deftest an-absent-status-is-semireducible
+  ;; no `abbrev`-hint or registered-instance guess outside a legacy store
+  (let [bare (env/with-extension (a/env) :reducibility-status {})]
+    (is (= "semireducible" (meta/get-reducibility-status bare (name/from-string "Prod.fst"))))
+    (is (= "semireducible" (meta/get-reducibility-status bare (name/from-string "instAddNat"))))
+    (is (not (meta/can-unfold-default? bare (name/from-string "instAddNat") :instances)))))
+
+(deftest legacy-store-keeps-its-approximation
+  ;; a session prepared from an attribute corpus without reducibility rows
+  (let [prepared (:env (#'a/prepare-proof-session (env/with-extension (a/env) :reducibility-status {})
+                                                  nil nil {:attrs [] :instances (a/instance-index)
+                                                           :matchers {}}))]
+    (is (meta/legacy-reducibility? prepared))
+    (is (not (meta/legacy-reducibility? (a/env))))
+    (is (= "reducible" (meta/get-reducibility-status prepared (name/from-string "Prod.fst"))))
+    (is (= "instanceReducible" (meta/get-reducibility-status prepared (name/from-string "instAddNat"))))
+    (is (= "semireducible" (meta/get-reducibility-status prepared (name/from-string "Nat.add"))))))
