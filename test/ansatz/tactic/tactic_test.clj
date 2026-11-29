@@ -379,6 +379,18 @@
       (is (= parent-tag (:user-name (proof/mvar-decl ps (:id goal)))))
       (is (re-find #"Goal 1 \(main\)" (proof/format-goals ps))))))
 
+(deftest test-format-goal-marks-inaccessible-locals
+  (testing "an inaccessible local displays as name✝, in its hypothesis and where it occurs (Lean sanitizeNames)"
+    (let [nat (e/const' (name/from-string "Nat") [])
+          lctx (-> {} (red/lctx-add-local 1 "head" nat) (assoc-in [1 :inaccessible] true)
+                   (red/lctx-add-local 2 "n" nat))
+          target (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) nat (e/fvar 1) (e/fvar 2))
+          shown (proof/format-goal {:lctx lctx :type target})]
+      (is (re-find #"(?m)^  head✝ : Nat$" shown))
+      (is (re-find #"(?m)^  n : Nat$" shown))
+      (is (re-find #"⊢ .*head✝" shown))
+      (is (not (re-find #"head(?!✝)" shown))))))
+
 (deftest test-refine-main-goal-named-hole-keeps-goal
   (testing "refining with the main goal mvar preserves the current goal"
     (let [env (minimal-env)

@@ -429,13 +429,21 @@
   [ps]
   (empty? (:goals ps)))
 
+(defn- display-name
+  "A local's user name as Lean's goal display shows it: an inaccessible local (a name with
+   macro scopes, Lean's `mkFreshUserName`; `:inaccessible` here) prints as `name✝`
+   (LocalContext.sanitizeNames). Names that already carry the dagger are kept."
+  [decl]
+  (let [n (str (:name decl))]
+    (if (and (:inaccessible decl) (not (clojure.string/includes? n "✝"))) (str n "✝") n)))
+
 (defn display-expr
   "Lean-like text for `expr` in `lctx`, hypotheses shown by name (a dependent hypothesis or
    the target mentions earlier ones as free variables, which `pp` alone prints as ?fvN)."
   [lctx expr]
   (pp/pp (reduce (fn [x [id decl]]
                    (if (and (:name decl) (e/has-fvar-flag x))
-                     (e/instantiate1 (e/abstract1 x id) (e/const' (name/from-string (str (:name decl))) []))
+                     (e/instantiate1 (e/abstract1 x id) (e/const' (name/from-string (display-name decl)) []))
                      x))
                  expr lctx)))
 
@@ -448,7 +456,7 @@
   (let [lctx (:lctx goal)
         hyps (keep (fn [[id decl]]
                      (when (= :local (:tag decl))
-                       (str "  " (or (:name decl) (str "?fv" id))
+                       (str "  " (if (:name decl) (display-name decl) (str "?fv" id))
                             " : " (display-expr lctx (:type decl)))))
                    lctx)
         goal-str (display-expr lctx (:type goal))]
