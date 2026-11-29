@@ -66,7 +66,8 @@ inductive Vec (α : Type) : Nat → Type     (a/inductive Vec [α Type] :indices
 | Lean 4 | Ansatz | What it does |
 |--------|--------|-------------|
 | `intro h` | `(intro h)` | Name a hypothesis |
-| `exact term` | `(apply term)` | Provide exact proof term |
+| `exact term` | `(exact term)` | Provide exact proof term |
+| `apply lemma` | `(apply lemma)` | Apply a lemma, leaving its premises as goals |
 | `assumption` | `(assumption)` | Use hypothesis matching goal |
 | `rfl` | `(rfl)` | Reflexivity (`a = a`) |
 | `simp [lem]` | `(simp [lem])` | Simplify with rewrite lemmas |
@@ -101,7 +102,7 @@ Both systems implement identical CIC:
 
 | Component | Lean 4 (C++) | Ansatz (Java) | Status |
 |-----------|-------------|---------------|--------|
-| Expressions | `expr.h` | `Expr.java` | Identical (11 node types) |
+| Expressions | `expr.h` | `Expr.java` | Same node kinds (Lean's literal node is split into Nat and String tags) |
 | Type checking | `type_checker.cpp` | `TypeChecker.java` | Same algorithm |
 | Reduction | `type_checker.cpp` | `Reducer.java` | Same rules (beta/delta/iota/zeta/proj) |
 | Universe levels | `level.h` | `Level.java` | Same algebra (max/imax) |
@@ -158,7 +159,11 @@ Ansatz is **not** a Lean 4 frontend — it's a Clojure library that shares Lean 
 - **[Loogle](https://loogle.lean-lang.org/)** — Search by name or pattern: `Nat._, _ + _ = _ + _`
 - **[Lean Finder](https://leanfinder.github.io/)** — Natural language: "multiplication distributes over addition"
 - **[Mathlib API Docs](https://leanprover-community.github.io/mathlib4_docs/)** — Browsable with fuzzy search
-- In Ansatz REPL: `(s/find-decl ctx "add_comm")` searches by name substring
+- In the Ansatz REPL: `(exact?)` tries the local context and simple closers and, when the store
+  has a catalogue (the optional `:datahike` module), the library itself for a lemma that closes
+  the goal; and
+  `(s/find-decl ctx "add_comm")` lists declarations by name substring (`s` is
+  `ansatz.export.storage`, `ctx` a `prepare-verify` context — see [CLAUDE.md](../CLAUDE.md))
 
 ### Additional Resources
 
