@@ -1,7 +1,7 @@
 (ns ansatz.rewrite-projection-test
   (:require [clojure.test :refer [deftest is use-fixtures]]
             [ansatz.core :as a]
-            [ansatz.test-env :as test-env]
+            [ansatz.fixtures :as fixtures]
             [ansatz.kernel.env :as env]
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.name :as name]
@@ -10,17 +10,17 @@
             [ansatz.meta :as meta]
             [ansatz.meta.kabstract :as ka]))
 
-(use-fixtures :once
+;; A complete session (load-init!): rw's transparency reads the env's Lean reducibility
+;; metadata (meta/closed-defeq-at-transparency), which a bare replayed Init env lacks.
+(use-fixtures :once fixtures/isolated-session
   (fn [t]
-    (let [saved @a/ansatz-env]
-      (try
-        (reset! a/ansatz-env @test-env/checked-bundled-init-env)
-        (binding [*ns* (the-ns 'ansatz.rewrite-projection-test)]
-          (a/structure RewriteOut [] (wv Nat) (ok Bool))
-          (a/structure RewriteNested [] (out RewriteOut))
-          (a/defn rewrite-out-f [n :- Nat] RewriteOut (RewriteOut.mk n true))
-          (t))
-        (finally (reset! a/ansatz-env saved))))))
+    (a/load-init!)
+    (binding [*ns* (the-ns 'ansatz.rewrite-projection-test)
+              a/*verbose* false]
+      (a/structure RewriteOut [] (wv Nat) (ok Bool))
+      (a/structure RewriteNested [] (out RewriteOut))
+      (a/defn rewrite-out-f [n :- Nat] RewriteOut (RewriteOut.mk n true))
+      (t))))
 
 (defn- verified? [nm]
   (let [ci (env/lookup (a/env) (name/from-string nm))]
@@ -144,8 +144,9 @@
                                            '[n :- Nat, m :- Nat, h :- (= n m)]
                                            '(= n m) [tactic])))))
 
-(deftest ^:wip rewrite-default-keeps-ordinary-definitions-opaque
-  ;; Lean Rewrite.Config defaults to .reducible; closed Meta defeq still unfolds this definition.
+(deftest rewrite-default-keeps-ordinary-definitions-opaque
+  ;; Lean Rewrite.Config defaults to .reducible: kabstract does not unfold the semireducible
+  ;; hidden-id, so the pattern f (hidden-id n) has no instance in f n (as in Lean).
   (a/defn hidden-id [n :- Nat] Nat n)
   (is (thrown-with-msg? clojure.lang.ExceptionInfo
                         #"Did not find an occurrence of the pattern"
