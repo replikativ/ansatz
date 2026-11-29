@@ -3,6 +3,7 @@
    RB tree tests run against bundled Init (no Mathlib needed).
    GD convergence tests require Mathlib store (skipped if unavailable)."
   (:require [ansatz.test-env :as test-env]
+            [ansatz.fixtures :as fixtures]
             [clojure.test :refer [deftest testing is use-fixtures]]
             [ansatz.core :as a]
             [ansatz.kernel.env :as env]
@@ -1166,3 +1167,17 @@
             (str f " runtime merges correctly"))
         (is (= '(1 2) ((deref (resolve f)) '() '(1 2))) (str f " nil-left"))
         (is (= '(1) ((deref (resolve f)) '(1) '())) (str f " nil-right"))))))
+
+;; ============================================================
+;; The Clojure model (examples/clojure_model.clj, doc/clojure-semantics.md)
+;; ============================================================
+
+(deftest test-clojure-model-example
+  ;; The file asserts every step the doc shows: a/foreign ^:model, check-model!, a/conforms,
+  ;; a/port, the trust report, the :tested gap, a/defmodel over Value, a recursive proof and
+  ;; a refusal. Its declarations stay inside this test (they reuse names other tests define).
+  (fixtures/isolated-session
+   (fn []
+     (binding [*ns* *ns*]
+       (load-file "examples/clojure_model.clj"))
+     (is (= :ported ((requiring-resolve 'ansatz.clj-model.boundary/status) 'clamp))))))
