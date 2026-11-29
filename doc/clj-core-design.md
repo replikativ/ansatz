@@ -1172,8 +1172,8 @@ The framing is **descriptive, not prescriptive**:
 Members of the Clojure community have asked for big-step and denotational semantics for Clojure,
 like Scheme's formal semantics. The uses named are reasoning about Clojure programs, education, and
 a foundation for programming-language research on the Clojure ecosystem; this document is meant to
-serve them. Once
-it stands on its own, CljCore may move to its own repository that depends on Ansatz (Q10).
+serve them. Once it stands on its own, CljCore may move to its own repository that depends on
+Ansatz (Q10).
 
 ### 5.4 Order of work
 
