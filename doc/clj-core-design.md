@@ -1,87 +1,126 @@
 # CljCore: a formal core of Clojure, and λK on top of it (M1 design)
 
-**Status: design proposal for review. Nothing here is implemented.** This note fixes the M1
-design of CljCore, an executable small-step semantics of a core of Clojure defined in Ansatz,
-and of how Klara's λK is rebuilt on top of it. It builds on the formalization report (layers
-L0–L6, the `Host` record, the Klara deltas) and on the M0 host matrix in `tools/clj-hosts/`.
+**Status: design proposal for review, revision 2. Nothing here is implemented.**
+
+This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
+Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
+formalization report (layers L0–L6, the `Host` record, the Klara deltas) and on the M0 host matrix
+in `tools/clj-hosts/`.
+
+Revision 2 records the review decisions:
+
+- Typed children in `Tm`.
+- IEEE doubles as bit patterns.
+- An oracle for unspecified choices, with a relational reading.
+- Laziness as an explicit v1 scope limit.
+- A section on semantics styles and presentation (§5).
+- A section on the three universes and their embeddings (§3.4).
+- An updated list of open and decided questions (§9).
 
 Sources, as read on 2026-11-29:
 
-- **Ansatz** `origin/main` @ `204607be` (this worktree). Paths without a repository prefix are
-  relative to it.
-- **Klara** `~/Development/klara-lk`, branch `lk` @ `58eec1a`, *plus* the uncommitted working
-  tree that moves the pin to ansatz 0.2.686 (flat match arms; `deps.edn`, 33 files). Line numbers
-  for klara-lk refer to that working tree. Paths: `formal/src/klara/lk/X.clj` is written
-  `lk/X.clj`; `src/klara/runtime/X.clj` is written `runtime/X.clj`.
-- **Clojure** source `~/Development/clojure` @ `2cea6925` (1.13 master), for JVM facts.
-- The report `~/.cache/ansatz-clj-formal/clojure-formalization.md` ("the report") and the M0
-  results `tools/clj-hosts/README.md`, `tools/clj-hosts/results/summary.md` ("M0").
+- **Ansatz:** `origin/main` @ `204607be`. Paths without a repository prefix are relative to it.
+- **Klara:** `~/Development/klara-lk`, branch `lk` @ `58eec1a`, plus the uncommitted working tree
+  that moves the pin to ansatz 0.2.686 (flat match arms; `deps.edn` and 32 other files).
+  - Line numbers for klara-lk refer to that working tree.
+  - `lk/X.clj` stands for `formal/src/klara/lk/X.clj`.
+  - `runtime/X.clj` stands for `src/klara/runtime/X.clj`.
+- **Clojure:** source `~/Development/clojure` @ `2cea6925` (1.13 master), for JVM facts.
+- **The report** (`~/.cache/ansatz-clj-formal/clojure-formalization.md`) and **M0**
+  (`tools/clj-hosts/README.md`, `tools/clj-hosts/results/summary.md`).
 
-Claims about code cite `file:line`. **(unverified)** marks what I did not check against code or
-a running host. No JVM was run for this note.
+Claims about code cite `file:line`. **(unverified)** marks what I did not check against code or a
+running host. No JVM was run for this note.
 
 ---
 
 ## 0. Summary
 
-**What CljCore is.** A deep embedding of a core of Clojure in Ansatz, in λK's style: de Bruijn
-terms, a total `step : Config → Option Config` computed from a one-step outcome `ev`, a budgeted
-`run`, and results *value / thrown / no claim / exhausted*. It is parameterized by a `Host`
-record. "No claim" is where Clojure leaves behaviour unspecified, where hosts differ and the
-profile does not decide, or where the model does not reach. Ansatz compiles it to Clojure, so it
-is also a reference interpreter that joins the M0 harness as a "host".
+**What CljCore is.**
 
-**How λK relates.** λK = CljCore's shared core fragment, run under a Klara host profile `K`, plus
-Klara's extensions (effects, staging, jobs, sources/`reference`, executables), observed through
-Klara's coarser relation. Dependency is one-way: CljCore names no Klara concept, and everything
-Klara-specific (canonical order, the `K` profile, the delta register, the bridge theorems) lives
-in klara-lk.
+- A deep embedding of a core of Clojure in Ansatz, in λK's style:
+  - de Bruijn terms;
+  - a total `step` computed from a one-step outcome `ev`;
+  - a budgeted `run`;
+  - results *value / thrown / no claim / exhausted*.
+- It is parameterized by a `Host` record and by an **oracle** for every choice Clojure leaves
+  unspecified (hash iteration order, effect order in large map literals; later, scheduling).
+  - Under a fixed oracle `step` is an executable function, so Ansatz compiles it to Clojure. This
+    is how it joins the M0 harness as a reference "host".
+  - Quantified over all oracles it is a relational semantics: the set of allowed outcomes (R5RS
+    §7.2's permute/unpermute).
+- *No claim* is kept for what the model does not track at all.
 
-**Two theorems carry Klara's guarantees to plain Clojure:**
+**How λK relates.**
 
-- **Theorem A (embedding, in klara-lk).** On λK's core fragment, λK's `run` *is* CljCore's
-  `run` under `K` (up to closure identity stamps and world sources).
-- **Theorem B (host refinement, generic part in Ansatz).** One evaluator under two hosts runs in
-  lock step, so `K` relates to every conforming host `H` through per-primitive obligations: on a
-  program whose `K`-run passes the delta monitor, `K`'s result is within `H`'s claim modulo
-  Klara's observation `ObsK`.
+- λK is CljCore's shared core fragment, run under a Klara host profile `K` with the canonical-order
+  oracle, plus Klara's extensions:
+  - effects;
+  - staging;
+  - jobs;
+  - sources and `reference`;
+  - executables.
+
+  It is observed through Klara's coarser relation.
+- The dependency is one-way. CljCore names no Klara concept.
+
+**Two theorems carry Klara's guarantees to plain Clojure.**
+
+- **Theorem A** (embedding, in klara-lk): on λK's core fragment, λK's `run` *is* CljCore's `run`
+  under `K`, up to closure identity stamps and world sources.
+- **Theorem B** (host refinement, generic part in Ansatz): one evaluator under two hosts runs in
+  lock step.
+  - Relating `K` to every conforming host `H` therefore reduces to one obligation per primitive.
+  - `K`'s canonical order is one admissible oracle, so on a program whose `K`-run passes the delta
+    monitor, `K`'s result is among `H`'s allowed outcomes, modulo Klara's observation `ObsK`.
 
 Composed with Klara's admission (`Admit`, `lk/obs.clj:495`) and the leave theorems
-(`lk/leave.clj:964`, `:1163`), an installed executable then agrees, on unmodified Clojure in the
-monitored fragment, with what every conforming host claims. Real hosts conform to their `Host`
+(`lk/leave.clj:964`, `:1163`), an installed executable agrees on unmodified Clojure in the
+monitored fragment with what every conforming host may do. Real hosts conform to their `Host`
 instances by test (the harness), not by proof.
 
-**Delta register.** λK's constructs against Clojure: of 26 `Tm` constructors 14 are shared core and
-12 are Klara extensions; of 12 `Datum` constructors all 12 have a Clojure counterpart; of 41
-primitives 39 are shared (with deltas on some arguments) and 2 are extensions. The deltas collapse
-into 25 rows (§2.6): **4 host-profile choices, 4 coarser-observation, 9 real differences in
-value, 7 restrictions (Klara errs or rejects where Clojure answers), 1 Klara accepts more.**
+**Delta register.**
 
-**Key design decisions** (each argued below; the open ones are in §8):
+| λK construct | Shared core | Klara extension | Note |
+|---|---|---|---|
+| 26 `Tm` constructors | 14 | 12 | |
+| 12 `Datum` constructors | all 12 have a Clojure counterpart | — | |
+| 41 primitives | 39 | 2 | some shared primitives have deltas on some arguments |
 
-1. Values are terms (one inductive `CljCore.Tm`, collections as constructors over chains), so
-   closures can live in data. First-order data is a predicate. λK's `Datum` and `CljM.V` embed
-   into it.
-2. Closures have identity by *activation stamps*, assigned when a body is instantiated, at no
-   extra move. JVM Clojure creates a new fn object per evaluation of `fn*`
-   (`Compiler.java:5607-5631`), and `(= f f)` / `(= (fn [] 1) (fn [] 1))` give `[true false]` on
-   all five hosts (M0 `:eq/fn-identity`).
-3. Every state change is an outcome that propagates to its handler as λK's publication does
-   (`lk/core.clj:390`): `def`, `set!`, atom writes and allocation, output. Dynamic bindings are
-   installed frames in the term, like λK's `handling`, so they compose with λK's multi-shot
-   continuations.
-4. `loop*`/`recur` desugar to `fix` exactly as λK's expander does; `letfn*` is a native mutual
-   group; `fn*` is multi-arity and variadic.
-5. The library is a per-host primitive table (CljM's first-order ops for the JVM-1.12 profile)
-   plus a prelude written in Clojure, as in Clojure's own `core.clj`. The v1 prelude is eager
-   under a `quiet` frame: a realization that throws or has an effect gives *no claim*.
-6. λK keeps its own `Tm`. The bridge is a fragment predicate on λK terms, a translation into
-   CljCore, and a simulation theorem. A parameterized `Tm` that λK would extend is deferred,
-   because it means re-proving 25.6k lines and 1,565 theorems of klara-lk.
+The deltas collapse into **25 rows** (§2.6):
 
-**First two build steps** (§7): S1, the L0 types, `Tm`, substitution and `Host`/`Config`; S2,
-the evaluator for the pure special forms with the front end, checked against M0's
-special-form probes.
+- 4 host-profile choices;
+- 4 coarser-observation rows;
+- 9 real differences in value;
+- 7 restrictions (Klara errs or rejects where Clojure answers);
+- 1 row where Klara accepts more.
+
+**Decided** (revision 2):
+
+1. **λK keeps its own `Tm`; a bridge connects the two** (option (a), §3.1).
+2. **`CljCore.Tm` has typed children.** It is a nested inductive:
+   - arities, catch clauses, map entries and letfn groups are their own types;
+   - argument lists and collection items are `List Tm`.
+
+   This is subject to a 1–2 day spike at the start of S1 (§3.1, §8). Fallback: chains, with an
+   Ansatz gap filed.
+3. **Doubles are IEEE bit patterns** (`UInt64`), not Lean `Float`. Equality and identity are on
+   bits; operations that are not yet specified are no claim (§3.2).
+4. **An oracle-based relational semantics** for unspecified choices (§3.5).
+5. **Laziness is eager in v1** (`quiet`). Infinite seqs are out of scope in v1 (§1.4, §1.6).
+6. **Three universes with a proved embedding chain** `Value → CljM.V → Tm` (§3.4).
+
+**Proposed and still open:**
+
+- closure identity by activation stamps (§3.3);
+- the Klara deltas (§9).
+
+**First two build steps** (§8):
+
+- **S1:** the representation spike, then the L0 types, `Tm`, substitution, `Host`/`Config` and the
+  embeddings.
+- **S2:** the evaluator for the pure special forms and the front end, checked against M0's
+  special-form probes.
 
 ---
 
@@ -89,26 +128,27 @@ special-form probes.
 
 ### 1.1 Input
 
-- **v1: host-macroexpanded forms.** A top-level form is expanded by the JVM 1.12 host's
-  `macroexpand-1` loop, which respects special forms and `quote`, as `translate.clj:885` does.
-  The front end then resolves symbols, desugars and checks, and produces a closed `Tm`. Following
-  `Compiler.eval`, a top-level `do` is split into separate top-level forms
-  (`Compiler.java:7747-7748`, cited by the report).
-- **Intercepted before host expansion.** Some macros expand into host-specific code or interop,
-  so the front end handles them itself, as `translate.clj` already does for `let`/`fn`/`loop`/`case`:
+- **v1: host-macroexpanded forms.**
+  - A top-level form is expanded by the JVM 1.12 host's `macroexpand-1` loop, which respects special
+    forms and `quote`, as `translate.clj:885` does.
+  - The front end then resolves symbols, desugars and checks, and produces a closed `Tm`.
+  - A top-level `do` is split into separate top-level forms, as `Compiler.eval` does
+    (`Compiler.java:7747-7748`, cited by the report).
+- **Intercepted before host expansion.** Some macros expand into host-specific code or interop. As
+  `translate.clj` already does for `let`/`fn`/`loop`/`case`, the front end handles them itself:
   - `let`, `fn`, `loop` with destructuring: the 1.11+ map destructuring calls
-    `PersistentArrayMap/createAsIfByAssoc` **(recalled, unverified)**. Reuse CljM's
+    `PersistentArrayMap/createAsIfByAssoc` **(recalled, unverified)**. These reuse CljM's
     `destructure-bindings` (`translate.clj:395`).
-  - `case`: `case*` is a hash dispatch. Desugar it to tests with a hashed-key equality primitive,
-    as `CljM.caseIn` does (`colls.clj:534`).
-  - `binding`: the JVM version expands to `push-thread-bindings` + `try`/`finally`; cljs uses
-    `set!` and restore.
+  - `case`: `case*` is a hash dispatch. It is desugared to tests with a hashed-key equality
+    primitive, as `CljM.caseIn` does (`colls.clj:534`).
+  - `binding`: the JVM expands it to `push-thread-bindings` plus `try`/`finally`; cljs expands it to
+    `set!` plus a restore.
   - `doseq` and `for`: their chunked-seq expansions call `.nth` on chunks **(recalled)**.
   - `defn`/`def` metadata: dropped, except `:dynamic`.
 
   Any interop left after expansion is rejected by the model (no claim). It is never guessed.
-- **M3: macroexpansion as evaluation.** clojure.core's macros run in the model over forms as
-  data, with syntax-quote specified (report §8). Out of scope here.
+- **M3: macroexpansion as evaluation.** clojure.core's macros run in the model over forms as data,
+  with syntax-quote specified (report §8).
 - **The reader (L1)** is not modelled. Corpus forms are read by the host reader.
 
 ### 1.2 Special forms in scope
@@ -116,22 +156,25 @@ special-form probes.
 | Form | v1 meaning (summary) |
 |---|---|
 | `quote` | a datum literal: atoms, lists, vectors, maps, sets, symbols |
-| `if` | Clojure truthiness: `nil` and `false` are false (λK `truthy`, `lk/term.clj:168-171`). The JVM tests by identity against `Boolean.FALSE`, which differs only for interop booleans |
-| `do` | desugared to `let_` with an unused binder (λK's expander also treats `do` as surface, `runtime/expand.clj` ns doc; that it uses `let` is **unverified**) |
+| `if` | Clojure truthiness: `nil` and `false` are false (λK `truthy`, `lk/term.clj:168-171`). The JVM tests identity against `Boolean.FALSE`, which differs only for interop booleans |
+| `do` | a `let_` with an unused binder. λK's expander also treats `do` as surface (`runtime/expand.clj` ns doc); that it uses `let` is **unverified** |
 | `let*` | nested single-binding `let_`, left to right |
-| `fn*` | multi-arity, at most one variadic arity, optional self name; a variadic rest arrives as a seq, or `nil` when empty (M0 `:eval/fn-variadic-rest-seq`, `:eval/fn-variadic-empty-rest`) |
-| `loop*` / `recur` | desugared to `fix`: a `recur` becomes a direct call of the enclosing loop's or arity's own function, passing a variadic rest as one argument (M0 `:eval/fn-recur-variadic`). Tail position and arity are checked statically, otherwise *rejected* |
+| `fn*` | multi-arity, at most one variadic arity, optional self name. A variadic rest arrives as a seq, or `nil` when empty (M0 `:eval/fn-variadic-rest-seq`, `:eval/fn-variadic-empty-rest`) |
+| `loop*` / `recur` | desugared to a self-recursive fn. A `recur` becomes a direct call of the enclosing loop's or arity's own function, passing a variadic rest as one argument (M0 `:eval/fn-recur-variadic`). Tail position and arity are checked statically; otherwise the form is *rejected* |
 | `letfn*` | a mutually recursive group (`letfn_`) |
 | `throw` | throws a value. With `Host.throwAny` false (JVM), a non-exception value throws a type error instead (M0 `:ex/throw-non-throwable`) |
-| `try` / `catch` / `finally` | catch clauses in order, by selector (§3.6). `finally` runs after the body or the handler and keeps their outcome; a throw in `finally` replaces it |
-| `def` | interned at analysis (as the compiler does), root published with a fresh stamp when run. Its value is `#'g` (JVM, bb, nbb) or the value (cljs) per `Host.defValue` (M0 `:eval/def-returns-var`) |
-| `var` | `#'g`, a var value; calling it calls the var's current value (M0 `:eval/var-call`) |
-| `set!` | on dynamic vars only: sets the innermost thread binding. Outside a binding: throws (JVM) or sets the root (cljs), per `Host.setRoot` (M0 `:dyn/set-bang-root`) |
-| `binding` (intercepted macro) | installs a thread-binding frame. On a non-dynamic var it throws (JVM) or binds (cljs) per Host (M0 `:dyn/binding-non-dynamic`) |
-| `case*` (via `case`) | hashed-key equality on constant tests; no match throws `IllegalArgument` |
+| `try` / `catch` / `finally` | catch clauses in order, by selector (§3.2). `finally` runs after the body or the handler and keeps their outcome; a throw in `finally` replaces it |
+| `def` | interned at analysis, as the compiler does; the root is published with a fresh stamp when the form runs. Its value is `#'g` (JVM, bb, nbb) or the value (cljs), per `Host.defValue` (M0 `:eval/def-returns-var`) |
+| `var` | `#'g`, a var value. Calling it calls the var's current value (M0 `:eval/var-call`) |
+| `set!` | on dynamic vars only: sets the innermost thread binding. Outside a binding it throws (JVM) or sets the root (cljs), per `Host.setRoot` (M0 `:dyn/set-bang-root`) |
+| `binding` (intercepted macro) | installs a thread-binding frame. On a non-dynamic var it throws (JVM) or binds (cljs), per `Host` (M0 `:dyn/binding-non-dynamic`) |
+| `case*` (via `case`) | hashed-key equality on constant tests. No match throws `IllegalArgument` |
 
-Not in scope: `new`, `.`, `deftype*`, `reify*`, `import*`, `monitor-enter`/`-exit`, `js*`, `ns`,
-`in-ns` (one namespace `user` plus `clojure.core`).
+Not in scope:
+
+- `new`, `.`, `deftype*`, `reify*`, `import*`;
+- `monitor-enter`/`-exit`, `js*`;
+- `ns` and `in-ns`. There is one namespace, `user`, plus `clojure.core`.
 
 ### 1.3 Data universe
 
@@ -140,99 +183,142 @@ Not in scope: `new`, `.`, `deftype*`, `reify*`, `import*`, `monitor-enter`/`-exi
 | `nil`, booleans | |
 | longs | JVM tower: 64-bit, `+ - * inc dec` throw on overflow. JS tower: exact only below 2^53 |
 | BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1 |
-| doubles | IEEE binary64 (Lean `Float`, as CljM). Mixed long/double arithmetic and division by zero are no claim, because the JVM result depends on the compiler path (M0 `:div0/*`) |
-| chars | JVM. On cljs `Host.charIsStr` (`\a` is `"a"`) |
-| strings | UTF-16 code units: `count`/`subs` agree on all five hosts (M0 `:str/count-non-bmp`) |
+| doubles | IEEE binary64 **as bit patterns** (§3.2). `=`, `<`, `zero?`, `NaN?` and exact conversions are specified on the bits. Rounding arithmetic (`+ - * /`) and printing are no claim until an IEEE model lands, which needs no change to `Tm`. Mixed long/double operations and division by zero stay no claim: the JVM result depends on the compiler path (M0 `:div0/*`) |
+| chars | JVM. On cljs `Host.charIsStr` holds (`\a` is `"a"`) |
+| strings | UTF-16 code units. `count` and `subs` agree on all five hosts (M0 `:str/count-non-bmp`) |
 | keywords, symbols | namespace and name kept apart (`name`/`namespace`, M0 `:name/basic`) |
-| lists, vectors, realized seqs, maps, sets, map entries | maps: array map (insertion order) or hash map per `Host.arrayMap`; sets are always hashed; a seq carries an "ordered" flag, as CljM's `vlseq` does (`clj_model.clj:49`) |
+| lists, vectors, realized seqs, maps, sets, map entries | Maps are array maps (insertion order) or hashed (oracle order), per `Host.arrayMap`. Sets are always hashed |
 | closures | with identity (§3.3) |
 | vars `#'g` | by qualified name |
 | atoms, volatiles | heap cells with identity (L5, single-threaded) |
 | exception objects | `ex-info` (message, data, cause) and built-in error kinds |
 
-Excluded from v1: ratios and BigDecimals (no claim; JVM only), sorted collections (M2), records
-and types, regexes, transients, unrealized lazy seqs (§1.4), metadata beyond var `:dynamic`, Java
-and JS objects, arrays.
+Excluded from v1:
+
+- ratios and BigDecimals (no claim; JVM only);
+- sorted collections (M2);
+- records and types;
+- regexes;
+- transients;
+- unrealized lazy seqs (§1.4);
+- metadata beyond var `:dynamic`;
+- Java and JS objects, and arrays.
 
 ### 1.4 Library: primitives and prelude
 
-- **Primitives.** A closed table, `PrimOp`, of the operations that are Java/JS code in the hosts:
-  numbers, `=`, `compare`, type tests, `count nth get assoc dissoc conj contains? seq first rest
-  next cons`, the collection constructors, `str`/`subs`/`name`/`namespace`/`keyword`/`symbol`,
-  `hash` (later), atom/volatile/var operations, `ex-info`/`ex-data`/`ex-message`/`ex-cause`.
-  Each has a fixed arity, as in λK (`lk/term.clj:40-46`). Its meaning is per host:
-  `Host.prims : PrimOp → Tm → PrimRes`, with `PrimRes = ok v | fail kind msg | noClaim`.
-  - For the JVM-1.12 profile the table is CljM's first-order ops, transported through `ιM`
-    (§3.4, §5). A few are *control primitives* that step to a term (`apply`, `swap!`,
-    `alter-var-root`), handled in `ev` like λK's `reference`.
-- **Prelude.** The rest of clojure.core in scope is Clojure source loaded by the front end, as
-  λK's prelude is λK source (`prelude.lk`) and as Clojure's `core.clj` defines `+` over a binary
-  `Numbers.add`. This covers variadic arithmetic and comparison, `map`, `filter`, `reduce`,
-  `into`, `update`, `merge`, `partial`, `comp`, and so on. The front end turns a call of a core
-  function with JVM `:inline` metadata, at an inlined arity, into the primitive, as the JVM
-  compiler does. Redefining a core var is no claim (SCI does not inline).
-- **Laziness in v1: eager under `quiet`.** Lazy library functions realize eagerly inside a
-  runtime frame `quiet`. A throw, a state change or output inside the frame becomes **no
-  claim**. So a pure, terminating realization gives the lazy result, and anything whose meaning
-  depends on *when* realization happens gets no claim:
-  - which `try` catches the error (M0 `:lazyex/*`);
-  - chunked effect counts (M0 `:chunk/*`);
-  - infinite seqs, which run out of budget.
+**Primitives.** A closed table, `PrimOp`, holds the operations that are Java or JS code in the
+hosts:
 
-  Real laziness (thunks, chunk size from `Host`) is M2.
+- numbers, `=`, `compare`, type tests;
+- `count nth get assoc dissoc conj contains? seq first rest next cons`;
+- the collection constructors;
+- `str`, `subs`, `name`, `namespace`, `keyword`, `symbol`;
+- `hash` (later);
+- atom, volatile and var operations;
+- `ex-info`, `ex-data`, `ex-message`, `ex-cause`.
+
+How a primitive behaves:
+
+- Each has a fixed arity, as in λK (`lk/term.clj:40-46`).
+- Its meaning is per host: `Host.prims : PrimOp → List Tm → PrimRes`, with
+  `PrimRes = ok v | fail kind msg | noClaim`.
+- For the JVM-1.12 profile, the table is CljM's first-order ops, transported through the
+  embedding (§3.4, §6).
+- A few are *control primitives* that step to a term (`apply`, `swap!`, `alter-var-root`). They are
+  handled in `ev`, as λK handles `reference`.
+
+**Prelude.** The rest of clojure.core in scope is Clojure source loaded by the front end:
+variadic arithmetic and comparison, `map`, `filter`, `reduce`, `into`, `update`, `merge`,
+`partial`, `comp`, …
+
+- This follows λK, whose prelude is λK source (`prelude.lk`), and Clojure itself, whose `core.clj`
+  defines `+` over a binary `Numbers.add`.
+- A call of a core function at an arity where JVM `:inline` metadata applies becomes the primitive,
+  as the JVM compiler does it.
+- Redefining a core var is no claim, because SCI does not inline.
+
+**Laziness in v1: eager under `quiet`, and infinite seqs out of scope.**
+
+- Lazy library functions realize their whole result at once, inside a runtime frame `quiet`.
+  - A throw, a state change or output inside the frame becomes **no claim**.
+  - A pure, terminating realization gives exactly the lazy result.
+- Anything whose meaning depends on *when* realization happens gets no claim:
+  - which `try` catches the error (M0 `:lazyex/*`);
+  - chunked effect counts (M0 `:chunk/*`).
+- Infinite seqs never finish realizing. So `(range)`, `(iterate f x)`, `(repeat x)` and `(cycle c)`
+  are **out of scope in v1**, including everyday uses such as `(take 5 (range))`. Their runs end
+  exhausted, which is no claim.
+- Real laziness is M4/M5: a `lazy` value that is a closure-backed thunk with memoization state in
+  the heap, and chunk size from `Host` (§1.6).
 
 ### 1.5 State (single-threaded)
 
-- **Vars.** A world maps qualified names to cells `{root?, stamp, dynamic}`:
-  - `def` publishes a root with a fresh stamp (λK `publish`, `lk/world.clj:61-66`);
-  - the front end interns every name a top-level form `def`s before the form runs (JVM
-    semantics), so forward references *inside* a form resolve;
-  - a symbol that resolves to no local, var or primitive is *rejected*;
-  - deref of an unbound var is no claim: the JVM returns a `Var$Unbound` object and cljs `nil`
-    (M0 `:dyn/unbound-var`).
+**Vars.** A world maps qualified names to cells `{root?, stamp, dynamic}`.
 
-  Stamps are not observable to Clojure programs. They are in CljCore because Klara's premises
+- `def` publishes a root with a fresh stamp (λK `publish`, `lk/world.clj:61-66`).
+- Before a top-level form runs, the front end interns every name it `def`s (JVM semantics).
+- A symbol that resolves to no local, var or primitive is *rejected*.
+- Deref of an unbound var is no claim: the JVM returns a `Var$Unbound` object, cljs gives `nil`
+  (M0 `:dyn/unbound-var`).
+- Stamps are not observable to Clojure programs. They are in CljCore because Klara's premises
   attach to them (§4).
-- **Dynamic binding**: installed frames in the term (§3.5). `with-redefs` goes through
-  `alter-var-root` (a publication).
-- **Atoms and volatiles**: a heap of cells with fresh ids.
-  - `compare-and-set!` compares by identity: no claim when the values are `=` but not provably the
-    same object (M0 `:ident/atom-cas-equal-value` differs between JVM and cljs).
-  - Validators and watches are M1-late (M0 `:state/atom-validator`, `:state/atom-watch` are common).
-- **Output** (`println`, `pr`): an append-only trace, observed like M0's `:out`. This is an
-  M1 stretch goal. Until then printing is no claim.
-- **Budget**: as λK. One move per reduction (beta, a let of a value, an `if` on a value, a
-  primitive, resolving a global, catching, a publication, a binding install or exit, a write);
-  observing the final value costs one move; variables, literals and pushing frames are free. A
-  run out of budget is `exhausted`, which the harness treats as no claim.
+
+**Dynamic binding.** Installed frames in the term (§3.5). `with-redefs` goes through
+`alter-var-root`, which is a publication.
+
+**Atoms and volatiles.** A heap of cells with fresh ids.
+
+- `compare-and-set!` compares by identity. It is no claim when the values are `=` but not provably
+  the same object (M0 `:ident/atom-cas-equal-value` differs between the JVM and cljs).
+- Validators and watches are M1-late. M0 `:state/atom-validator` and `:state/atom-watch` are common
+  to all hosts.
+
+**Output** (`println`, `pr`). An append-only trace, observed like M0's `:out`. This is an M1
+stretch goal; until then printing is no claim.
+
+**Budget.** As λK:
+
+- one move per reduction: beta, a let of a value, an `if` on a value, a primitive, resolving a
+  global, catching, a publication, a binding install or exit, a write;
+- one move to observe the final value;
+- variables, literals and pushing frames are free;
+- a run out of budget is `exhausted`, which the harness treats as no claim.
 
 ### 1.6 Excluded, and why
 
 | Excluded | Why | When |
 |---|---|---|
-| Interop beyond the primitive table | the hosts' object models (no maintained JVM model covers `invokedynamic`; see the JVM survey), and the source of most H rows | L6, as oracle calls with facts (klara-b2 `host.spec` shape) |
-| Concurrency: refs, agents, futures, promises | interleavings need the relational semantics (report §7.3); not in cljs at all (M0 `:state/ref`, `:state/future`) | M5. Klara's jobs remain Klara's (§4) |
-| Protocols, multimethods, records, `deftype`/`reify` | **Decision: excluded from v1.** They are dispatch over type tags, which a core with an open class set cannot state without L6; records differ even between JVM evaluators (M0 `:rec/dissoc-field`: bb keeps the record type); SCI re-implements them as a library over vars and maps, which is how they will enter (M4); and neither CljM nor λK has them, so nothing in M1 depends on them | M4 |
-| Real laziness | thunks in a heap plus chunking; v1's `quiet` keeps v1 sound without them | M2 |
-| `eval`, in-model macros, `ns`, loading | M3 | M3 |
+| Interop beyond the primitive table | The hosts' object models are out of reach: no maintained JVM model covers `invokedynamic` (see the JVM survey). They are also the source of most host-dependent (H) rows | L6, as oracle calls with facts (klara-b2 `host.spec` shape) |
+| Concurrency: refs, agents, futures, promises | Needs scheduling oracles (§3.5). cljs has none of them (M0 `:state/ref`, `:state/future`) | M5. Klara's jobs remain Klara's (§4) |
+| Protocols, multimethods, records, `deftype`/`reify` | **Excluded from v1.** See the note below the table | M4 |
+| **Laziness and infinite seqs** | v1 realizes lazy results eagerly under `quiet`, so `(range)`, `(iterate f x)`, `(repeat x)`, `(cycle c)` and every program that consumes a prefix of an infinite seq are outside v1. Programs that depend on realization timing get no claim | M4/M5: `lazy` values as closure-backed thunks with memoization in the heap, plus `Host.chunk` |
+| `eval`, in-model macros, `ns`, loading | | M3 |
 | Ratios, BigDecimals, sorted collections, metadata, regexes, transients | library breadth, not evaluator structure | M2–M4 |
+
+Why protocols, multimethods and records wait:
+
+- They dispatch over type tags, which a core with an open class set cannot state without L6.
+- Records differ even between JVM evaluators: M0 `:rec/dissoc-field` shows bb keeping the record
+  type.
+- SCI re-implements them as a library over vars and maps, which is how they will enter CljCore.
+- Neither CljM nor λK has them.
 
 ---
 
 ## 2. Alignment: λK, Clojure, CljM
 
-Legend for the status column:
+Status column:
 
 - **S**: shared core. The construct exists in Clojure with the same meaning on λK's domain.
-- **E**: Klara extension.
+- **E**: a Klara extension.
 - **Δn**: a delta row of §2.6.
 
 Delta kinds:
 
-- **P**: host-profile choice. Clojure leaves it unspecified or the hosts differ, and `K` picks
-  one.
-- **O**: coarser observation. Equal under Clojure's `=`, different only through
-  `conj`/`peek`, type predicates or printing.
+- **P**: host-profile choice. Clojure leaves it unspecified or hosts differ, and `K` picks one
+  value or one oracle.
+- **O**: coarser observation. Equal under Clojure's `=`; different only through `conj`/`peek`,
+  type predicates or printing.
 - **R**: real difference in value.
 - **r**: restriction. Klara errs or rejects where Clojure answers.
 - **A**: Klara accepts more. Clojure rejects the program.
@@ -242,85 +328,91 @@ The CljM column names the `CljM.V` constructor or op (`clj_model.clj`, `clj_mode
 
 ### 2.1 Terms (`Tm`, `lk/term.clj:78-104`)
 
-| λK | Clojure | CljM | CljCore | Status |
+| λK | Clojure | CljM | CljCore (§3.3) | Status |
 |---|---|---|---|---|
-| `var i` | local symbol | translated to a Lean bound variable | `var i` | S |
-| `lit d` | literal, `quote` of data | `V` literal | `lit`/`coll` | S (λK quotes no symbols or lists: Δ24) |
-| `lam a b` | `(fn* [x…] b)`, one fixed arity | inlined fn literal, second sort | `fnv` with one `ar` | S. Arity mismatch is `:arity` vs `ArityException`; cljs pads or ignores (M0 `:arity/too-few`): Δ1 |
+| `var i` | local symbol | a Lean bound variable | `var i` | S |
+| `lit d` | literal, `quote` of data | `V` literal | `lit`/`coll`/`hmap` | S. λK cannot quote symbols or lists: Δ24 |
+| `lam a b` | `(fn* [x…] b)` with one fixed arity | an inlined fn literal (second sort) | `fnv` with one `Arity` | S. An arity mismatch is `:arity` in λK and `ArityException` on the JVM; cljs pads or ignores (M0 `:arity/too-few`): Δ1 |
 | `fix a b` | `(fn* f [x…] b)`; λK's `loop` expansion | `CljM.fix<k>` (`clj_model.clj:365`) | `fnv` with self | S |
-| `app f as` | invocation, function position first, then arguments left to right (M0 `:order/fn-position-first`, common) | `Option.bind` chains | `app` | S. Data is not callable except `#'g`: Δ19 |
-| `tnil`, `tcons` | argument lists | — | `tnil`, `tcons` | S (internal) |
-| `let_ e b` | `let*`, one binding | ANF `let` | `let_` | S |
+| `app f as` | invocation: function position first, then arguments left to right (M0 `:order/fn-position-first`, common) | `Option.bind` chains | `app f [as…]` | S. Data is not callable, except `#'g`: Δ19 |
+| `tnil`, `tcons` | argument lists | — | `List Tm` (the bridge converts) | S, an encoding only |
+| `let_ e b` | `let*` with one binding | ANF `let` | `let_` | S |
 | `if_ c t e` | `if` | `CljM.truthy` | `if_` | S |
-| `glob g` | a var resolved at compile time and dereferenced at the call (no direct linking) | callee model or axiom | `glob` | S. Unbound: `{:error :unbound}` vs a `Var$Unbound` object (Δ1); an unresolvable name is rejected by Clojure: Δ25 |
-| `prim op as` | a clojure.core call with an inlined arity | op call | `prim` | S (per-op rows in §2.3) |
-| `raise e` | `throw` | → `none` | `throw_` | S with `Host.throwAny` (Δ3); errors are data (Δ1) |
-| `try_ b h` | `(try b (catch Throwable e h))`, `:default` on cljs | refused (`:try-catch`) | `try_` with one `catch_ all` | S. Catches every error: Δ2. No `finally`, one clause: Δ24 |
+| `glob g` | a var resolved at compile time and dereferenced at the call (no direct linking) | callee model or axiom | `glob` | S. Unbound: `{:error :unbound}` in λK, a `Var$Unbound` object on the JVM (Δ1). An unresolvable name is rejected by Clojure: Δ25 |
+| `prim op as` | a clojure.core call at an inlined arity | op call | `prim` | S. Per-op rows in §2.3 |
+| `raise e` | `throw` | → `none` | `throw_` | S with `Host.throwAny` (Δ3). Errors are data (Δ1) |
+| `try_ b h` | `(try b (catch Throwable e h))`; `:default` on cljs | refused (`:try-catch`) | `try_` with one `Catch` (`all`) and no `finally` | S. λK catches every error: Δ2. No `finally`, one clause only: Δ24 |
 | `perform`, `handle`, `handling` | — | — | — (λK only) | E |
-| `def_ g e` | `def` | refused (`:side-effect`) | `def_` | S. Its value is `nil`: Δ14. The loader's source (decision D) is E |
+| `def_ g e` | `def` | refused (`:side-effect`) | `def_` | S. λK's `def` evaluates to `nil`: Δ14. The loader's source (decision D) is E |
 | `code`, `esc`, `run_`, `gvar`, `nlam`, `nfix`, `nlet`, `ntry`, `nhandle` | — | — | — | E (staging) |
 
-Clojure forms that λK lacks (all in Δ23/Δ24): multi-arity and variadic `fn*`, mutual `letfn*`,
-`finally` and several catch clauses, `quote` of symbols and lists, `set!`, `binding`, dynamic
-vars, `@#'g`, `ex-info`.
+Clojure forms that λK lacks all fall under Δ23/Δ24:
+
+- multi-arity and variadic `fn*`;
+- mutual `letfn*`;
+- `finally` and several catch clauses;
+- `quote` of symbols and lists;
+- `set!`, `binding`, dynamic vars;
+- `@#'g`;
+- `ex-info`.
 
 ### 2.2 Values (`Datum`, `lk/data.clj:41-53`, plus closures and code)
 
 | λK | Clojure | CljM | Status |
 |---|---|---|---|
 | `nil`, `bool` | `nil`, booleans | `vnil`, `vbool` | S |
-| `int` (checked 64-bit, `:overflow`) | `long`; JVM `+ - * inc dec` throw (`Numbers.java` `addExact`, report §3.3) | `vlong` (any `Int`; out of range = BigInt) | S. Error representation: Δ1. `(quot Long/MIN_VALUE -1)`: Δ22 |
-| `str` (code points) | `String`, UTF-16 units on every host | `vstr` (Lean `String`, claims only on BMP) | Δ11 |
-| `kw` (code points of the whole name) | keyword with namespace and name | `vkw` (`"ns/name"`) | S unqualified; Δ12 qualified |
+| `int` (checked 64-bit, `:overflow`) | `long`; on the JVM `+ - * inc dec` throw (`Numbers.java` `addExact`, report §3.3) | `vlong` (any `Int`; out of range means a BigInt) | S. Error representation: Δ1. `(quot Long/MIN_VALUE -1)`: Δ22 |
+| `str` (code points) | `String`, UTF-16 units on every host | `vstr` (Lean `String`; claims only on BMP strings) | Δ11 |
+| `kw` (code points of the whole name) | a keyword with namespace and name | `vkw` (`"ns/name"`) | S for unqualified keywords; Δ12 for qualified ones |
 | `vnil`, `vcons` | vectors | `vvec` | S |
-| `mnil`, `mcons` (canonical order) | array map (insertion order, up to the threshold) / hash map | `vmap` (insertion order; 9+ entries tracked as unordered) | S content; order: Δ4 (hash) and Δ9 (array) |
-| `snil`, `scons` (canonical order) | hash sets (hash order always) | `vset` | S content; order Δ4 |
-| `gref g` (`#'g`) | var | — (refused `:dynamic-var`) | S. Printing: Δ15. `@#'g`: Δ24. Comparison: Δ13 |
-| closures (not data, `spec/lk.md:49-71`) | fn objects with identity, allowed in collections | second sort, refused when escaping | Δ18 |
+| `mnil`, `mcons` (canonical order) | array map (insertion order, up to the threshold) or hash map | `vmap` (insertion order; 9+ entries tracked as unordered) | S in content. Order: Δ4 (hashed maps) and Δ9 (array maps) |
+| `snil`, `scons` (canonical order) | hash sets (always hash order) | `vset` | S in content. Order: Δ4 |
+| `gref g` (`#'g`) | var | — (refused as `:dynamic-var`) | S. Printing: Δ15. `@#'g`: Δ24. Comparison: Δ13 |
+| closures (not data, `spec/lk.md:49-71`) | fn objects with identity, allowed in collections | second sort, refused when they escape | Δ18 |
 | code values | — | — | E |
 | — | lists and seqs | `vlist`, `vlseq` | λK returns vectors where Clojure returns seqs: Δ5–Δ8 |
-| — | doubles, chars, symbols, BigInt, Ratio | `vdouble`, `vchar`, `vsym` (Ratio absent) | rejected by λK's expander (`src/README.md:116`): Δ24 |
+| — | doubles, chars, symbols, BigInt, Ratio | `vdouble` (Lean `Float`), `vchar`, `vsym`; no Ratio | rejected by λK's expander (`src/README.md:116`): Δ24 |
 
-### 2.3 Primitives (`PrimOp`, `lk/term.clj:22-37`; meaning `lk/prim.clj:225-252`)
+### 2.3 Primitives (`PrimOp`, `lk/term.clj:22-37`; meaning in `lk/prim.clj:225-252`)
 
 | λK op | Clojure | CljM | Status |
 |---|---|---|---|
-| `add sub mul` | `+ - *` at two arguments | `CljM.add`/`sub`/`mul` | S on ints. Overflow is Δ1. `(+ nil)` is `nil` on all hosts (M0 `:bad/unary-plus-nil`), but λK's `(+ x)` expands to `(+ 0 x)` (`src/README.md:112`): Δ23 |
-| `quot rem` | `quot rem` | — | S. Division by zero is Δ1. `quot` of `MIN`/`-1`: Δ22 |
+| `add sub mul` | `+ - *` at two arguments | `CljM.add`/`sub`/`mul` | S on ints; overflow is Δ1. `(+ nil)` is `nil` on all hosts (M0 `:bad/unary-plus-nil`), but λK expands `(+ x)` to `(+ 0 x)` (`src/README.md:112`): Δ23 |
+| `quot rem` | `quot rem` | — | S. Division by zero: Δ1. `quot` of `MIN`/`-1`: Δ22 |
 | `lt le gt ge` | `< <= > >=` at two arguments | `CljM.lt`/`le`/`gt`/`ge` | S on ints. Variadic forms: Δ23 |
-| `eq` | `=` | `CljM.eq` | S on data; closures Δ18; arities other than 2: Δ23 |
+| `eq` | `=` | `CljM.eq` | S on data. Closures: Δ18. Other arities: Δ23 |
 | `compare` | `compare` | `CljM.cmpLt` (sort only) | S for the sign on same-kind scalars; otherwise Δ13 |
 | `isNil isBool isInt isStr isKw isVec isMap isSet isFn isVar` | `nil? boolean? int? string? keyword? vector? map? set? fn? var?` | `CljM.nilQ`, `stringQ`, … | S. `vector?` on λK's vector results: Δ5–Δ8 |
-| `count` | `count` | `CljM.count` | S (strings: Δ11) |
+| `count` | `count` | `CljM.count` | S. Strings: Δ11 |
 | `nth` | `nth` | `CljM.nth` | S on vectors. `(nth nil i)` is `nil` on all hosts (M0 `:err/nth-nil`; `RT.java:894-896`) but `:index` in λK (`lk/prim.clj:96-101`): Δ20. Strings and lists: Δ21 |
 | `get` | `get` | `CljM.get` | S on nil, maps, vectors, sets. Strings and non-collections: Δ21 |
-| `assoc dissoc` | `assoc dissoc` | `CljM.assoc`/`dissoc` | S (where the new key sits: Δ4/Δ9) |
-| `conj` | `conj` | `CljM.conj1` (`colls.clj:243`: `(conj nil x)` is a list) | S on vectors, sets and maps with a `[k v]`. `(conj nil x)` is `[x]` (`lk/prim.clj:141-147`): Δ6. `(conj m m2)`: Δ21 |
+| `assoc dissoc` | `assoc dissoc` | `CljM.assoc`/`dissoc` | S. Where a new key lands: Δ4/Δ9 |
+| `conj` | `conj` | `CljM.conj1` (`colls.clj:243`: `(conj nil x)` is a list) | S on vectors, sets, and maps with a `[k v]`. `(conj nil x)` is `[x]` in λK (`lk/prim.clj:141-147`): Δ6. `(conj m m2)`: Δ21 |
 | `contains` | `contains?` | `CljM.containsQ` | S. Strings: Δ21 |
-| `keys vals` | `keys vals` (`RT.java:616-621`, `APersistentMap.java:150-156`) | `CljM.keys` (`colls.clj:197-200`: `nil` for empty) | non-empty: Δ7. `{}` and `nil` give `[]` (`lk/data.clj:194-197`) where Clojure gives `nil`: Δ10 |
+| `keys vals` | `keys vals` (`RT.java:616-621`, `APersistentMap.java:150-156`) | `CljM.keys` (`colls.clj:197-200`: `nil` for an empty map) | Non-empty maps: Δ7. `{}` and `nil` give `[]` in λK (`lk/data.clj:194-197`), `nil` in Clojure: Δ10 |
 | `first` | `first` | `CljM.first` | S on vectors and nil. Maps, sets, strings: Δ21 |
-| `rest` | `rest` | `CljM.rest` | returns a vector, `(rest nil)` = `[]` (`lk/prim.clj:173-174`): Δ5 |
+| `rest` | `rest` | `CljM.rest` | λK returns a vector; `(rest nil)` is `[]` (`lk/prim.clj:173-174`): Δ5 |
 | `isEmpty` | `empty?` | `CljM.emptyQ` | S |
-| `str` (2-ary; n-ary in the surface) | `str` | `CljM.str` | S on scalars. Collections print map order (Δ4/Δ9), vectors for seqs (Δ5–Δ8), `#'g` without namespace (Δ15) |
+| `str` (2-ary; n-ary in the surface) | `str` | `CljM.str` | S on scalars. Collections print with map order (Δ4/Δ9), vectors for seqs (Δ5–Δ8), and `#'g` without a namespace (Δ15) |
 | `subs` | `subs` | `CljM.subs3` | S on BMP strings. Bounds: Δ1 (cljs clamps: H). Non-BMP: Δ11 |
-| `keyword` | `keyword` | `CljM.keyword` | S on strings and keywords. `(keyword nil)` is `nil` in Clojure **(recalled)**, `:type` in λK: Δ21 |
-| `name` | `name` | `CljM.name` | S unqualified. Qualified: Δ12 (M0 `:name/basic` gives `(name :a/b)` = `"b"`) |
+| `keyword` | `keyword` | `CljM.keyword` | S on strings and keywords. `(keyword nil)` is `nil` in Clojure **(recalled)** and `:type` in λK: Δ21 |
+| `name` | `name` | `CljM.name` | S for unqualified keywords. Qualified: Δ12 (M0 `:name/basic`: `(name :a/b)` is `"b"`) |
 | `vec` | `vec` | `CljM.vec` | S on vectors and nil. Order of map entries and set elements: Δ4/Δ9 |
 | `not_` | `not` | `CljM.not` | S |
 | `reference`, `codeOf` | — | — | E |
 
-### 2.4 Surface and prelude (λK's expander and `prelude.lk`; matter for unmodified Clojure)
+### 2.4 Surface and prelude (λK's expander and `prelude.lk`; these matter for unmodified Clojure)
 
 | λK | Clojure | Status |
 |---|---|---|
-| n-ary `+ - * str` folds, `(+)` = 0 (`src/README.md:112`) | variadic, defined in `core.clj` | S, except `(+ nil)` (Δ23) |
-| `map filter remove keep mapcat concat range take drop …` build vectors eagerly (`prelude.lk:48-80`) | lazy seqs | Δ8 (O); eagerness Δ16 |
-| `reduce` needs an init; `max`/`min`/`merge`/`update` have fixed arity (`src/README.md:118`; `prelude.lk:37`, `:120`, `:122`) | multi-arity | Δ23 |
+| n-ary `+ - * str` folds; `(+)` is 0 (`src/README.md:112`) | variadic, defined in `core.clj` | S, except `(+ nil)` (Δ23) |
+| `map filter remove keep mapcat concat range take drop …` build vectors eagerly (`prelude.lk:48-80`) | lazy seqs | Δ8 (O); eagerness is Δ16 |
+| `reduce` needs an init; `max`, `min`, `merge`, `update` have one fixed arity (`src/README.md:118`; `prelude.lk:37`, `:120`, `:122`) | multi-arity | Δ23 |
 | `(merge nil nil)` is `{}` (`prelude.lk:122`) | `nil` | Δ17 |
 | `case` without a default raises `{:error :case}` (`src/README.md:114`) | `IllegalArgumentException` | Δ1 |
-| `defn` calls the global, not its own name (`src/README.md:107`) | `defn` expands to `(def f (fn …))` with an *unnamed* fn ("todo - restore propagation of fn name", `clojure/core.clj:332-336`), so self-calls go through the var | S: both are late-bound (without direct linking) |
+| `defn` calls the global, not its own name (`src/README.md:107`) | `defn` expands to `(def f (fn …))` with an *unnamed* fn (`clojure/core.clj:332-336`: "todo - restore propagation of fn name"), so self-calls also go through the var | S: both are late-bound without direct linking |
 | destructuring, `loop`/`recur`, `when`, `cond`, `->`, … | the same macros | S |
-| `(:k m)` and `(get m k d)` as surface | keyword invocation | S for a literal keyword head; other callable data Δ19 |
+| `(:k m)` and `(get m k d)` in the surface | keyword invocation | S for a literal keyword head; other callable data: Δ19 |
 | single-function `letfn` (`lk/term.clj:14`) | mutual `letfn*` | Δ24 |
 
 ### 2.5 Outcomes, configurations, worlds
@@ -328,357 +420,538 @@ vars, `@#'g`, `ex-info`.
 | λK | Clojure / CljCore | Status |
 |---|---|---|
 | `Result.val` (`lk/core.clj:375`) | a returned value | S |
-| `Result.err d` | a thrown exception; λK's data `{:error :k}` against exception objects | S via `abs_K` (Δ1) |
+| `Result.err d` | a thrown exception: λK has data `{:error :k}`, Clojure has exception objects | S via `abs_K` (Δ1) |
 | `Result.eff op v k` | — | E |
-| `Result.exhausted` | a model artifact (no host outcome): no claim | S |
-| — | no claim (CljCore) | CljCore only. λK always claims; Theorem B relates λK claims to Clojure claims |
+| `Result.exhausted` | a model artifact with no host outcome: no claim | S |
+| — | no claim (CljCore) | CljCore only. λK always claims; Theorem B relates λK's claims to Clojure's |
 | — | *rejected* (static error) | CljCore front end only. λK's static errors are host exceptions at expansion (`src/README.md:116`) |
-| `Config.mk w s n t` (`lk/core.clj:29-30`) | world, last stamp, counter, term | CljCore adds the heap, an allocation counter and the output trace (§3.5) |
+| — | an oracle argument to `step` | CljCore only. `K` is one fixed oracle |
+| `Config.mk w s n t` (`lk/core.clj:29-30`) | world, last stamp, counter, term | CljCore adds the heap, an allocation counter, a choice counter and the output trace (§3.5) |
 | `World.bind g gen v src rest` (`lk/world.clj:37-39`) | var cell: root, stamp, dynamic flag | S for root and stamp; `src` is E (decision D) |
-| `Out.call` (`lk/core.clj:54`) | a call of a var on argument values | S: the dispatch point is the Clojure var call; installed executables are E |
+| `Out.call` (`lk/core.clj:54`) | a call of a var on argument values | S. It is the dispatch point; installed executables are E |
 
 ### 2.6 The delta register
 
-Each row gives the witness, the kind, and a recommendation (`change` in Klara, `record`, or
-`keep` for P/O rows, which Theorem B covers).
+Each row gives a witness, its kind and a recommendation: **change** in Klara, **record**, or
+**keep** for P/O rows, which Theorem B covers.
 
 | # | Delta | Witness (λK vs Clojure) | Kind | Recommendation |
 |---|---|---|---|---|
-| Δ1 | Built-in errors are data `{:error :k}` (`lk/data.clj:307-308`); the classes are `ArithmeticException`, `ClassCastException`, `ArityException`, `IndexOutOfBounds`, … | `(try (+ Long/MAX_VALUE 1) (catch e e))` | P | keep; `abs_K : ErrKind → Datum` |
-| Δ2 | `try` catches every error | `(try (assert false) (catch Exception _ 0))`: the JVM does not catch (M0 `:ex/assert-caught-by-exception`) | P | keep (it is `catch Throwable`) |
-| Δ3 | `raise` of any datum throws that datum | `(throw 1)`: JVM `ClassCastException`, cljs throws `1` (M0 `:ex/throw-non-throwable`) | P | keep (`Host.throwAny`, as cljs) |
-| Δ4 | Order of hash maps and all sets is canonical | `(vec #{:b :a})` | P (refines unspecified order) | keep |
-| Δ5 | `rest` of vectors and nil gives vectors | `(conj (rest [1 2]) 0)`: `[2 0]` vs `(0 2)` | O | keep |
+| Δ1 | Built-in errors are data `{:error :k}` (`lk/data.clj:307-308`); Clojure throws classes such as `ArithmeticException`, `ClassCastException`, `ArityException`, `IndexOutOfBounds`, … | `(try (+ Long/MAX_VALUE 1) (catch e e))` | P | keep; `abs_K : ErrKind → Datum` |
+| Δ2 | `try` catches every error | `(try (assert false) (catch Exception _ 0))`: the JVM does not catch it (M0 `:ex/assert-caught-by-exception`) | P | keep (it is `catch Throwable`) |
+| Δ3 | `raise` of any datum throws that datum | `(throw 1)`: `ClassCastException` on the JVM; cljs throws `1` (M0 `:ex/throw-non-throwable`) | P | keep (`Host.throwAny`, as cljs) |
+| Δ4 | Hashed maps and all sets iterate in canonical order | `(vec #{:b :a})` | P: `K` fixes the hash-order oracle (§3.5), so its order is one of the allowed ones | keep |
+| Δ5 | `rest` of vectors and of nil gives vectors | `(conj (rest [1 2]) 0)`: `[2 0]` vs `(0 2)` | O | keep |
 | Δ6 | `(conj nil x)` is `[x]` | `(conj (conj nil 1) 2)`: `[1 2]` vs `(2 1)` | O | keep |
 | Δ7 | `keys`/`vals` of non-empty maps are vectors | `(list? (keys {:a 1}))` | O | keep |
-| Δ8 | seq-returning prelude functions build vectors | `(conj (map inc [1]) 0)` | O | keep |
-| Δ9 | Small maps iterate canonically, not in insertion order (≤ 8 entries; 1.13: keyword keys ≤ 64) | `(keys {:b 1 :a 2})`: `[:a :b]` vs `(:b :a)` | R | **open (Q2)**; the price of congruence of `=` |
-| Δ10 | `keys`/`vals` of `{}` or `nil` give `[]` | `(if (keys {}) 1 2)`: `1` vs `2` (M0 `:seqty/keys-vals-empty`) | R (truthiness) | **change** (cheap: `nil`) |
-| Δ11 | Strings are counted, indexed and compared in code points | `(count "😀")`: `1` vs `2` on all five hosts | R | **open (Q3)** |
-| Δ12 | Qualified keywords: `name` returns `"a/b"`; ordered by the full name | `(name :a/b)`: `"a/b"` vs `"b"`; `(compare :b :a/c)` | R | **change** (split at the reader) |
-| Δ13 | `compare` is total and lexicographic, magnitude ±1 | `(compare [2] [1 1])`: `1` vs `-1` (`APersistentVector.java:494-506`: shorter first); `(compare 1 "a")` answers vs throws everywhere (M0 `:sorted/compare-incomparable`); `(compare "a" "abc")`: `-1` vs `-2` on the JVM hosts, `-1` on cljs/nbb (M0 `:sorted/compare-magnitude`) | R | record; change vectors to length-first (cheap) |
-| Δ14 | `(def g e)` evaluates to `nil` (`lk/core.clj:390`) | JVM/bb/nbb `#'user/g`, cljs the value | R | **change** to `#'g` |
+| Δ8 | Seq-returning prelude functions build vectors | `(conj (map inc [1]) 0)` | O | keep |
+| Δ9 | Small maps iterate canonically, not in insertion order (≤ 8 entries; in 1.13 keyword keys up to 64) | `(keys {:b 1 :a 2})`: `[:a :b]` vs `(:b :a)` | R: insertion order is *specified*, not an oracle choice | **open (Q1)**; the price of `=` being a congruence |
+| Δ10 | `keys`/`vals` of `{}` or `nil` give `[]` | `(if (keys {}) 1 2)`: `1` vs `2` (M0 `:seqty/keys-vals-empty`) | R (truthiness) | **change** (cheap: return `nil`) |
+| Δ11 | Strings are counted, indexed and compared by code points | `(count "😀")`: `1` vs `2` on all five hosts | R | **open (Q2)** |
+| Δ12 | Qualified keywords: `name` returns `"a/b"`; ordering uses the full name | `(name :a/b)`: `"a/b"` vs `"b"`; `(compare :b :a/c)` | R | **change** (split the name at the reader) |
+| Δ13 | `compare` is total and lexicographic, with magnitude ±1 | `(compare [2] [1 1])`: `1` vs `-1` (`APersistentVector.java:494-506` orders the shorter vector first). `(compare 1 "a")` answers in λK and throws on every host (M0 `:sorted/compare-incomparable`). `(compare "a" "abc")`: `-1` vs `-2` on the JVM hosts, `-1` on cljs/nbb (M0 `:sorted/compare-magnitude`) | R | record; change vectors to length-first (cheap) |
+| Δ14 | `(def g e)` evaluates to `nil` (`lk/core.clj:390`) | JVM, bb and nbb give `#'user/g`; cljs gives the value | R | **change** to `#'g` |
 | Δ15 | `#'g` prints without a namespace | `(str #'g)`: `"#'g"` vs `"#'user/g"` | R | record (λK has no namespaces) |
-| Δ16 | The library is eager: an error or effect in a stage happens at the call | `(try (map f xs) (catch …))` with `f` throwing: caught vs escapes when printed (M0 `:lazyex/*`) | R | keep; outside the monitored fragment |
-| Δ17 | Prelude edge values | `(merge nil nil)`: `{}` vs `nil` | R | change where cheap; the list needs an audit **(open)** |
-| Δ18 | Closures are not data: `=`/`compare`/hash give `:type`, and collections cannot hold them (`spec/lk.md:49-63`) | `(= f f)`: `:type` vs `true`; `[(fn [])]` | r | record (lifting is λK's "how it lifts", `spec/lk.md:64-71`) |
-| Δ19 | Only closures and `#'g` are callable | `((identity :k) {:k 1})`, `({:a 1} :a)` | r | change in the expander/`beta` (moderate) |
+| Δ16 | The library is eager: an error or effect in a stage happens at the call | `(try (map f xs) (catch …))` with `f` throwing: caught in λK; in Clojure it escapes when the result is printed (M0 `:lazyex/*`) | R | keep; outside the monitored fragment |
+| Δ17 | Prelude edge values | `(merge nil nil)`: `{}` vs `nil` | R | change where cheap; the full list needs an audit **(open)** |
+| Δ18 | Closures are not data: `=`, `compare` and hash give `:type`, and collections cannot hold them (`spec/lk.md:49-63`) | `(= f f)`: `:type` vs `true`; `[(fn [])]` | r | record (lifting this is λK's "how it lifts", `spec/lk.md:64-71`) |
+| Δ19 | Only closures and `#'g` are callable | `((identity :k) {:k 1})`, `({:a 1} :a)` | r | change in the expander and `beta` (moderate) |
 | Δ20 | `(nth nil i)` is `:index` | `nil` on all hosts (M0 `:err/nth-nil`) | r | **change** |
-| Δ21 | `first`/`rest`/`nth`/`get`/`contains?` on strings, maps or sets; `get` on non-collections; `conj` of a map onto a map; `(keyword nil)` | `(first {:a 1})`, `(get 1 :a)` | r | change piecemeal |
-| Δ22 | `(quot Long/MIN_VALUE -1)` is `:overflow` | JVM `Long/MIN_VALUE` (`Numbers.java:1987-1989`, `:553-555`: Java `/` wraps; **source-inferred, not run**) | r | record |
-| Δ23 | One arity per fn, no variadics; fixed-arity prelude (`=`/`<` two arguments, `reduce` with an init, `max` two, `update` three, `merge` two); `(+ nil)`; no `apply` | `(fn ([x] 1) ([x y] 2))`; `(< 1 2 3)` | r | **open (Q8)** |
-| Δ24 | Forms λK rejects: multi-clause or `finally` `try`, mutual `letfn`, `quote` of symbols and lists, dynamic vars/`binding`/`set!`, `@#'g`, `ex-info`/`ex-data`, doubles, chars, BigInt, Ratio | `(try x (finally y))` | r | record; `ex-info` as data is Q7 |
-| Δ25 | Unresolvable global names run (error at run time) | `(defn a [] (b))` with no `b`: Clojure rejects at compile time | A | keep (Clojure-rejected programs are outside the theorem) |
+| Δ21 | Errors on: `first`/`rest`/`nth`/`get`/`contains?` of strings, maps or sets; `get` on non-collections; `conj` of a map onto a map; `(keyword nil)` | `(first {:a 1})`, `(get 1 :a)` | r | change piecemeal |
+| Δ22 | `(quot Long/MIN_VALUE -1)` is `:overflow` | JVM gives `Long/MIN_VALUE` (`Numbers.java:1987-1989`, `:553-555`: Java `/` wraps; **source-inferred, not run**) | r | record; M0 follow-up probe (Q12) |
+| Δ23 | One arity per fn and no variadics; fixed-arity prelude: `=`/`<` with two arguments, `reduce` with an init, `max` with two, `update` with three, `merge` with two; `(+ nil)`; no `apply` | `(fn ([x] 1) ([x y] 2))`; `(< 1 2 3)` | r | **open (Q5)** |
+| Δ24 | Forms λK rejects: multi-clause or `finally` `try`, mutual `letfn`, `quote` of symbols and lists, dynamic vars/`binding`/`set!`, `@#'g`, `ex-info`/`ex-data`, doubles, chars, BigInt, Ratio | `(try x (finally y))` | r | record; `ex-info` as data is Q4 |
+| Δ25 | Unresolvable global names run, with an error at run time | `(defn a [] (b))` with no `b`: Clojure rejects it at compile time | A | keep (programs Clojure rejects are outside the theorem) |
 
-**Counts:** P 4 (Δ1–Δ4), O 4 (Δ5–Δ8), R 9 (Δ9–Δ17), r 7 (Δ18–Δ24), A 1 (Δ25). That is 25 rows.
+**Counts:** P 4 (Δ1–Δ4), O 4 (Δ5–Δ8), R 9 (Δ9–Δ17), r 7 (Δ18–Δ24), A 1 (Δ25). Total 25 rows.
 
-**How the kinds enter the theorem.**
+How the kinds enter Theorem B:
 
-- **P** rows are fields of the `K` host record. The relation `ObsK` absorbs them: errors through
-  `abs_K`, order through `Host.hashOrder`.
-- **O** rows are absorbed by `ObsK`'s `=`-level comparison of data. They are visible only through
-  non-congruent operations (`conj`/`peek`/`pop` on sequentials, `list?`/`vector?`/`seq?`, printing,
-  `compare`, invoking a vector), which the monitor excludes.
-- **R** and **r** rows are guards of the monitor: a `K`-run that reaches one leaves the theorem's
+- **P rows** are fields of the `K` host record, or `K`'s choice of oracle. `ObsK` absorbs them:
+  errors through `abs_K`; order because canonical order is an admissible oracle.
+- **O rows** are absorbed by `ObsK`, which compares data at the level of `=`. They show only through
+  non-congruent operations, which the monitor excludes:
+  - `conj`, `peek`, `pop` on sequentials;
+  - `list?`, `vector?`, `seq?`;
+  - printing;
+  - `compare`;
+  - invoking a vector.
+- **R and r rows** are guards of the monitor. A `K`-run that reaches one leaves the theorem's
   hypothesis.
-- **A** is vacuous: Clojure claims *rejected*, and the theorem is about accepted programs.
+- **A** is vacuous: Clojure's claim is *rejected*, and the theorem is about accepted programs.
 
-The register lives in klara-lk as data, one row per delta with a decidable guard on primitive
-arguments. The harness checks that it is complete (§6.4).
+The register lives in klara-lk as data: one row per delta, each with a decidable guard on primitive
+arguments. The harness checks that it is complete (§7.4).
 
 ---
 
 ## 3. Shared types
 
-The definitions below are sketches in the Ansatz DSL (`a/inductive`, `a/structure`, `a/defn`),
-written as Klara writes them (`lk/term.clj`). Names live under `CljCore.`, the Clojure namespaces
-under `ansatz.clj-core.*`. Like CljM (`clj_model.clj:14-16`), the forms are generated as code and
-installed lazily by `install!`, outside the library jar's AOT path.
+The sketches below use the Ansatz DSL (`a/inductive`, `a/structure`, `a/defn`), in Klara's style
+(`lk/term.clj`).
 
-### 3.1 Where `Tm` is shared: three options
+- Names live under `CljCore.`; the Clojure namespaces are `ansatz.clj-core.*`.
+- As with CljM (`clj_model.clj:14-16`), the forms are generated as code and installed lazily by
+  `install!`, outside the library jar's AOT path.
+
+### 3.1 Where `Tm` is shared, and how children are typed
+
+**Decided: option (a), separate inductives plus a bridge.** Three options were considered.
 
 | Option | Shape | Reuse of λK's proofs | Cost and risk |
 |---|---|---|---|
-| (a) **Separate inductives + bridge** | `CljCore.Tm` stands alone. In klara-lk: `coreK : Tm → Bool` (λK's fragment), `ρ : Tm → CljCore.Tm` on it, and Theorem A (simulation) | λK's 1,565 theorems stay as they are. CljCore proves its own basic metatheory in the same shapes (substitution, `WS`, lifting); the bridge carries λK's results over | One simulation proof (per constructor, about `lk/lift.clj`'s size). Basic lemmas are duplicated in shape |
-| (b) **Parameterized `Tm E`** | CljCore's `Tm` takes an extension type `E` with a constructor `ext e kids` and a binder table; λK instantiates `E` with effects and staging; `Out` gains a generic suspension | generic lemmas proved once | Every λK definition and proof is restated: 25.6k lines, 1,565 `a/theorem`s (`formal/src/klara/lk/*.clj`). The generic `ev` takes extension hooks, which makes every match heavier to elaborate. High risk to klara-lk's green suites |
-| (c) **One inductive, CljCore as a fragment** | λK's `Tm` grows CljCore's extra constructors | maximal | Violates the layering: CljCore would contain Klara constructors |
+| **(a) Separate inductives + bridge (chosen)** | `CljCore.Tm` stands alone. In klara-lk: `coreK : Tm → Bool` (λK's fragment), a translation `ρ : Tm → CljCore.Tm` on it, and Theorem A (a simulation) | λK's 1,565 theorems stay as they are. CljCore proves its own basic metatheory; the bridge carries λK's results over | One simulation proof |
+| (b) Parameterized `Tm E` | CljCore's `Tm` with an extension type `E`; λK instantiates `E` | Generic lemmas are proved once | Restates 25.6k lines and 1,565 `a/theorem`s of klara-lk; a generic `ev` with extension hooks |
+| (c) One inductive, CljCore as a fragment | λK's `Tm` grows CljCore's constructors | Maximal | Breaks the layering |
 
-**Recommendation: (a) for M1 and M2.** Revisit (b) at M4 if the bridge or the duplicated basic
-lemmas become the maintenance bottleneck. The criterion: more than about 20 duplicated lemma
-families, or Theorem A breaking on most λK changes.
+Revisit (b) only at M4, and only if the bridge becomes the maintenance bottleneck.
 
-Ansatz now supports mutual inductives and nested structural recursion (#469, in 0.2.677, so in
-klara's 0.2.686 pin) and nested inductives (#57). The sketch still uses chains, as λK
-(`lk/term.clj:8-9`) and CljM (`clj_model.clj:33-35`) do, so that proof shapes and runtime
-representation carry over. I have not tested nested or mutual inductives at λK's scale.
+**Decided: typed children in CljCore's own `Tm`.** `Tm` is a nested inductive:
 
-### 3.2 L0: atoms, kinds, names
+- arguments and collection items are `List Tm`;
+- an fn's arities are `List Arity`;
+- catch clauses are `List Catch`;
+- `finally` is `Option Tm`;
+- map items are `List Entry`;
+- letfn groups are `List (List Arity)`.
+
+Chains (`tnil`/`tcons`, as λK has them at `lk/term.clj:8-9`, and as `CljM.V` has at
+`clj_model.clj:33-35`) make ill-formed terms representable. Then:
+
+- every definition grows junk cases;
+- every theorem carries well-formedness hypotheses;
+- the rendered rules (§5) show the encoding instead of Clojure.
+
+Under option (a), λK keeps its chains, and the bridge maps chains to lists.
+
+**Feasibility, and the spike that decides it.**
+
+- What Ansatz has:
+  - nested inductives (#57);
+  - nested and mutual structural recursion (#469, in 0.2.677);
+  - `SizeOf` for nested types (#472).
+
+  Tests exist for lists nested twice (`test/ansatz/sizeof_nested_test.clj:20-24`,
+  `test/ansatz/nested_inductive_test.clj:26-28`).
+- What Ansatz lacks:
+  - Records that contain `Tm` (`Arity`, `Catch`, `Entry`) make a *mutual* block with `Tm`.
+  - Ansatz defines mutual blocks through `ansatz.inductive/define-mutual-inductive`
+    (`src/ansatz/inductive.clj:407`). I found no `a/inductive`-level surface for a mutual block.
+  - The fallback for the records is nesting under `Prod`, e.g.
+    `ars : List (Prod Nat (Prod Bool Tm))`. That needs no mutual block but reads worse in rendered
+    rules.
+- Nothing of this has been tried at λK's scale.
+
+So S1 starts with a **1–2 day spike** (§8):
+
+1. Define `Tm` both ways (mutual records; `Prod` nesting), with substitution, `isVal` and a few
+   lemmas (substitution of a closed value, well-scopedness preservation, one `ev` case).
+2. Measure elaboration and kernel-check time and the proof effort per lemma.
+3. Choose. Fall back to chains only if Ansatz struggles. Either way, file what was missing as an
+   Ansatz gap (for example, an `a/inductive` surface for mutual blocks).
+
+### 3.2 L0: atoms, kinds, names, selectors
 
 ```clojure
-;; A name: the code units of a qualified symbol "ns/name" (vars, keywords' printed forms)
-;; Name := (List Nat)
+;; A name: the code units of a qualified symbol "ns/name"; Name := (List Nat)
 
 (a/inductive CljCore.Atom []
   (nil)
   (bool [b Bool])
-  (long [i Int])                                   ; JVM: [-2^63, 2^63); JS tower: a safe integer
-  (big  [i Int])                                   ; 1N and promoted results (JVM only)
-  (dbl  [f Float])                                 ; IEEE binary64
-  (char [c Nat])                                   ; a UTF-16 unit (Host.charIsStr: cljs reads \a as "a")
-  (str  [u (List Nat)])                            ; UTF-16 code units, as all five hosts count them
+  (long [i Int])                       ; JVM: [-2^63, 2^63); JS tower: a safe integer
+  (big  [i Int])                       ; 1N and promoted results (JVM only)
+  (dbl  [bits UInt64])                 ; IEEE binary64 as its bit pattern (or BitVec 64)
+  (char [c Nat])                       ; a UTF-16 unit (Host.charIsStr: cljs reads \a as "a")
+  (str  [u (List Nat)])                ; UTF-16 code units, as all five hosts count them
   (kw   [ns (Option (List Nat))] [name (List Nat)])
   (sym  [ns (Option (List Nat))] [name (List Nat)]))
 
-;; Iteration order of a collection: insertion (lists, vectors, seqs, array maps) or the host's
-;; hash order, which Host.hashOrder gives or leaves unknown (no claim)
+;; Iteration order: insertion (lists, vectors, seqs, array maps) or hashed (the oracle's, §3.5)
 (a/inductive CljCore.Ord [] (ins) (hashed))
-(a/inductive CljCore.Kind [] (list) (vec) (seq [o Ord]) (map [o Ord]) (set))
+(a/inductive CljCore.Kind [] (list) (vec) (seq [o Ord]) (set))      ; maps are `hmap`, below
 
 (a/inductive CljCore.ErrKind []
   (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported))
 
-;; catch selectors (§3.6): Throwable/:default, Exception (not Error kinds), ExceptionInfo,
-;; one built-in kind (host-dependent: claims only where Host.catches is decided)
+;; catch selectors: Throwable/:default, Exception (not Error kinds), ExceptionInfo, one built-in kind
 (a/inductive CljCore.Sel [] (all) (exception) (exInfo) (kind [k ErrKind]))
 ```
 
-### 3.3 Terms (values are terms)
+**Doubles are bit patterns.**
+
+- Lean's `Float` is opaque: it runs, but nothing can be proved about it. A `Float` field would make
+  every double claim unprovable.
+- With `bits : UInt64`:
+  - data equality and identity are equality of bits;
+  - Clojure's `=` and `<` on doubles are specified primitives over the bits (NaN, ±0);
+  - rounding arithmetic, parsing and printing are no claim until an IEEE model is added. That
+    model is a library of primitives; `Tm` does not change.
+- At runtime the primitives may *compute* through `Float.ofBits`/`toBits`. That is implementation,
+  not specification: no claim rests on `Float`.
+- CljM's `vdouble [f Float]` (`clj_model.clj:41`) and `Value.vfloat`
+  (`resources/ansatz/surface/core-forms.edn:16`) follow when they merge into CljCore (§3.4).
+
+### 3.3 Terms (values are terms; typed children)
+
+Sketch of the mutual-records variant. The `Prod` variant only changes the record fields.
 
 ```clojure
+;; mutual block {Tm, Arity, Entry, Catch}
+;; (ansatz.inductive/define-mutual-inductive; the spike decides the surface)
+
 (a/inductive CljCore.Tm []
   ;; values
-  (lit   [a Atom])                       ; scalar datum
-  (coll  [k Kind] [items Tm])            ; collection over a tnil/tcons chain (maps: of `ent`)
-  (ent   [k Tm] [v Tm])                  ; map entry: a 2-vector (vector?, nth, key, val)
-  (fnv   [id Nat] [self Bool] [ars Tm])  ; fn*: a chain of `ar`; id = identity stamp, 0 = unstamped
-  (ar    [n Nat] [rest Bool] [b Tm])     ; one arity: b binds self? + n + rest?
-  (grp   [id Nat] [fs Tm] [i Nat])       ; member i of a letfn* group fs (a value)
-  (vref  [g (List Nat)])                 ; #'g
-  (cell  [id Nat])                       ; an atom or volatile (heap reference)
-  (exn   [k ErrKind] [msg Tm] [data Tm] [cause Tm])  ; a thrown object (ex-info: k = info)
-  (tnil) (tcons [h Tm] [t Tm])           ; tuples and chains
+  (lit    [a Atom])                          ; scalar datum
+  (coll   [k Kind] [items (List Tm)])        ; list, vector, seq, set
+  (hmap   [o Ord] [es (List Entry)])         ; map: insertion-ordered (array map) or hashed
+  (ent    [e Entry])                         ; a map entry as a value (a 2-vector)
+  (fnv    [id Nat] [self Bool] [ars (List Arity)])  ; fn*; id = identity stamp (0 = unstamped)
+  (grp    [id Nat] [fs (List (List Arity))] [i Nat]) ; member i of a letfn* group (a value)
+  (vref   [g (List Nat)])                    ; #'g
+  (cell   [id Nat])                          ; an atom or volatile (heap reference)
+  (exn    [k ErrKind] [msg Tm] [data Tm] [cause Tm]) ; a thrown object (ex-info: k = info)
   ;; control
-  (var   [i Nat])
-  (app   [f Tm] [as Tm])
-  (let_  [e Tm] [b Tm])                  ; b binds 1
-  (if_   [c Tm] [t Tm] [e Tm])
-  (letfn_ [fs Tm] [b Tm])                ; k members, each arity chain binds the k members; b binds k
-  (glob  [g (List Nat)])                 ; a var, dereferenced when evaluated (late binding)
-  (prim  [op PrimOp] [as Tm])
+  (var    [i Nat])
+  (app    [f Tm] [as (List Tm)])
+  (let_   [e Tm] [b Tm])                     ; b binds 1
+  (if_    [c Tm] [t Tm] [e Tm])
+  (letfn_ [fs (List (List Arity))] [b Tm])   ; b and every member body bind the k members
+  (glob   [g (List Nat)])                    ; a var, dereferenced when evaluated (late binding)
+  (prim   [op PrimOp] [as (List Tm)])
   (throw_ [e Tm])
-  (try_  [b Tm] [cs Tm] [fin Tm] [hasFin Bool])  ; cs: chain of catch_
-  (catch_ [sel Sel] [h Tm])              ; h binds 1
-  (def_  [g (List Nat)] [init Bool] [e Tm])
-  (setv  [g (List Nat)] [e Tm])          ; (set! g e)
-  (binding_ [ps Tm] [b Tm])              ; (binding [g e ..] b): ps a chain of `ent (vref g) e`
+  (try_   [b Tm] [cs (List Catch)] [fin (Option Tm)])
+  (def_   [g (List Nat)] [e (Option Tm)])    ; (def g e) / (def g)
+  (setv   [g (List Nat)] [e Tm])             ; (set! g e)
+  (binding_ [ps (List (Prod (List Nat) Tm))] [b Tm])   ; (binding [g e ..] b)
   ;; runtime forms
-  (bound [fr Tm] [b Tm])                 ; installed thread-binding frame: chain of `ent (vref g) v`
-  (quiet [b Tm]))                        ; eager realization of a lazy library result (§1.4)
+  (bound  [fr (List (Prod (List Nat) Tm))] [b Tm])     ; installed thread-binding frame
+  (quiet  [b Tm]))                           ; eager realization of a lazy library result (§1.4)
+
+(a/structure CljCore.Arity [] (n Nat) (rest Bool) (body Tm))   ; body binds self/group + n + rest?
+(a/structure CljCore.Entry [] (k Tm) (v Tm))
+(a/structure CljCore.Catch [] (sel Sel) (h Tm))                 ; h binds 1
 ```
 
-**Binding structure** (de Bruijn; the last parameter is index 0, as in λK `lk/term.clj:66-77`):
+**Binding structure.** De Bruijn; the last parameter is index 0, as in λK
+(`lk/term.clj:63-77`).
 
-| Constructor | Binds |
+| Where | `body` binds |
 |---|---|
-| `ar n rest b` inside `fnv _ self ars` | `b` binds `n + (rest ? 1 : 0)` parameters, and above them the function itself when `self` |
-| `letfn_ fs b` | k members in every arity body of `fs` and in `b` |
+| `Arity` in `fnv _ self ars` | `n + (rest ? 1 : 0)` parameters, and above them the function itself when `self` |
+| `Arity` in a group (`grp`, `letfn_`) | the k members, then the parameters |
 | `let_ e b` | 1 in `b` |
-| `catch_ sel h` | 1 in `h` |
+| `Catch` | 1 in `h` |
 
-**Values.** `isVal t` holds for:
+Substitution and well-scopedness recurse through the lists by nested structural recursion
+(`List.map`, `List.all`).
 
-- `lit`, `fnv`, `grp`, `vref`, `cell`;
-- `coll`, `ent`, `exn` and `tcons` chains whose parts are values.
+**Values.**
 
-As in λK, valuehood of collections is recursive (`lk/term.clj:109-112`).
+- `isVal t` holds for `lit`, `fnv`, `grp`, `vref` and `cell`.
+- It holds for `coll`, `hmap`, `ent` and `exn` when every part is a value (`List.all isVal`).
+  As in λK, valuehood of collections is recursive (`lk/term.clj:109-112`).
+- `isData t` holds for values built only from `lit`, `coll`, `hmap`, `ent` and `vref`.
+- `CljM.V` and λK's `Datum` embed into data (§3.4).
 
-**Data.** `isData t` holds for values built from `lit`, `coll`, `ent` and `vref` only. CljM's
-`V` and λK's `Datum` embed into data (§3.4).
+**Closure identity by activation stamps** (proposed; still open, Q8).
 
-**Closure identity by activation stamps.** In λK a `lam` is a value and a step never allocates.
-CljCore keeps that, and adds identity without extra moves:
+- In λK a `lam` is a value, and a step never allocates. CljCore keeps both properties and adds
+  identity at no extra move.
+- When a body is *instantiated*, each `fnv 0 …` or `grp 0 …` node in it gets a fresh id:
+  - in the beta move, because `inst` takes and returns the allocation counter;
+  - by the loader, for a top-level form.
 
-- A `fnv 0 …` or `grp 0 …` node is stamped with a fresh id when the body containing it is
-  *instantiated*: in the beta move (`inst` takes and returns the allocation counter), and by the
-  loader for a top-level form. Nodes inside nested fn bodies are stamped later, when those bodies
-  are instantiated.
-- Within one activation a `fn*` node is evaluated at most once, because loops are `fix`
-  applications, so each beta re-instantiates.
+  Nodes inside nested fn bodies are stamped later, when those bodies are instantiated.
+- Loops are self-applications, so each iteration is a new beta. Within one activation, a `fn*` node
+  is therefore evaluated at most once, and "one object per evaluation of `fn*`" holds.
+- This matches the hosts:
+  - `ObjExpr.emit` runs `new` on every evaluation (`Compiler.java:5607-5631`);
+  - M0 `:eq/fn-identity` and `:ident/fn` are common to all five hosts.
+- In the model:
+  - `=` and `identical?` on closures compare ids;
+  - `hash` of a closure is no claim;
+  - Theorem A compares terms up to `erase`, which resets ids to 0.
+- Whether cljs ever reuses a function object for a closure-free `fn*` is an M0 follow-up probe
+  (Q12). If it does, equality of closures with distinct ids becomes no claim.
 
-So "one object per evaluation of `fn*`" holds. This matches `ObjExpr.emit`
-(`Compiler.java:5607-5631`, which runs `new` on every evaluation) and M0 `:eq/fn-identity` and
-`:ident/fn` (common on all five hosts).
+### 3.4 Universes
 
-- `=` and `identical?` on closures compare ids.
-- `hash` on closures is no claim.
-- Theorem A compares terms up to erasure of ids (`erase : Tm → Tm` sets them to 0).
+Ansatz has three universes for Clojure data. They have three jobs and are deliberately **not
+merged**.
 
-Whether cljs ever reuses a function object for a closure-free `fn*` is a probe to add (§6.3).
-The fallback is no claim for distinct ids.
+| Universe | Where | Shape | Job |
+|---|---|---|---|
+| DSL `Value` | `src/ansatz/surface/data.clj`; constructors in `resources/ansatz/surface/core-forms.edn:6-17` | 11 constructors, cons-cell style. Maps are entry chains in which `assoc` prepends and shadows (`data.clj:13-16`). Lean `String`, unbounded `Int`, `vfloat` over `Float`. Every operation is total | A Lean type for dynamic data inside typed `a/defn` code. It keeps **Lean's** meaning. `a/defn` stays a restricted DSL that maps directly to Lean types |
+| `CljM.V` | `src/ansatz/clj_model.clj:36-52` | 15 constructors, chains, `Option`-valued operations (none = no claim) | The meaning of **clojure.core operations on data**, per function, for JVM 1.12 |
+| `CljCore.Tm` | this note | values are terms (§3.3) | The meaning of **whole programs** |
 
-### 3.4 Embeddings of the existing universes
+Four normalizations connect them:
 
-```clojure
-(a/defn ofCljM [v :- CljM.V] CljCore.Tm ...)   ; total on well-formed V (Ansatz, ansatz.clj-core.cljm)
-(a/defn toCljM [t :- CljCore.Tm] (Option CljM.V) ...)  ; partial: data, BMP strings, no BigInt/long split
-```
+1. **A proved embedding chain**, in one namespace, `ansatz.clj-core.embed`:
 
-- **`ιM = ofCljM`** maps the CljM constructors as follows:
-  - `vlong i` to `long i`, or to `big i` outside the long range (CljM folds both, `clj_model.clj:40`);
-  - `vlseq o items` to `coll (seq (if o ins hashed))`;
-  - `vmap` to `coll (map ins)` at ≤ 8 entries and `coll (map hashed)` above;
-  - `vset` to `coll set`;
-  - `vstr`/`vkw`/`vsym` by encoding to UTF-16 and splitting the namespace.
+   ```
+   ιV : Value → CljM.V      with  πV : CljM.V → Option Value
+   ιM : CljM.V → Tm         with  πM : Tm → Option CljM.V
+   round trips:  πV (ιV v) = some v   (under the conventions of item 4)
+                 πM (ιM x) = some x   (x well formed: proper chains, no duplicate keys)
+   ```
 
-  `toCljM (ofCljM v) = some v` on well-formed `v`.
-- **`ιK = ofDatum`** lives in klara-lk:
-  - `int` to `long`;
-  - code points to UTF-16;
-  - `kw` split at the first `/`;
-  - `mcons` chains to `coll (map hashed)`, already in canonical order;
-  - `scons` to `coll set`;
-  - `gref g` to `vref` qualified in the `K` namespace.
+   - `ιV`/`πV` already exist as the boundary codecs that `a/foreign ^:model` uses for `Value`
+     arguments: `CljM.ofValue` and `CljM.toValue?` (`src/ansatz/clj_model/boundary.clj:120`,
+     `:145`; described at `:27-30`). Their round trips are tested, not proved; the proofs move into
+     `embed`.
+   - `ιM` maps CljM's constructors as follows. It is total on well-formed `V`.
 
-  It is injective, with a partial inverse.
+     | `CljM.V` | `Tm` |
+     |---|---|
+     | `vlong i` | `long i` in range; `big i` outside it (CljM folds both: `clj_model.clj:40`) |
+     | `vlseq o items` | `coll (seq (if o ins hashed))` |
+     | `vmap` | `hmap ins` up to the host's array-map threshold, `hmap hashed` above |
+     | `vset` | `coll set` |
+     | chains | lists |
+     | `vstr`/`vkw`/`vsym` | encoded to UTF-16 with the namespace split off |
 
-`Datum` and `CljM.V` are therefore unified as two embedded sub-universes of one value space, not
-replaced. Retargeting CljM onto CljCore data, or λK's `Datum` onto it, is a later option (§4.4,
-§5).
+   - λK's data enters through a separate `ιK : Datum → Tm`, which belongs to the bridge in
+     klara-lk (§4.2).
+2. **The `a/defn` contract as a theorem schema over the chain.** Let `f` be an accepted `a/defn` at
+   types `T… → R`, with the boundary codecs `enc_T`
+   (`boundary.clj` G1/G2 codecs, `doc/clojure-semantics.md` §3):
 
-### 3.5 Configurations, worlds, outcomes, run
+   ```
+   ∀ x…, CljCore.run jvm112 or k (callForm (source f) (ιM (enc_T x))…) = val v
+         →  v = ιM (enc_R (f x…))            -- for every oracle `or` and budget k
+   ```
+
+   That is: wherever CljCore makes a claim about `f`'s Clojure source, the claim is the embedding of
+   the Lean `f`'s result. Today the conformance table checks this square by testing
+   (`doc/clojure-contract.md`). Spellings the DSL refuses mark exactly where the two meanings would
+   differ; Nat subtraction (`:nat-sub-may-be-negative`, `doc/clojure-semantics.md` §1) is an
+   example. The schema becomes a per-definition theorem in M2.
+3. **CljM is absorbed into CljCore over time.**
+   - M2: an adequacy theorem relates the two (§6).
+   - M4: CljM's operations become the JVM-1.12 primitive layer, and `CljM.V` becomes data in `Tm`,
+     or a thin view with the proved embedding.
+4. **Conventions, stated as preconditions of the embedding theorems.**
+   - **Strings.** `Value` and CljM use Lean `String`, so `count` counts code points. Every Clojure
+     host counts UTF-16 units, so the two differ on non-BMP strings.
+     - `Value` keeps Lean's choice. The DSL contract must refuse or handle non-BMP strings.
+     - CljM's string operations claim only on BMP strings (`colls.clj:21-23`). Whether its `count`
+       actually answers none on a non-BMP string is **unverified**; this is an M0 follow-up
+       (contract rows with non-BMP inputs, Q12). If it claims a code-point count, CljM must answer
+       none there or switch to UTF-16.
+     - The round trips hold for all strings. Agreement of operations needs BMP strings.
+   - **Numbers.** `Value` has unbounded `Int`. CljM and CljCore have longs that overflow; CljCore
+     keeps BigInt as a separate atom. `ιV (vint i)` is a long only in range. An operation that
+     overflows is no claim in CljM and throws in CljCore, while `Value` keeps computing.
+   - **Map order.** `Value` maps have no iteration order.
+     - `ιV` yields insertion-ordered maps only where Clojure keeps them (at or below the host's
+       array-map threshold).
+     - Above the threshold, `ιV` yields `hashed` maps, whose order is the oracle's.
+     - `πV` answers none for hashed maps whose order would become visible. `CljM.toValue?` already
+       does this for maps over 8 entries and sets over 1 element (`boundary.clj:29-30`).
+   - **Doubles.** `Value.vfloat` and CljM's `vdouble` hold Lean `Float`; CljCore holds bits
+     (§3.2). The embeddings convert with `Float.toBits`, which is executable. Its round trip cannot
+     be proved, because `Float` is opaque. So the round-trip theorems exclude doubles until `Value`
+     and CljM carry bits.
+
+### 3.5 Configurations, oracle, outcomes, run
 
 ```clojure
 (a/structure CljCore.VarCell [] (root (Option CljCore.Tm)) (stamp Nat) (dynamic Bool))
 (a/inductive CljCore.World [] (empty) (bind [g (List Nat)] [c VarCell] [rest World]))
 (a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v Tm] [rest Heap]))
 
-;; world, last stamp issued (λK's s), heap, allocation counter (stamps of closures and cells),
-;; output trace (newest first), term
-(a/inductive CljCore.Config []
-  (mk [w World] [s Nat] [h Heap] [a Nat] [out (List Tm)] [t Tm]))
+;; The oracle: every choice Clojure leaves unspecified.
+;; A permutation is chosen by an index (mod n!), so every oracle is valid by construction
+;; (R5RS §7.2's permute/unpermute).
+(a/structure CljCore.Oracle []
+  (hashOrder (=> Tm Nat))     ; iteration order of a hashed collection, as a function of its value
+  (litOrder  (=> Nat Nat)))   ; evaluation order of a large map literal's parts, by choice counter
+  ;; later: scheduling (M5)
 
-;; one-step outcome of a term (cf. λK Out, lk/core.clj:46-54)
+;; world, last stamp issued (λK's s), heap, allocation counter (closure and cell ids),
+;; choice counter, output trace (newest first), term
+(a/inductive CljCore.Config []
+  (mk [w World] [s Nat] [h Heap] [a Nat] [q Nat] [out (List Tm)] [t Tm]))
+
+;; one-step outcome of a term (cf. λK's Out, lk/core.clj:46-54)
 (a/inductive CljCore.Out []
   (val)
-  (next  [a Nat] [e Tm])                          ; a step; a = allocation counter after it
-  (pub   [g (List Nat)] [v Tm] [k Tm])            ; def / alter-var-root: publish v as g's root, k[result]
-  (setd  [g (List Nat)] [v Tm] [k Tm])            ; set!: caught by the innermost `bound` frame for g
-  (store [id Nat] [v Tm] [k Tm])                  ; reset! / vreset! (swap! is a control primitive)
-  (alloc [vol Bool] [v Tm] [k Tm])                ; atom / volatile!: a fresh cell
-  (emit  [s Tm] [k Tm])                           ; output (M1 stretch)
-  (thrown [x Tm])                                 ; an exception object propagating
+  (next  [a Nat] [q Nat] [e Tm])               ; a step, with the counters after it
+  (pub   [g (List Nat)] [v Tm] [k Tm])         ; def / alter-var-root: publish v as g's root
+  (setd  [g (List Nat)] [v Tm] [k Tm])         ; set!: caught by the innermost `bound` frame for g
+  (store [id Nat] [v Tm] [k Tm])               ; reset! / vreset!
+  (alloc [vol Bool] [v Tm] [k Tm])             ; atom / volatile!
+  (emit  [s Tm] [k Tm])                        ; output (M1 stretch)
+  (thrown [x Tm])
   (noClaim)
-  (wrong)                                         ; a free variable: excluded by well-scopedness
-  (call  [g (List Nat)] [v Tm] [as Tm] [F (=> Tm Tm)]))  ; a call of var g on values (λK's dispatch point)
+  (wrong)                                      ; a free variable: excluded by well-scopedness
+  (call  [g (List Nat)] [v Tm] [as (List Tm)] [F (=> Tm Tm)]))  ; a var call (λK's dispatch point)
 
 (a/inductive CljCore.Result [] (val [v Tm]) (thrown [x Tm]) (noClaim) (exhausted))
 (a/inductive CljCore.Move   [] (go [c Config]) (halt [r Result]))
 
-(a/defn ev   [H :- Host, w :- World, h :- Heap, dyn :- Tm, a :- Nat, t :- Tm] Out ...)
-(a/defn move [H :- Host, c :- Config] Move ...)              ; settle as λK's (lk/core.clj:385-397)
-(a/defn step [H :- Host, c :- Config] (Option Config) ...)
-(a/defn run  [H :- Host, fuel :- Nat, c :- Config] Result ...) ; structural on fuel, as lk/core.clj:408-411
+(a/defn ev   [H :- Host, or :- Oracle, w :- World, h :- Heap, dyn :- (List (Prod (List Nat) Tm)),
+              a :- Nat, q :- Nat, t :- Tm] Out ...)
+(a/defn move [H :- Host, or :- Oracle, c :- Config] Move ...)          ; settle, as lk/core.clj:385-397
+(a/defn step [H :- Host, or :- Oracle, c :- Config] (Option Config) ...)
+(a/defn run  [H :- Host, or :- Oracle, fuel :- Nat, c :- Config] Result ...)  ; as lk/core.clj:408-411
+
+;; the relational reading
+(a/defn Allowed [H :- Host, c :- Config, r :- Result] Prop
+  (Exists (fn [or :- Oracle] (Exists (fn [k :- Nat] (= Result (run H or k c) r))))))
 ```
 
-- **`ev`** re-traverses from the root, as λK's does (`lk/core.clj:323-369`). It threads
-  downward:
+**Oracles.**
+
+- **Hash order is a function of the collection value**, not a fresh choice per traversal. So
+  `(= (seq m) (seq m))` stays true, and the same map iterates the same way every time, as on every
+  host.
+- The value given to `hashOrder` includes its insertion history (the list order of `es`). That
+  over-approximates real hosts, which are deterministic in the key set except for full-hash
+  collisions, where `PersistentHashMap`'s collision nodes keep insertion order **(recalled)**. The
+  over-approximation keeps the model sound.
+- **Order of evaluating a large map literal.** Where `Host.arrayMap` says the literal is hashed,
+  the JVM evaluates its parts in the hash order of the read map (report §3.1). The model takes that
+  order from `litOrder` at the choice counter `q`.
+- **What the oracle replaces.** A precise set ("some permutation of these entries") replaces the
+  former blanket no claim on hash order and on large map literals.
+- **What stays no claim.** Behaviour the model does not track at all: identity of data, compiler
+  paths, unspecified operations on doubles.
+- **Laziness.** Eager under `quiet` (§1.4).
+
+**`ev`, frames and outcomes.**
+
+- **`ev`** re-traverses from the root, as λK's does (`lk/core.clj:323-369`). On the way down it
+  carries:
   - the dynamic environment `dyn`, extended at each `bound` frame (as λK threads the stage level
     `l`);
   - read access to `w` (globals) and `h` (derefs).
-- **Dynamic vars.** `glob g` with `g` dynamic reads the innermost binding in `dyn`, else the
-  root. A closure created inside `binding` and called outside sees the root (M0
-  `:dyn/binding-not-captured`), because the frame is in the term, not in the closure.
+- **Dynamic vars.** `glob g` with `g` dynamic reads the innermost binding in `dyn`, else the root.
+  A closure created inside `binding` and called outside it sees the root
+  (M0 `:dyn/binding-not-captured`): the frame lives in the term, not in the closure.
 - **State changes** are outcomes with a continuation `k`. They pass frames through the frame
   function, as `pub` does in λK (`lk/core.clj:62-71`):
-  - `bound` frames intercept `setd` for their vars;
-  - `quiet` frames turn every state change, `thrown` and `emit` into `noClaim`;
+  - `bound` intercepts `setd` for its vars;
+  - `quiet` turns every state change, `thrown` and `emit` into `noClaim`;
   - `try_` passes them through;
-  - `settle` applies them at the root: `pub` with stamp `s + 1`, exactly as λK
-    (`lk/core.clj:390`); `setd` at the root follows `Host.setRoot`; `store`/`alloc` on the heap;
-    `emit` onto `out`.
-- **`noClaim` is absorbing.** It passes `try_` and `finally` untouched: nothing after it is
-  claimed.
-- **Moves** are counted as in §1.5, matching λK's convention ("evaluating variables, literals
-  and functions and pushing frames are free", `runtime/machine.clj` ns doc). Stamping happens
-  inside the beta move.
-- **The loader** runs top-level forms in order. For each form it interns the names the form
-  defines, stamps its `fnv` nodes, and runs it.
+  - `settle` applies them at the root:
+    - `pub` with stamp `s + 1`, exactly as λK (`lk/core.clj:390`);
+    - `setd` at the root follows `Host.setRoot`;
+    - `store` and `alloc` act on the heap;
+    - `emit` appends to `out`.
+- **`noClaim` is absorbing.** It passes `try_` and `finally` untouched.
+- **Moves** follow §1.5. Stamping is part of the beta move.
 
-**Outcome of a program.** The front end gives `rejected r` (unresolved symbol, `recur` not in
-tail position, `recur` arity, malformed special form, unmodelled interop), or a run gives a
-`Result` plus the final `Config`. The result type has no effect outcome: λK adds `eff`.
+**Outcomes.**
+
+- **Loader.** Runs top-level forms in order. For each form it interns the names, stamps the `fnv`
+  nodes, and runs the form.
+- **Outcome of a program.** Either `rejected r` from the front end, or a `Result` plus the final
+  `Config` from the run, for a given oracle. There is no effect outcome; λK adds `eff`.
 
 ### 3.6 Host record
 
 ```clojure
 (a/structure CljCore.Host []
-  (tower      Tower)                         ; jvm | js  (number semantics of the primitives)
-  (charIsStr  Bool)                          ; cljs: a char literal is a 1-unit string
+  (tower      Tower)                         ; jvm | js
+  (charIsStr  Bool)
   (arrayMap   (=> Nat (=> Bool Bool)))       ; (entries, all keys keywords) → stays an array map
-  (hashOrder  (=> Tm (Option Tm)))           ; iteration order of a hashed collection; none = no claim
-  (prims      (=> PrimOp (=> Tm PrimRes)))   ; the library's first-order table
-  (throwAny   Bool)                          ; throw of a non-exception value throws that value
-  (catches    (=> Sel (=> ErrKind (Option Bool))))  ; does a selector catch a kind; none = no claim
+  (hashOrd    HashOrd)                       ; any (quantified by the oracle) | fixed (a profile's order)
+  (prims      (=> PrimOp (=> (List Tm) PrimRes)))
+  (throwAny   Bool)
+  (catches    (=> Sel (=> ErrKind (Option Bool))))
   (defValue   DefVal)                        ; var | value | nil
   (setRoot    SetRoot)                       ; set! outside binding: throws | sets root
-  (bindNonDyn Bool)                          ; binding a non-dynamic var: allowed (cljs) or throws
+  (bindNonDyn Bool)
   (arityCheck Bool)                          ; JVM throws ArityException; cljs pads (no claim)
-  (staticReject Bool)                        ; compiler hosts reject non-tail recur etc.; SCI does not
+  (staticReject Bool)                        ; compiler hosts reject non-tail recur; SCI does not
   (directLink Bool)                          ; false: late binding; true: redefinition is no claim
-  (chunk      Nat))                          ; 32 (used from M2, with laziness)
+  (chunk      Nat))                          ; 32 (with laziness, M4/M5)
 ```
+
+**`hashOrd` becomes a constraint on the oracle.**
+
+- A conforming host has `any`. Its claims are then the outcomes allowed by every hash-order oracle:
+  its order is unspecified.
+- A profile that fixes an order (Klara's `K`: canonical sort by λK's `cmp`, `lk/data.clj:94-112`)
+  has `fixed f`. Its runs use only oracles with `hashOrder = f`. That set is a subset of any
+  conforming host's allowed oracles, which is why Δ4 is a P row.
 
 | Field | jvm112 | jvm113 | bb | cljs | nbb | K (Klara, in klara-lk) |
 |---|---|---|---|---|---|---|
-| `tower` | jvm | jvm | jvm | js | js | jvm (checked; no double/BigInt: primitives refuse) |
+| `tower` | jvm | jvm | jvm | js | js | jvm (checked; primitives refuse doubles and BigInt) |
 | `charIsStr` | false | false | false | true | true | — (no chars) |
-| `arrayMap n kw` | n ≤ 8 | n ≤ 8 ∨ (kw ∧ n ≤ 64) (M0) | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all hashed) |
-| `hashOrder` | none | none | none | none | none | canonical sort (λK `cmp`, `lk/data.clj:94-112`) |
-| `prims` | CljM ops (ιM) + throw refinements | jvm112 with `merge`/`select-keys` on non-maps no claim (M0 1.13 rows) | = jvm112 (0 of 3066 contract instances differ, M0) | js column (numbers, equality) | = cljs | λK `primApply` through ιK (`lk/prim.clj:225-252`) |
+| `arrayMap n kw` | n ≤ 8 | n ≤ 8 ∨ (kw ∧ n ≤ 64) (M0) | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
+| `hashOrd` | any | any | any | any | any | fixed: canonical (λK `cmp`) |
+| `prims` | CljM ops through the embedding, plus throw refinements | as jvm112, but `merge`/`select-keys` on non-maps are no claim (M0's 1.13 rows) | = jvm112 (0 of 3066 contract instances differ, M0) | js column (numbers, equality) | = cljs | λK `primApply` through `ιK` (`lk/prim.clj:225-252`) |
 | `throwAny` | false | false | false | true | true | true |
 | `defValue` | var | var | var | value | var | nil (Δ14) |
 | `setRoot` | throws | throws | throws | sets | sets **(unverified for nbb)** | — (no dynamic vars) |
 | `arityCheck` | true | true | true | false | false | true |
 | `staticReject` | true | true | false | true | false | true (expander) |
 
-- **Hashing.** The `hash` primitive belongs to `prims`. String, keyword and symbol hashes agree
-  on all hosts, number hashes do not (M0 `:hash/*`). Hash *order* stays no claim on conforming
-  hosts even where M0 saw it agree, because it is undocumented.
-- **Conforming hosts.** These are the five `Host` instances above, each validated against its
-  real host by the harness (§6). The theorems quantify over these instances. That a real host
-  implements its instance is a tested claim, not a proved one.
+**Hashing.**
+
+- The `hash` primitive is part of `prims`.
+- String, keyword and symbol hashes agree on all hosts; number hashes do not (M0 `:hash/*`).
+- Hash *order* stays an oracle choice on conforming hosts even where M0 saw it agree, because it is
+  undocumented.
+
+**Conforming hosts** are the five `Host` instances above, each validated against its real host by
+the harness (§7). The theorems quantify over these instances.
 
 ### 3.7 Observation relations
 
-- **Clojure's relation `ObsC` (fine).** For results of one program it is equality of *claims*,
-  with `claimOf : Result × out → Claim` defined exactly as M0's normal form
+**`ObsC`: Clojure's relation (fine).**
+
+- For one program and one oracle, results are compared by equality of *claims*.
+  `claimOf : Result × out → Claim` is M0's normal form
   (`tools/clj-hosts/src/clj_hosts/norm.cljc`, ns doc):
-  - values by kind-tagged EDN: lists, vectors and seqs are distinct; maps and sets are compared
-    without order; numeric category and char-vs-string are kept;
-  - closures as `[:fn]`, vars by name;
-  - throws by kind (ex-info by message and data; class and message are detail);
-  - plus the output trace.
+  - values as kind-tagged EDN: lists, vectors and seqs are distinct; numeric category and
+    char-vs-string are kept;
+  - closures as `[:fn]`; vars by name;
+  - throws by kind; ex-info by message and data;
+  - the output trace.
+- Across oracles, a host outcome **conforms** when some oracle produces a result with the same claim
+  (`Allowed`, §3.5).
+- Maps and sets inside a value are compared without order. Order is observed only through
+  operations, whose results the oracle fixes.
+- A program is a sequence of top-level forms, observed form by form.
+- `exhausted` and `noClaim` claim nothing.
 
-  A program is a sequence of top-level forms, observed form by form (as M0's `:setup`), so the
-  world is observed only through later forms. `exhausted` and `noClaim` claim nothing.
-- **Klara's relation `ObsK` (coarse).** It relates a `K`-result to an `H`-result:
-  - if `H` gives `noClaim` or `exhausted`: true;
-  - two values: related by `≈`, which is Clojure's `=` on data (sequential kinds identified, maps
-    and sets without order). On closures, `≈` is the congruence `R≈` (the same term up to `≈` on
-    data leaves and erased ids). This is stronger than λK's application-based `AgreeD`
-    (`lk/obs.clj:211-215`) and implies it;
-  - two throws: equal kinds under `abs_K`, with ex-info data related by `≈`;
-  - otherwise false.
+**`ObsK`: Klara's relation (coarse).** It relates a `K`-result to an `H`-result for the same
+oracle:
 
-  As in λK's `Agree` (`lk/obs.clj:201-217`, `spec/lk.md:258-262`), budgets are related existentially
-  (`BSim`), and the final world, stamps and counters are not observed.
-- **Lemma `ObsC ⊆ ObsK`** on results of one host: kind tags erase to `=`.
-- **Visible operations.** These are the elimination forms under which `≈` is a congruence: `=`,
-  `count`, `get`, `nth` on vectors and seqs, `first`/`next`/`rest` read through `seq`,
-  `contains?`, `assoc`/`dissoc` on maps, arithmetic, truthiness tests (except where Δ10 applies),
-  and applying closures. Not visible: `conj`, `peek`, `pop`, `into ()`, `list?`, `vector?`,
-  `seq?`, `str`/`pr-str` of collections, `compare` of sequentials, invoking a vector. M0 confirms
-  `(= [1] '(1))` and `hash` agree, which is why `≈` is Clojure's own `=`.
+| `K` result | `H` result | Related when |
+|---|---|---|
+| any | `noClaim` or `exhausted` | always |
+| a value | a value | the values are `≈`-related (below) |
+| a throw | a throw | the kinds are equal under `abs_K`, and ex-info data are `≈`-related |
+| otherwise | | never |
+
+- `≈` is Clojure's `=` on data: sequential kinds are identified, and maps and sets are compared
+  without order.
+- On closures, `≈` is the congruence `R≈`: the same term up to `≈` on data leaves and erased ids.
+  This implies λK's application-based `AgreeD` (`lk/obs.clj:211-215`).
+- Budgets are related existentially (`BSim`), as in λK's `Agree` (`lk/obs.clj:201-217`,
+  `spec/lk.md:258-262`).
+- The final world, stamps and counters are not observed.
+
+**Lemma: `ObsC ⊆ ObsK`** on the same host and oracle.
+
+**Visible operations.** These are the eliminations under which `≈` is a congruence:
+
+- `=`, `count`, `get`;
+- `nth` on sequentials;
+- `seq`/`first`/`next`;
+- `contains?`;
+- `assoc`/`dissoc` on maps;
+- arithmetic;
+- truthiness (except at Δ10);
+- applying closures.
+
+The non-congruent operations are listed in §2.6.
 
 ---
 
@@ -687,328 +960,452 @@ tail position, `recur` arity, malformed special form, unmodelled interop), or a 
 ### 4.1 The layering
 
 ```
-Klara (klara-lk)   λK = CljCore core fragment + Ext   ┐  Admit, checker/certificates/laws, specs,
-                   (perform/handle, code/esc/run,    │  ANF + leave, jobs + accounts, sources,
-                    jobs, reference/code-of)          │  canonical order, profile K, delta register,
-                   ObsK = Agree                       ┘  Theorem A, K-side of Theorem B
+Klara (klara-lk)   λK = CljCore core fragment + Ext       ┐  Admit, checker/certificates/laws, specs,
+                   (perform/handle, code/esc/run,         │  ANF + leave, jobs + accounts, sources,
+                    jobs, reference/code-of)              │  canonical order, profile K, delta register,
+                   ObsK = Agree                           ┘  Theorem A, K-side of Theorem B
                         │ depends on (one-way)
-Ansatz             CljCore: Tm, Host, ev/step/run, front end, prelude, host instances,
-                   basic metatheory, generic budgeted observation, ObsC, host-refinement theorem
+Ansatz             CljCore: Tm, Host, Oracle, ev/step/run, big-step, front end, prelude,
+                   host instances, embeddings (Value → CljM.V → Tm), basic metatheory,
+                   generic budgeted observation, ObsC, host-refinement theorem
                         │
                    CljM (JVM-1.12 primitive layer, translator) ── adequacy (M2)
 ```
 
 ### 4.2 The bridge theorems
 
-**Theorem A (klara-lk, `klara.lk.cljcore`).**
+**Theorem A** (klara-lk, namespace `klara.lk.cljcore`).
 
 - `coreK t` holds when `t` uses none of `perform handle handling code esc run_ gvar` or the
   n-forms, and no `reference`/`code-of` primitive.
-- `ρ : Tm → CljCore.Tm` maps:
-  - `lam a b` to `fnv 0 false [ar a false b']`, and `fix a b` to `fnv 0 true [ar a false b']`;
-  - `lit d` to `ιK d`, `raise` to `throw_`;
-  - `try_ b h` to `try_ b [catch_ all h] _ false`;
-  - `def_` to `def_ g true e`;
-  - every other constructor to its namesake.
+- `ρ : Tm → CljCore.Tm` turns λK's chains into lists:
 
-Then for every configuration `c` whose term and world definitions are in `coreK`:
+  | λK | CljCore |
+  |---|---|
+  | `tcons` chains | `List Tm` |
+  | `lam a b` | `fnv 0 false [⟨a, false, b'⟩]` |
+  | `fix a b` | `fnv 0 true [⟨a, false, b'⟩]` |
+  | `lit d` | `ιK d` |
+  | `raise` | `throw_` |
+  | `try_ b h` | `try_ b [⟨all, h⟩] none` |
+  | `def_ g e` | `def_ g (some e)` |
+  | others | their namesakes |
 
-```
-∀ k, erase (ρR (run k c)) = erase (CljCore.run K k (ρC c))
-```
+- Statement, for every configuration `c` in `coreK`:
 
-`ρC` drops world sources and sets the heap empty. The move counts are equal: both semantics
-charge one move per beta, let, if, primitive, global, catch and publication, and stamping is
-free.
+  ```
+  ∀ k, erase (ρR (run k c)) = erase (CljCore.run K canon k (ρC c))
+  ```
 
-- The proof is a step-by-step simulation, one case per `ev` arm. The prim case is by definition,
-  because `K.prims` *is* `primApply` through `ιK`.
-- If move alignment fails somewhere (§7, risk R5), the fallback is the `Agree`-level statement
-  `Agree k c (ρ⁻¹ …)`, which allows different budgets.
+  `canon` is `K`'s fixed hash-order oracle.
+- **Proof.** A per-constructor simulation. The prim case holds by definition, because `K.prims` is
+  `primApply` through `ιK`.
+- **Move counts** should match: both semantics charge the same moves, and stamping is free. If
+  alignment fails (risk R5), the fallback is an `Agree`-level statement.
 
-**Theorem B (Ansatz: generic; klara-lk: the `K` obligations).**
+**Theorem B** (host refinement).
 
-*Host refinement*, generic in Ansatz. Let `H1` and `H2` be hosts and `R` a relation on values
-that is preserved by the shared evaluator's control: truthiness, callability, arity selection
-and binder instantiation. Then the runs are in lock step: same moves, same frames, `R`-related
-leaves. For every `k`:
+*Generic part, in Ansatz.*
 
-```
-Mon(H1,H2,R)-run passes  →  ObsR (run H1 k c) (run H2 k c)
-```
+- **Setup.**
+  - `H1` and `H2` are hosts; `or` is an oracle admissible for both.
+  - `R` is a relation on values, preserved by the shared evaluator's control: truthiness,
+    callability, arity selection and instantiation.
+- **Lock step.** Then the two runs move in lock step: the same moves and frames, with `R`-related
+  leaves.
+- **Statement.**
 
-The condition is that each primitive call on `R`-related arguments either gives `R`-related
-results, or `H2` answers `noClaim`, or the monitor stops.
+  ```
+  the Mon(H1,H2,R)-run passes  →  ∀ k, ObsR (run H1 or k c) (run H2 or k c)
+  ```
 
-- The monitor is a host transformer `mon H1` that answers a distinguished `outside` where a
-  primitive's arguments hit a delta guard or a non-visible operation meets values on which `R`
-  is not equality.
-- Lock step works because CljCore has one evaluator and hosts differ only in tables.
+  The premise holds when each primitive call on `R`-related arguments either gives `R`-related
+  results, or `H2` answers `noClaim`, or the monitor stops.
+- **The monitor** is a host transformer `mon H1`. It answers a distinguished `outside` where a
+  primitive's arguments hit a delta guard, or where a non-visible operation meets values on which
+  `R` is not equality.
 
-*Klara instance* (klara-lk): `H1 = K`, `R = R≈`, `H2 ∈` the conforming instances. The
-obligations are one lemma per visible primitive: `K.prims op as R≈ H.prims op as'` outside the
-Δ guards. Most of them compute over chains (`count`, `get`, `=`, `+`, …).
+*Klara instance, in klara-lk.*
+
+- `H1 = K`, `or = canon`, `R = R≈`, and `H2` ranges over the conforming instances.
+- `canon` is admissible for every conforming host, because they have `hashOrd = any`. So the
+  `H2`-run with `canon` is one of `H2`'s allowed outcomes.
+- The obligations are one lemma per visible primitive, outside the Δ guards.
 
 **Composition.** For a Clojure program `p` in λK's image whose `K`-run passes the monitor:
 
-1. Klara's evidence gives `Admit` (candidate vs reference, `lk/obs.clj:495-499`). Klara's
-   installation theorems (`Compose.agree`, `lk/compose.clj:463`) and the leave theorems
-   (`Leave.reach`, `lk/leave.clj:964`; `Leave.resume`, `:1163`) relate the JIT'd run to λK's
-   reference run of `ι p`.
-2. Theorem A makes that run `K`'s run of `p`.
-3. Theorem B relates it to every conforming host's claim by `ObsK`.
+1. Klara's evidence gives `Admit` (`lk/obs.clj:495-499`).
+2. Installation (`Compose.agree`, `lk/compose.clj:463`) and the leave theorems (`Leave.reach`,
+   `lk/leave.clj:964`; `Leave.resume`, `:1163`) relate the JIT'd run to λK's reference run of
+   `ι p`.
+3. Theorem A turns that run into `K`'s run of `p`.
+4. Theorem B relates it by `ObsK` to an allowed outcome of every conforming host.
 
-Two links remain to prove: closing `ObsK` under `Agree` on the `K` side (`Agree ; ObsK ⊆ ObsK`),
-and lifting the composition to whole programs with several top-level forms.
+Still to prove: `Agree ; ObsK ⊆ ObsK` on the `K` side, and the extension from one top-level form to
+whole programs.
 
 ### 4.3 How λK's metatheory carries over
 
 | λK result | Carries over as | Where it lives |
 |---|---|---|
-| Determinism, preservation, progress, safety, fuel monotonicity (`lk/props.clj:52`, `:712`, `:749`, `:793`, `:889`) | Re-proved for CljCore in the same shape. Determinism is free (`step` is a function); monotonicity follows the same induction | Ansatz (CljCore) |
-| Context lifting `IsCtx`, `lift-step`/`lift-star` (`lk/lift.clj:183`, `:192`) | Re-proved for CljCore frames: the same proof pattern plus `bound`/`quiet` frames | Ansatz |
-| Budgeted observation: `runEnd`, `BSim`, `Obs`, `AgreeD`, `Agree` and refl/symm/trans (`lk/obs.clj:44-330`); simulations `AgreeBy.of-sim` (`lk/congr.clj:336`) | **Moves into Ansatz** as a library generic over configuration, move and head types. CljCore uses it for `ObsC`/`ObsK`. λK may adopt it later by instantiation (its theorems are about the monomorphic copies; adoption is optional) | Ansatz (M1 S5 or M2) |
-| `Agree`, `Admit`, `Exec`, premises, `World.transfer` (`lk/obs.clj:463-777`) | Unchanged on λK terms. Transported to plain Clojure by Theorems A and B | klara-lk |
-| Congruence and frames: `Agree.lam`/`fix`/`frames` (`lk/congr.clj:500`, `:521`, `:696`); gaps `world-gap`/`code-gap`/`closure-reflect` (`:826`, `:918`, `:873`) | Unchanged. The CljCore analogue needed by Theorem B is the lock-step congruence of `R≈`, a simpler statement (same evaluator) | klara-lk; Ansatz for `R≈` |
-| ANF and leave: `Anf.orig`, `Anf.subst-value` (`lk/anf.clj:579`, `:1168`); `Leave.reach`/`decode`/`resume`, `Handler.commute` (`lk/leave.clj:964`, `:1128`, `:1163`, `:1066`) | Unchanged. They apply to `ι p` directly because `ι p` is a λK term. With Theorem A, compiled code for an unmodified Clojure program preserves `K`'s meaning | klara-lk |
-| Fragments `frag`/`fragT`, `Frag.pcomp`, `FragT.total` (`lk/fragment.clj:425`, `:872`) | Unchanged for law side conditions. The *pattern* (a decidable syntactic predicate implying a semantic one) is reused for a static sufficient condition for the monitor (`kvis : CljCore.Tm → Bool`) | klara-lk |
-| Checked 64-bit arithmetic `inRange`/`tquot`/`trem` (`lk/data.clj:127-139`) and the integer denotations `IE.run`, `Loop.ref` (`lk/denote.clj:205`, `:402`) | **Move into Ansatz** as the JVM tower's long arithmetic and its denotations; λK imports them when it re-pins | Ansatz (M2) |
-| Printing `prD`/`strOf` (`lk/data.clj:277-302`) | CljCore needs its own printer over `Tm` (chain order, namespaces); λK's stays | both |
-| Canonical order `cmp` and its totality (`lk/data.clj:94-112`, `lk/order.clj:317`) | Stays: it is the `K` profile's `hashOrder` | klara-lk |
-| Sources, `reference`, decision D (`lk/source.clj:120`, `:241`) | Extension; stays | klara-lk |
-| Jobs and accounts (`lk/jobs.clj:203`, `:434`) | Extension; stays. `runJ-core` is the model for CljCore-level conservativity statements | klara-lk |
+| Determinism, preservation, progress, safety, fuel monotonicity (`lk/props.clj:52`, `:712`, `:749`, `:793`, `:889`) | Re-proved for CljCore in the same shape, per oracle. Determinism is free | Ansatz |
+| Context lifting `lift-step`/`lift-star` (`lk/lift.clj:183`, `:192`) | Re-proved for CljCore frames, adding `bound` and `quiet` | Ansatz |
+| Budgeted observation `runEnd`, `BSim`, `Obs`, `AgreeD`, `Agree` with refl/symm/trans (`lk/obs.clj:44-330`); simulations (`lk/congr.clj:336`) | **Move into Ansatz** as a library generic over configuration, move and head types. λK may adopt it later | Ansatz (S5 or M2) |
+| `Agree`, `Admit`, `Exec`, premises, `World.transfer` (`lk/obs.clj:463-777`) | Unchanged; transported by Theorems A and B | klara-lk |
+| Congruence and frames (`lk/congr.clj:500`, `:521`, `:696`); the gaps (`:826`, `:873`, `:918`) | Unchanged. Theorem B needs only `R≈`'s lock-step congruence | klara-lk; `R≈` in Ansatz |
+| ANF and leave (`lk/anf.clj:579`, `:1168`; `lk/leave.clj:964`, `:1066`, `:1128`, `:1163`) | Unchanged. They apply to `ι p` | klara-lk |
+| Fragments (`lk/fragment.clj:425`, `:872`) | Unchanged. The pattern is reused for a static monitor condition `kvis` | klara-lk |
+| Checked long arithmetic and denotations (`lk/data.clj:127-139`; `lk/denote.clj:205`, `:402`) | **Move into Ansatz** as the JVM tower's long arithmetic; λK imports it | Ansatz (M2) |
+| Printing (`lk/data.clj:277-302`) | CljCore has its own printer over `Tm`; λK keeps its own | both |
+| Canonical order (`lk/data.clj:94-112`, `lk/order.clj:317`) | Stays: it is `K`'s fixed oracle | klara-lk |
+| Sources and decision D (`lk/source.clj:120`, `:241`); jobs (`lk/jobs.clj:203`, `:434`) | Extensions; stay | klara-lk |
 
 ### 4.4 Migration order (klara-lk green at every step)
 
-Every step leaves `clojure -M:formal:test-formal`, `clojure -M:test` and
-`clojure -M:formal:differential` passing (`formal/README.md` status line; `src/README.md:14-26`).
+Every step leaves these passing: `clojure -M:formal:test-formal`, `clojure -M:test` and
+`clojure -M:formal:differential` (`src/README.md:14-26`).
 
-| Step | Change | klara-lk impact |
+| Step | Change | Impact on klara-lk |
 |---|---|---|
-| K0 | CljCore built and released in Ansatz (M1 S1–S5) | none: klara-lk pins 0.2.686 |
-| K1 | klara-lk bumps the pin to the release with CljCore | the usual pin bump (cf. the flat-match-arms migration of 0.2.686); suites must pass before anything else lands |
-| K2 | New namespace `klara.lk.cljcore` (bridge: `coreK`, `ρ`, `ιK`, profile `K`) and an *executable* Theorem A: a differential running λK `run` and `CljCore.run K` on `coreK` programs from `differential/klara/runtime/gen.clj` with the extension forms off, plus `order-program` | additive; new test alias |
-| K3 | Klara pseudo-host on the M0 corpus (§6.4); the delta register as data | additive |
-| K4 | Theorem A proved; Theorem B's `K` obligations for a first primitive subset | additive (new proof files, added to `proofs_test`) |
-| K5 (optional, M4+) | Adopt Ansatz's generic budgeted-observation library and the shared long arithmetic; possibly retarget `Datum` onto CljCore data under a canonicity invariant | refactors under the same public names (`spec/lk.md` names); only with a measured payoff |
+| K0 | CljCore is built and released in Ansatz (M1 S1–S5) | none: klara-lk pins 0.2.686 |
+| K1 | klara-lk bumps the pin | the usual migration cost (cf. 0.2.686) |
+| K2 | `klara.lk.cljcore`: `coreK`, `ρ` (chains to lists), `ιK`, profile `K`, and an *executable* Theorem A: a differential over `gen.clj` programs with the extension forms off, plus `order-program` | additive |
+| K3 | The `klara` pseudo-host on the M0 corpus; the delta register as data | additive |
+| K4 | Theorem A proved; Theorem B's obligations for a first subset of primitives | additive |
+| K5 (optional, M4+) | Adopt the generic observation library and the shared long arithmetic | refactors under the same public names |
 
 ---
 
-## 5. CljM and CljCore
+## 5. Semantics styles and presentation
 
-- **Roles.** CljM stays the *specialized, proof-friendly* view: one Lean term per Clojure
-  function, with `Option` claims, the `:tested → :proved → :ported` ladder and the `clj_model`
-  simp set (`doc/clojure-semantics.md` §§2–4). CljCore is the *reference*: one interpreter for
-  every program. The report's §6.4 plan stands.
-- **CljM ops become the JVM-1.12 primitive layer.** `jvm112.prims op as` converts arguments with
-  `toCljM`, applies the CljM op and converts back with `ofCljM`:
-  - `some v` becomes `ok (ofCljM v)`;
+### 5.1 The styles and their roles
+
+**Small-step `step`/`run` is the reference.**
+
+- It is executable under a fixed oracle.
+- The harness checks it against the real hosts.
+- Klara's CEK machine is checked against it (through λK and Theorem A).
+- The other styles are proved equivalent to it, never the other way round.
+
+**Big-step, clocked.**
+
+- An inductive relation `c ⇓[or] o` (a configuration evaluates to an outcome, for oracle `or`),
+  and a fuel-indexed evaluator `eval n c`. This is clocked semantics in the style of Owens et al.,
+  "Functional Big-Step Semantics", ESOP 2016, as CakeML uses it.
+- The theorems:
+
+  ```
+  c ⇓[or] o  ↔  ∃ n, run H or n c = o            -- for o ≠ exhausted
+  eval n c = o, o ≠ exhausted  →  ∀ m ≥ n, eval m c = o
+  ```
+
+- Divergence means `exhausted` at every fuel. A coinductive big-step for divergence can come later.
+- The rules are written as Clojure readers expect: one rule per special form, premises for
+  subterms.
+
+**Denotational.**
+
+- A monadic translation `⟦·⟧ : Tm → Env → M Outcome` into Lean's own type theory, in Moggi's style
+  (a shallow embedding).
+- `M` combines:
+  - `Except` for throws;
+  - state over world and heap, with allocation;
+  - fuel, or a delay monad;
+  - a reader for the oracle.
+- Adequacy is proved against `run`:
+
+  ```
+  ⟦t⟧ ρ run with fuel n = run (subst ρ t) with matching fuel
+  ```
+
+- CljM's translator already produces such a shallow denotation, one Lean function per Clojure
+  function. M2's translator adequacy (§6) is therefore the adequacy theorem between the
+  per-function denotation and the evaluator. The two efforts merge.
+- **Meta-logic.** CIC is total and needs strict positivity, so the reflexive domain
+  `V ≅ V → M V` is not an inductive type. The options:
+  - **Syntactic closures**: closure values carry their term and environment, as in Reynolds'
+    definitional interpreter. This is our choice. It is executable and needs nothing beyond CIC.
+    The cost is compositionality at function bodies.
+  - **Mathlib's ωCPO machinery** (`Part.fix`, `Computation`): a noncomputable Scott-style model,
+    as an optional later step.
+  - **Step-indexed models**: Klara's `Agree k` (`lk/obs.clj:211-217`) already is one.
+
+  Full abstraction is not a goal.
+- **Direct style is enough.** Clojure has no `call/cc`, so exceptions plus state suffice.
+  Continuations enter only with Klara's handlers, in λK.
+
+### 5.2 Rendering from the mechanization
+
+Figures are generated from the kernel definitions, not written by hand:
+
+- each constructor of an inductive relation becomes an inference rule: Prop arguments are premises,
+  the index is the conclusion;
+- each arm of `⟦·⟧` becomes an equation;
+- names are recovered from de Bruijn indices (by binder hints, as λK's term data names binders by
+  depth, `lk/prim.clj` ns doc).
+
+The output is LaTeX and Markdown. The figures in a paper are therefore exactly what is checked. The
+approach is Ott-like, but the source is the mechanization, not a separate specification. Typed
+children (§3.1) are what make the rules read as Clojure rather than as an encoding.
+
+### 5.3 Public target: "Clojure Core Semantics"
+
+A short document in the spirit of R5RS §7:
+
+- core syntax;
+- big-step rules;
+- denotational equations;
+- a table of unspecified and host-dependent behaviour, taken from M0's matrix and the `Host`
+  instances.
+
+It is backed by two things:
+
+- the mechanization, re-checkable by Lean's kernel through Ansatz's export;
+- the conformance harness.
+
+The framing is **descriptive, not prescriptive**:
+
+- Clojure has no standard. CljCore describes the common behaviour of conforming dialects, with one
+  `Host` profile each, versioned against releases.
+- It does not propose changes to what any dialect does.
+
+Jack Rusher asked for big-step and denotational semantics for Clojure, like Scheme's formal
+semantics. The uses he named are reasoning about Clojure programs, education, and a foundation for
+programming-language research on the Clojure ecosystem; this document is meant to serve them. Once
+it stands on its own, CljCore may move to its own repository that depends on Ansatz (Q10).
+
+### 5.4 Order of work
+
+1. Fuel-indexed big-step and its equivalence with small-step (M1 S5).
+2. The denotation and its adequacy, merged with M2's translator adequacy.
+3. The renderer (M2/M3), and the public document.
+4. Optionally, the ωCPO model.
+
+---
+
+## 6. CljM and CljCore
+
+**Roles.**
+
+- CljM stays the *specialized, proof-friendly* view: a shallow denotation per function, with the
+  `:tested → :proved → :ported` ladder and the `clj_model` simp set
+  (`doc/clojure-semantics.md` §§2–4).
+- CljCore is the reference. §3.4 states how their universes relate and how CljM is absorbed.
+
+**CljM ops are the JVM-1.12 primitive layer.**
+
+- `jvm112.prims op as` converts the arguments with `πM`, applies the CljM op, and converts the
+  result back with `ιM`:
+  - `some v` becomes `ok (ιM v)`;
   - `none` becomes `noClaim`.
+- **Throw refinements.** CljM's `none` conflates "throws" and "no claim" (`clj_model.clj:1-7`). A
+  throw refinement per op adds `fail k` where every JVM host throws. Until an op is refined, a `try`
+  around it gives no claim.
+- **Higher-order ops** (`CljM.map`, …) take Lean functions (`colls.clj:16-19`). They are not
+  primitives: the prelude defines them, and they become adequacy targets.
+- **Missing ops** are added in CljCore: `quot`, `rem`, `compare`, `fn?`, `var?`, atoms, exceptions.
+- **Doubles.** CljM's double ops compute with `Float`, so they cannot serve as a specification
+  (§3.2). In the jvm112 table they are no claim until an IEEE model exists, except the bit-level
+  comparisons.
 
-  CljM's `none` conflates "throws" and "no claim" (`clj_model.clj:1-7`), so a *throw refinement*
-  per op adds `fail k` where every JVM host throws (e.g. `nth` out of range, long overflow
-  `+`). Until an op is refined, `try` around it gives no claim, never a wrong catch.
-- **What CljM does not supply.**
-  - Higher-order ops (`CljM.map`, `reduce`, …) take Lean functions (`colls.clj:16-19`), so they
-    are not primitives. They become prelude definitions, and the CljM versions become adequacy
-    targets.
-  - Ops CljM lacks are added in CljCore: `quot`, `rem`, `compare`, `fn?`, `var?`, atoms,
-    exceptions.
-- **Known CljM issue for 1.13.** `CljM.merge` (`colls.clj:270`) claims `(merge [] true :c)` =
-  `[true :c]`, which 1.13 throws on (M0). The jvm113 table therefore answers no claim for
-  non-map `merge` arguments. Fix CljM itself the same way, or pin it to 1.12, as M0 recommends.
-- **The translator's adequacy (M2).** For a function translated by `translate.clj` to `f.clj`:
+**Known issue for 1.13.** `CljM.merge` (`colls.clj:270`) claims `(merge [] true :c)` is
+`[true :c]`, but 1.13 throws there (M0). The jvm113 table answers no claim for non-map arguments.
+CljM itself should do the same, or be pinned to 1.12.
 
-  ```
-  ∀ args, f.clj (enc args) = some v  →  CljCore.run jvm112 k (callForm f args) = val (ofCljM v)  for some k
-  ```
+**Translator adequacy (M2).** For `f.clj` produced by `translate.clj`:
 
-  CljCore refines CljM's claim. It is proved per translation rule (ANF `let`, `if` with
-  truthiness, `loop*` as `fix<k>` against CljCore's `fix`, `case` as `caseIn`), or first per
-  function by kernel evaluation on test points plus `CljM.fix<k>.induct`
-  (`doc/clojure-semantics.md` §4). Once proved, the translator leaves the trusted path.
-- **Universe.** `CljM.V` stays as it is in M1, connected by `ιM`. Retargeting CljM onto CljCore
-  data would cost CljM's simp set and proofs and buys nothing until the adequacy theorem exists.
-  The decision is deferred to M2 (Q11).
+```
+∀ args, f.clj (enc args) = some v  →  ∀ or, ∃ k, CljCore.run jvm112 or k (callForm f args) = val (ιM v)
+```
+
+- Proof routes: per translation rule, or first per function by kernel evaluation together with
+  `CljM.fix<k>.induct`.
+- This is the adequacy theorem between the shallow denotation and the evaluator (§5.1). Once it is
+  proved, the translator leaves the trusted path.
 
 ---
 
-## 6. Conformance
+## 7. Conformance
 
-### 6.1 CljCore as a harness host
+### 7.1 CljCore as a harness host
 
-- **Runner** `tools/clj-hosts/src/clj_hosts/cljcore_runner.clj`. On a JVM, through the same
-  `jvm-slot.sh` batch as the JVM hosts, with Ansatz on the classpath via a `:cljcore` alias using
-  `:local/root "../.."`. Per probe it:
-  1. reads the corpus with the 1.12 reader;
-  2. runs `:setup` and `(fn [] FORM)` through the front end with the 1.12 host's macroexpander;
-  3. runs `CljCore.run` with a large budget for each model profile (`model-jvm112`,
-     `model-jvm113`, `model-bb`, `model-cljs`, `model-nbb`);
-  4. prints `CLJHOSTS {:id … :claim …}` lines in M0's format, using `norm.cljc`'s normal form via
-     a `Tm → EDN` printer.
+**The runner**, `tools/clj-hosts/src/clj_hosts/cljcore_runner.clj`:
 
-  `noClaim` and `exhausted` print `{:no-claim true}`.
-- **Classification.** Model profiles are not hosts: `classify.clj` leaves them out of the S/H/U
+- It runs on a JVM, in the same `jvm-slot.sh` batch as the JVM hosts, with Ansatz on the classpath
+  through a `:cljcore` alias using `:local/root "../.."`.
+- For each probe it:
+  1. reads the probe with the 1.12 reader;
+  2. sends `:setup` and `(fn [] FORM)` through the front end, using the 1.12 host's macroexpander;
+  3. runs `CljCore.run` with a large budget, once per model profile;
+  4. prints M0's `CLJHOSTS` lines through `norm.cljc`'s normal form.
+
+**The model profiles** are `model-jvm112`, `model-jvm113`, `model-bb`, `model-cljs` and
+`model-nbb`.
+
+- **How a profile runs.** Each one runs under a default oracle (canonical order), and records every
+  choice point it consults: the collection or literal and its size.
+- **Classification.** Model profiles are not hosts. `classify.clj` leaves them out of the S/H/U
   classes and compares each profile with its host.
 
-### 6.2 The claim-level comparison rule
+### 7.2 The claim-level comparison rule
 
-For probe `p`, profile `M_H` and host `H`, with `m = claimOf (run M_H p)` and `h` the host's
-claim (identical over runs; M0 saw no nondeterminism):
+A host outcome conforms to the model if **some oracle** produces it. For probe `p`, profile `M_H`
+and host claim `h` (identical over runs; M0 saw no nondeterminism), the checker:
+
+1. Runs `M_H` under the default oracle. If that oracle's claim equals `h`, the verdict is `agree`.
+2. Otherwise, if the run consulted the oracle, searches for an oracle that produces `h`.
+   - The run is deterministic given its choices, so the search is a tree over the recorded choice
+     points.
+   - At each point it enumerates permutations, guided by the order visible in `h`.
+   - It stops at a bound.
+   - If an oracle is found, the verdict is `agree`.
+
+Further verdicts:
 
 | Condition | Verdict |
 |---|---|
-| `m` is no claim | `no-claim` |
-| `m = h` | `agree` |
-| `m` is `{:rejected …}` and `¬ H.staticReject` | `no-claim` (SCI accepts what compilers reject; M0 `:eval/recur-non-tail`) |
-| `(H, p)` is on the known-host-deviation list, with evidence that the sibling host agrees with the model | `host-bug`, e.g. cljs `case` on a grouped list constant (M0 `:case/list-test-vector-value`), nbb reading `-0.0` inside a fn body as `+0` (M0) |
+| the model's claim is no claim (all oracles) | `no-claim` |
+| the model's claim is `{:rejected …}` and `¬ H.staticReject` | `no-claim` (SCI accepts what compilers reject; M0 `:eval/recur-non-tail`) |
+| the search is cut off at the bound | `unresolved`: neither agreement nor a bug; reported |
+| `(H, p)` is on the known-host-deviation list, with evidence that the sibling host agrees with the model | `host-bug`: cljs `case` on a grouped list constant (M0 `:case/list-test-vector-value`); nbb reading `-0.0` inside a fn as `+0` (M0) |
 | otherwise | **`model-bug`: fails the run** |
 
-- **Shared claim.** `claim_common p = m` when every profile claims the same `m`, else no claim.
-- **Consistency check.** A probe that M0 classes as *common* must not have two profiles making
-  different claims.
-- **Coverage.** The report states, per profile, the share of probes with a claim, so that
-  conformance is never vacuous (risk R4).
+**Checks across profiles.**
 
-### 6.3 Evaluator probes still needed
+- A probe that M0 classes as *common* must have allowed-outcome sets on all profiles that share
+  that outcome.
+- Coverage, the share of probes with a claim, is reported per profile (risk R4).
 
-M0's 485 hand probes target the report's tables. CljCore's evaluator needs these as well, as new
-`corpus/15-evaluator.cljc` entries:
+### 7.3 Evaluator probes still needed
 
-1. Closure identity across activations:
-   - `(let [g (fn [] (fn [] 1))] (identical? (g) (g)))`;
-   - the same for a closure-capturing inner fn;
-   - `(let [f (fn [] 1) v [f]] (identical? f (first v)))`.
-2. Analysis-time interning: `(defn g [] (def h 1))` then `(var? #'h)` and `(bound? #'h)` before
-   and after `(g)`.
-3. A forward reference without `declare` (rejected) and a self-reference inside a `def` init
-   `(def x (fn [] x))`.
-4. Redefinition during a run: a function that redefines its callee and calls it again in the
-   same activation (late binding within one run).
-5. `binding` with `throw` through it (bindings restored), nested `binding` of the same var, and
-   `set!` after the inner binding exits.
-6. `with-redefs` restoration after a throw; `alter-var-root` value and return.
-7. `recur` in `catch` and in `finally` (rejected?); `recur` through `letfn`; `loop` bindings that
-   use earlier ones, `(loop [a 1 b a] …)`.
-8. Arity selection with overlapping variadic and fixed arities; `apply` with zero, one and many
-   spread arguments; a variadic arity's rest as a seq after `apply` of a vector.
-9. `try`:
-   - several catch clauses where the first match wins;
-   - a throw inside a catch handler with `finally`;
-   - `finally`'s value discarded;
-   - a throw in `finally` replacing the body's value.
-10. Map and set literals with duplicate *computed* keys: `{(identity :a) 1 :a 2}`,
-    `#{(identity 1) 1}` (runtime `IllegalArgumentException` on the JVM **(recalled)**).
-11. Locals shadowing core functions and special-form names: `(let [first 1] first)`,
-    `(let [if 1] if)`.
-12. Deep non-tail recursion as a resource outcome against `exhausted` (no claim either way).
-13. `case` with no default on each host, and `case` on symbols and on nested vectors.
-14. `ex-info` with a `nil` message, nested causes, and `ex-data` of a built-in error (`nil`).
-15. Klara-specific checks of the delta register's witnesses on all hosts, so each row's Clojure
-    side is observed, not recalled. This covers Δ12 `(compare :b :a/c)`, Δ13 `(compare [2] [1 1])`,
-    Δ17 `(merge nil nil)`, Δ21 `(keyword nil)` and Δ22 `(quot Long/MIN_VALUE -1)`.
+New entries go in `corpus/15-evaluator.cljc`:
 
-### 6.4 Klara's CEK machine on the same corpus
+1. Closure identity across activations: `(let [g (fn [] (fn [] 1))] (identical? (g) (g)))`;
+   capturing variants; `(identical? f (first [f]))`.
+2. Analysis-time interning: `(defn g [] (def h 1))`, then `(bound? #'h)` before and after `(g)`.
+3. A forward reference without `declare`, which is rejected; `(def x (fn [] x))`.
+4. Redefining a callee and calling it again within one activation.
+5. `binding` with a throw through it; nested `binding` of the same var; `set!` after the inner
+   binding exits.
+6. `with-redefs` restoration after a throw; `alter-var-root`.
+7. `recur` in `catch` and in `finally`; `recur` through `letfn`; `(loop [a 1 b a] …)`.
+8. Overlapping variadic and fixed arities; `apply` with 0, 1 and many spread arguments.
+9. Several catch clauses; a throw in a handler with `finally`; `finally`'s value discarded; a throw
+   in `finally` replacing the result.
+10. Duplicate *computed* keys: `{(identity :a) 1 :a 2}`, `#{(identity 1) 1}` **(recalled to throw
+    on the JVM)**.
+11. Shadowing core functions and special-form names: `(let [first 1] first)`, `(let [if 1] if)`.
+12. Deep non-tail recursion (resource) against `exhausted`.
+13. `case` with no default; `case` on symbols and nested vectors.
+14. `ex-info` with a `nil` message; nested causes; `ex-data` of a built-in error.
+15. Each delta's Clojure witness on all hosts (§2.6), and the M0 follow-ups of Q12.
+16. Hash-order consistency: `(= (vec (seq m)) (vec (seq m)))` and `(= (seq m1) (seq m2))` for
+    equal maps built in different orders. These test that the oracle is a function of the value.
 
-- **Where it lives.** A `klara` pseudo-host, owned by klara-lk because it needs Klara.
-- **Model side.** The Ansatz runner writes each probe's front-end output (`CljCore.Tm` as term
-  data) to `results/terms/`.
-- **Klara side.** A klara-lk task translates every probe in λK's image with `ι = ρ⁻¹` into the
-  runtime term format (`runtime/formal_bridge.clj` ns doc: one-to-one with the formal `Tm`). It
-  then runs the machine (`runtime/machine.clj`) with a large fuel, reads values back
-  (`runtime/readback.clj:48`, `plug` `:89`), and compares two things:
-  1. **with `CljCore.run K`**: exact, up to erased ids. This is Theorem A as a test, extending
-     the existing machine-vs-model differential (`differential_test.clj` ns doc);
-  2. **with every host's claim**: under `ObsK`, with the monitor on. Every disagreement must be
-     explained by a Δ row whose guard fired, which checks that the register is complete.
-     Probes outside λK's image are counted per Δ24 reason.
-- **M2 extension.** The same run with the JIT on (profiles, admission, installed executables),
-  so that the claim is checked for compiled code too, not only for the reference.
+### 7.4 Klara's CEK machine on the same corpus
+
+The `klara` pseudo-host, in klara-lk:
+
+1. The Ansatz runner writes each probe's front-end output (`CljCore.Tm` as term data) to
+   `results/terms/`.
+2. A klara-lk task translates the probes in λK's image with `ι = ρ⁻¹`, turning lists back into
+   chains, into the runtime term format (`runtime/formal_bridge.clj` ns doc).
+3. It runs the machine (`runtime/machine.clj`) and reads values back (`runtime/readback.clj:48`,
+   `plug` at `:89`).
+4. It compares the result in two ways:
+   - **with `CljCore.run K canon`**: exact, up to erased ids. This is Theorem A as a test,
+     extending `differential_test.clj`;
+   - **with every host's claim, under `ObsK`**, with the monitor on. Every disagreement must be
+     explained by a Δ row whose guard fired.
+5. It counts the probes outside λK's image, by Δ24 reason.
+
+In M2 the same run is repeated with the JIT on.
 
 ---
 
-## 7. M1 build plan
+## 8. M1 build plan
 
-Sizes are rough (lines of Ansatz DSL plus Clojure) and assume one person; they are estimates,
-not measurements.
+Sizes are rough estimates: lines of Ansatz DSL plus Clojure, for one person.
 
 | Step | Content | Exit criterion | Size | Time |
 |---|---|---|---|---|
-| **S0** | Ratify this design; answer §8 | the open questions decided | — | — |
-| **S1** | L0 and types: `Atom`, `Kind`, `Ord`, `ErrKind`, `Sel`, `Tm`, `PrimOp`, `PrimRes`, `Host`, `VarCell`/`World`/`Heap`/`Config`/`Out`/`Result`; `subst`, `inst` with stamping, `isVal`, `isData`, `WS`; `ofCljM`/`toCljM`; lazy `install!` | all kernel-checked; codegen'd `subst`/`inst`/`ofCljM` round trips under unit tests; nothing AOT'd (CLAUDE.md "Startup and packaging") | 800–1,000 | 4–5 days |
-| **S2** | Evaluator and front end, pure part: `ev`/`move`/`step`/`run` for `lit coll fnv grp app let_ if_ letfn_ glob prim throw_ try_ catch_ def_ vref`, a minimal primitive table, the loader with stamping; the front end (1.12 macroexpansion with intercepts, resolution, `loop*`/`recur` desugaring with the tail and arity checks, destructuring via `destructure-bindings`, `:inline` arities to primitives) | M0 "3.1 special forms core" (24 probes) and "3.1 arity errors" (5): no `model-bug` for `model-jvm112` against clj-1.12 and bb, and against cljs/nbb with the js profile; probes 3, 7, 8, 9 of §6.3 added and passing | 1,300–1,600 | 1.5–2 weeks |
-| S3 | State: interning, stamps, `binding_`/`bound`/`setv`, `alter-var-root`, atoms and volatiles, `quiet`; output trace if cheap | M0 "3.1 vars and dynamic binding" (13), "3.1 argument and let evaluation order" (20), the atom/volatile rows of "3.5 atoms, volatiles, transients": no `model-bug`; §6.3 probes 2, 4, 5, 6 | 500–700 | 1 week |
-| S4 | Library and profiles: jvm112 table (CljM ops through ιM, throw refinements), prelude in Clojure, jvm113/bb/cljs/nbb profiles; the harness runner and the verdicts of §6.2 | full M0 corpus (3,551 probes): no `model-bug` on any profile; coverage reported (target ≥ 60 % of contract instances, ≥ 35 % of hand probes; guesses) | 1,000–1,300 plus 300 harness | 1.5–2 weeks |
-| S5 | Basic metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting with `bound`/`quiet`, `noClaim` absorbing; the generic budgeted-observation library; `ObsC`, `ObsK`-shape, `ObsC ⊆ ObsK`; the host-refinement theorem stated, its evaluator part proved | kernel-checked, no `sorry`, only Lean's standard axioms (a `proofs_test`-style check) | 2,000–2,500 | 2 weeks |
-| S6 | Klara bridge (klara-lk, after the pin bump K1): `coreK`, `ρ`, `ιK`, profile `K`, executable Theorem A, the register as data with the monitor, the `klara` pseudo-host | 0 unexplained disagreements on ≥ 500 generated seeds and the M0 corpus; klara-lk suites green | 800–1,000 | 1–1.5 weeks |
-| S7 (stretch; may slip to M2) | Theorem A proved; Theorem B obligations for `count get = + < conj-on-vectors assoc` | kernel-checked | 1,500–2,500 | 2+ weeks |
+| **S0** | Ratify revision 2; answer the open questions of §9 | decided | — | — |
+| **S1a: spike** | Define `Tm` with typed children in two variants: a mutual block `{Tm, Arity, Entry, Catch}`, and `Prod` nesting. Add `subst`, `isVal` and 3–5 lemmas (closed-value substitution, `WS` preservation, one `ev` case) | Measured elaboration and kernel time and proof effort; a variant chosen; fallback to chains only if Ansatz struggles; Ansatz gaps filed (e.g. a surface for mutual blocks) | 300–500 | 1–2 days |
+| **S1b** | L0 and types (`Atom` with bit doubles, `Kind`, `Ord`, `ErrKind`, `Sel`, `Tm`, `PrimOp`, `PrimRes`, `Host`, `Oracle`, `VarCell`/`World`/`Heap`/`Config`/`Out`/`Result`); `subst`, `inst` with stamping, `isVal`, `isData`, `WS`; `ansatz.clj-core.embed` with `ιV`/`πV`/`ιM`/`πM` and their round-trip theorems under the stated preconditions; lazy `install!` | Kernel-checked; codegen'd round trips under unit tests; nothing AOT'd | 900–1,200 | 4–5 days |
+| **S2** | Evaluator and front end, pure part: `ev`/`move`/`step`/`run` over `lit coll hmap ent fnv grp app let_ if_ letfn_ glob prim throw_ try_ def_ vref`; a minimal primitive table; the loader with stamping; the front end (1.12 macroexpansion with intercepts, resolution, `loop*`/`recur` desugaring with tail and arity checks, `destructure-bindings`, `:inline` arities) | M0 "3.1 special forms core" (24) and "3.1 arity errors" (5): no `model-bug` for jvm112 against clj-1.12 and bb, nor for the js profile against cljs/nbb; probes 3, 7, 8, 9 of §7.3 | 1,300–1,600 | 1.5–2 weeks |
+| S3 | State: interning, stamps, `binding_`/`bound`/`setv`, `alter-var-root`, atoms, volatiles, `quiet`; oracle choice points for hashed iteration and large map literals; output if cheap | M0 "3.1 vars and dynamic binding" (13), "3.1 argument and let evaluation order" (20), "3.1 map/set literal evaluation order" (6), the atom/volatile rows: no `model-bug`; §7.3 probes 2, 4, 5, 6, 16 | 600–800 | 1 week |
+| S4 | Library and profiles: the jvm112 table (CljM through the embedding, throw refinements, bit-level double comparisons); the prelude; the jvm113/bb/cljs/nbb profiles; the harness runner with the oracle search and the verdicts of §7.2 | Full M0 corpus (3,551 probes): no `model-bug` on any profile; `unresolved` and coverage reported (targets: ≥ 60 % of contract instances, ≥ 35 % of hand probes; guesses) | 1,100–1,400, plus 400 for the harness | 1.5–2 weeks |
+| S5 | Metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting, `noClaim` absorbing; **the clocked big-step relation and its equivalence with `run`**; the generic budgeted-observation library; `ObsC`, `ObsK`, `ObsC ⊆ ObsK`; the host-refinement theorem stated, and its evaluator part proved | Kernel-checked; no `sorry`; only Lean's standard axioms | 2,300–2,800 | 2–2.5 weeks |
+| S6 | Klara bridge (after pin bump K1): `coreK`, `ρ`, `ιK`, profile `K`, executable Theorem A, the register with the monitor, the `klara` pseudo-host | 0 unexplained disagreements on ≥ 500 seeds and on the M0 corpus; klara-lk green | 800–1,000 | 1–1.5 weeks |
+| S7 (stretch; may slip to M2) | Theorem A proved; Theorem B obligations for `count get = + < assoc` and `conj` on vectors | Kernel-checked | 1,500–2,500 | 2+ weeks |
 
-**The first two steps are S1 and S2.**
+After M1, in the order of §5.4:
 
-- S1 is pure type and representation work. It can start as soon as Q4 (the `Tm` option) and Q5
-  (closure identity) are settled.
-- S2 is the first point where CljCore meets real hosts, on the special-form and arity probes.
+- M2: the denotation with adequacy, merged with the translator adequacy;
+- M2/M3: the renderer and the public "Clojure Core Semantics" draft;
+- laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of scope, and M0's
+  `:lazy*`/`:chunk*` probes stay mostly no claim.
+
+**The first two steps are S1 (spike, then types) and S2 (evaluator and front end).**
 
 **Risks.**
 
-- **R1 Elaboration and kernel time.** `Tm` has 26 constructors and large matches. λK's suite
-  takes about 7 minutes (`formal/README.md` status). Mitigation: generate forms as CljM does,
-  split files, install lazily.
-- **R2 Harness start-up.** Every model process must load the CljCore definitions. Whether Ansatz
-  can load already-checked compiled definitions without re-checking is **unverified**.
-  Mitigation: one process per profile batch; check the proof cache.
-- **R3 Expansion residue.** Interop inside host expansions (destructuring, `doseq`, `for`) is
-  handled by the intercept list. Residue becomes no claim and is reported per macro.
-- **R4 No-claim creep.** Coverage is reported per profile (§6.2).
-- **R5 Move alignment for Theorem A.** Loop desugaring, `:inline` arities against λK's n-ary
-  folds, and stamping inside beta must all hold. Fallback: an `Agree`-level Theorem A.
-- **R6 Pin bumps in klara-lk.** These cost a migration each time (cf. 0.2.686). Mitigation: bump
-  once per CljCore release, never mid-step.
-- **R7 Closure identity on cljs.** If cljs or nbb reuse function objects, distinct-id equality
-  becomes no claim (probe 1).
-- **R8 CljM's `none`.** It conflates throws and no claim, so `try` coverage stays low until throw
+- **R1: elaboration and kernel time.** A nested or mutual `Tm` with 23 constructors adds to the
+  cost; λK's suite already takes about 7 minutes. The S1a spike measures it.
+- **R2: harness start-up.** Loading checked definitions without re-checking is **unverified**.
+- **R3: expansion residue.** The intercept list covers the known interop in expansions; whatever
+  is left becomes no claim.
+- **R4: no-claim creep.** Coverage and `unresolved` are reported (§7.2).
+- **R5: move alignment for Theorem A.** Fallback: an `Agree`-level statement.
+- **R6: pin bumps in klara-lk.** One bump per CljCore release.
+- **R7: closure identity on cljs.** M0 follow-up probe (Q12).
+- **R8: CljM's `none`.** It conflates throws and no claim, so `try` coverage stays low until throw
   refinements land.
-- **R9 String encoding.** UTF-16 in CljCore against code points in CljM (BMP only) and λK:
-  `ιM`/`ιK` must convert, and non-BMP CljM strings never reach a claim.
-- **R10 Clojure 1.13 alphas.** They are a moving target (merge, select-keys, bigdec, array maps).
-  The jvm113 profile is versioned per alpha.
+- **R9: strings and doubles across universes.** Preconditions in the embedding theorems (§3.4).
+- **R10: Clojure 1.13 alphas.** They are a moving target; one profile per alpha.
+- **R11: oracle search cost.** It is bounded, and `unresolved` is a verdict, not a failure.
+- **R12: no double arithmetic in v1.** M0's double probes stay mostly no claim until an IEEE model
+  exists.
 
 ---
 
-## 8. Open questions for the user
+## 9. Questions
 
-1. **Which deltas does Klara keep?** Recommendations:
-   - change Δ10 (`keys`/`vals` of empty maps to `nil`), Δ12 (qualified keywords), Δ14 (`def`
-     returns `#'g`) and Δ20 (`(nth nil i)` to `nil`): all cheap and local;
-   - change Δ13 for vectors (length first);
+### 9.1 Decided in review (revision 2)
+
+| | Decision | Section |
+|---|---|---|
+| D1 | Option (a): λK keeps its `Tm`, connected by a bridge (`coreK`, `ρ`, Theorem A) | §3.1, §4 |
+| D2 | Typed children: nested `Tm` with `List`/`Option`/record children, subject to the S1a spike; chains only as a fallback, with an Ansatz gap filed | §3.1, §3.3, §8 |
+| D3 | Doubles as IEEE bit patterns; unspecified operations are no claim | §3.2 |
+| D4 | Unspecified choices through an oracle; the relational semantics quantifies over oracles; harness conformance is "some oracle produces it" | §3.5, §3.7, §7.2 |
+| D5 | Laziness is eager in v1 (`quiet`); infinite seqs are out of scope until M4/M5 | §1.4, §1.6, §8 |
+| D6 | Three universes, not merged, with the proved embedding chain `Value → CljM.V → Tm` and the `a/defn` contract as a theorem schema | §3.4 |
+| D7 | Small-step is the reference. Clocked big-step first, then the denotation with adequacy (merged with M2), then the renderer and the public document | §5 |
+
+### 9.2 Open
+
+1. **Small-map order (Δ9).** Keep canonical order (congruence of `=`) or insertion order
+   (compatibility)?
+2. **Code points or UTF-16 (Δ11)?**
+3. **Which deltas does Klara change?** Recommended:
+   - change Δ10, Δ12, Δ14 and Δ20;
+   - make vector `compare` length-first (Δ13);
    - record the rest.
-
-   Do you agree?
-2. **Canonical small-map order (Δ9).** Keep it (congruence of `=`, simpler rewrites for the PLDI
-   story), or keep insertion order for small maps (compatibility)? The design supports both:
-   insertion order is `K.arrayMap = (≤ 8)`, at the cost of `=` no longer being a congruence for
-   order-observing operations.
-3. **Code points or UTF-16 (Δ11)?** Every host counts UTF-16 units. Switching λK costs its string
-   lemmas and `cmpName`; keeping code points means non-BMP strings stay outside the monitored
-   fragment.
-4. **`Tm` sharing (§3.1).** Confirm option (a) (separate inductives plus bridge) for M1 and M2.
-5. **Closure identity (§3.3).** Use activation stamps (recommended; M0 shows identity is common
-   to all hosts), or no claim on closure equality in v1?
-6. **Laziness in v1.** Eager under `quiet`, with laziness in M2. Is that acceptable for the M0
-   seq probes, which will mostly be no claim on effectful realizations?
-7. **Exceptions in `K`.** Should Klara's prelude adopt `ex-info`/`ex-data`/`ex-message` as data
-   (`{:message m :data d}`), so that unmodified `(catch Exception e (ex-data e))` runs on Klara?
-8. **Single arity (Δ23).** Should λK adopt multi-arity and variadic `fn` (and `apply`)? It is a
-   conservative extension of λK's Core but touches `beta` and every proof that cases on `lam`.
-9. **Output in M1.** `println` as an `emit` outcome in M1 (cheap, unlocks M0's `:out` probes), or
-   in M2?
-10. **Protocols, multimethods, records.** Confirm they are excluded until M4 (§1.6).
-11. **CljM's universe.** Keep `CljM.V` separate with `ιM` (recommended for M1), or start
-    retargeting CljM onto CljCore data?
-12. **The jvm113 profile.** In M1 S4 (recommended, cheap given M0's findings) or M2?
-13. **Rejection.** Is static rejection a claim only for compiler hosts (`staticReject`), with
-    SCI no claim, as proposed?
-14. **Namespaces for `K`.** Klara's globals are unqualified. Should `ιK` qualify them into one
-    fixed namespace (`user`), or should λK grow namespaces?
-15. **Ownership of the delta register.** klara-lk, as data, checked by the `klara` pseudo-host
-    (§6.4). Agreed?
+4. **Exceptions in `K`.** Should Klara adopt `ex-info`/`ex-data`/`ex-message` as data, so that
+   unmodified catch code runs?
+5. **Single arity (Δ23).** Should λK adopt multi-arity and variadic `fn` and `apply`?
+6. **Output in M1** (the `emit` outcome), or M2?
+7. **Protocols, multimethods and records** excluded until M4: confirm.
+8. **Closure identity.** Activation stamps (proposed), or no claim on closure equality?
+9. **Rejection.** A claim only for compiler hosts (`staticReject`): confirm.
+10. **Own repository.** Should CljCore later move to a repository of its own that depends on Ansatz
+    (§5.3)? When: after the public document, or after M2?
+11. **Namespaces for `K`,** and **ownership of the delta register** (klara-lk, checked by the
+    pseudo-host): confirm.
+12. **M0 follow-up probes**, to run before S4:
+    - a non-BMP `count` through CljM's contract rows: does CljM claim a code-point count?
+    - `(quot Long/MIN_VALUE -1)` (Δ22);
+    - `(keyword nil)` (Δ21);
+    - cljs and nbb function-object reuse for closure-free `fn*` (§3.3);
+    - the hash-order consistency probes (§7.3 item 16).
