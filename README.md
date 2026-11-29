@@ -6,7 +6,7 @@
 [![CircleCI](https://circleci.com/gh/replikativ/ansatz.svg?style=shield)](https://circleci.com/gh/replikativ/ansatz)
 [![Last Commit](https://img.shields.io/github/last-commit/replikativ/ansatz/main.svg)](https://github.com/replikativ/ansatz/commits/main)
 
-Ansatz is a verified programming library for Clojure built on the [Calculus of Inductive Constructions](https://en.wikipedia.org/wiki/Calculus_of_inductive_constructions) (CIC) — the same type theory that powers [Lean 4](https://lean-lang.org/). It implements Lean 4's kernel in Java, type-checks proofs against [Mathlib](https://leanprover-community.github.io/mathlib4_docs/) (500k+ theorems, 707k declarations) and [CSLib](https://github.com/leanprover/cslib) (verified algorithms), and compiles verified functions to ordinary Clojure/JVM code.
+Ansatz is a verified programming library for Clojure built on the [Calculus of Inductive Constructions](https://en.wikipedia.org/wiki/Calculus_of_inductive_constructions) (CIC) — the same type theory that powers [Lean 4](https://lean-lang.org/). It implements Lean 4's kernel in Java, type-checks proofs against [Mathlib](https://leanprover-community.github.io/mathlib4_docs/) (500k+ theorems, 739k declarations) and [CSLib](https://github.com/leanprover/cslib) (verified algorithms), and compiles verified functions to ordinary Clojure/JVM code.
 
 If you already write [malli](https://github.com/metosin/malli)-instrumented Clojure, Ansatz is the gradual next step: your `m/=>` schemas become kernel type signatures, your functions become machine-checked, and they still run as ordinary Clojure.
 
@@ -216,7 +216,7 @@ The key idea: Lean 4's Mathlib library has 210,000+ proved theorems about math (
 - **One lean4-shaped elaborator** — fvar/metavar elaboration with implicit + universe inference for bodies, signatures, measures, theorem statements, and tactic arguments; Clojure macros (`->`, `when`, `and`/`or`, yours) expand by default and compose
 - **Structures** — `a/structure` compiles to `defrecord` with keyword access and pretty-printing
 - **Generic types** — implicit type parameter inference via auto-elaborate (polymorphic constructors work without explicit type annotations)
-- **Lean 4 Mathlib + CSLib** — 707k Mathlib declarations (all kernel-verified) + CSLib verified algorithms
+- **Lean 4 Mathlib + CSLib** — 739k Mathlib v4.36.0 declarations (all kernel-verified) + CSLib verified algorithms
 - **Tactic proofs** — `apply`, `simp`, `omega`, `ring`, `grind`, `assumption`, `induction`, `cases`, and more
 - **Instance synthesis** — automatic typeclass resolution with tabled backtracking
 - **Compiled output** — verified `defn` compiles to ordinary Clojure `fn` with arity-aware flat calls
@@ -275,10 +275,10 @@ Ansatz needs a store of Lean 4 Mathlib declarations. You do not have to build on
 
 ```clojure
 (require '[ansatz.core :as a])
-(a/init! "mathlib")   ;; downloads the published store once (~1.3 GiB), then starts
+(a/init! "mathlib")   ;; downloads the published store once (~1.4 GiB), then starts
 ```
 
-The store a build can read is published per **import** — `mathlib-v4.33.1-f1`, the library tag
+The store a build can read is published per **import** — `mathlib-v4.36.0-f3`, the library tag
 and the store format — as a release of
 [replikativ/ansatz-stores](https://github.com/replikativ/ansatz-stores). `init!` looks the
 name up in that repository's index, downloads the parts (resuming if interrupted), checks each
@@ -286,8 +286,9 @@ against its SHA-256 and installs the store under the durable store root
 (`$ANSATZ_STORE_DIR` → `$XDG_DATA_HOME/ansatz/stores` → `~/.local/share/ansatz/stores`). It
 unpacks to about 5 GB and is used from then on; nothing is downloaded again. Because the index
 is read at fetch time, a new compatible import reaches you without a new ansatz release.
-New imports write format 3 (lossless names, complete expressions); this build also reads the
-published format-1 and format-2 Mathlib stores.
+New imports write format 3 (lossless names, complete expressions); this build also reads
+format-1 and format-2 stores. A build that reads only format 1 is served the earlier
+`mathlib-v4.33.1-f1` import.
 See [store compatibility and verification](doc/stores.md#reader-compatibility-and-verification)
 for the distinction between readable artifacts and checked declarations.
 

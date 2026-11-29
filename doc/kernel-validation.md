@@ -63,7 +63,16 @@ the first pass came from one deviation from the reference kernel (theorems were
 not delta-unfolded, see `kernel_soundness_test`). Diagnose with
 `verify-by-name!` and `TypeChecker` tracing before raising fuel.
 
-Current full-corpus coverage — Mathlib `v4.33.1`, branch `mathlib`, store
+Current full-corpus coverage — Mathlib `v4.36.0` on Lean `v4.36.0`, branch
+`mathlib`, store format 3 (`mathlib-v4.36.0-f3`), run of 2026-11-28 on `main`
+26da7016: **all 739,167 declarations verify.** The first pass with three 3 GB
+workers verified 739,165 in 2 h 20 min and recorded two —
+`AlgebraicGeometry.Proj.awayι_comp_map` (the 5 min budget) and
+`CategoryTheory.instIsIsoIndCoimageImageComparison` (out of heap at 3 GB) — and
+the retry pass verified both at 8 GB (28 s and 23 s). `localCohomology.diagramComp`,
+the heaviest declaration of v4.33.1, passes the first pass at 3 GB.
+
+The earlier full-corpus coverage — Mathlib `v4.33.1`, branch `mathlib`, store
 format 1 — was:
 
 ```clojure
