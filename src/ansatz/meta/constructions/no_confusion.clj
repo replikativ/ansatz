@@ -218,27 +218,31 @@
                         {:kind :per-ctor :arity (dec (count binders)) :num-fields fields}))))))))) env (.ctors info))))
 
 (defn- enum-helper-app
-  "Apply the prelude helper `hn` (`noConfusionTypeEnum` / `noConfusionEnum`) along its own
-   telescope, as Lean's mkAppM does from the explicit arguments. Lean 4.36 takes
-   `{α} (f : α → Nat)` at two universe levels; Lean 4.33.1 took
-   `{α} {β} [DecidableEq β] (f : α → β)` at three. Each binder is filled by its name (the
-   binder names both preludes use: α β inst f P x y h; any other binder is an error), the tag
-   function `f` with `T.ctorIdx` (a `Nat`-valued tag, so `β := Nat`), and each universe parameter
-   from the sort binder that carries it."
-  [ctx hn vals]
+  "Apply the prelude helper `hn` (`noConfusionTypeEnum` / `noConfusionEnum`) to `args`, as
+   Lean's mkAppM / mkAppOptM do (NoConfusion.lean mkNoConfusionEnum: `#[ctorIdx, P, x, y]`,
+   `#[none, ctorIdx, P, x, y, h]`): the helper's leading type binders are inferred, the rest
+   are filled by position. Lean 4.36 takes `{α} (f : α → Nat)` at two universe levels;
+   Lean 4.33.1 took `{α} {β} [DecidableEq β] (f : α → β)` at three. The leading binders
+   before `f` are `α`, then (4.33.1) `β := Nat` and its `DecidableEq` instance, since the tag
+   `T.ctorIdx` is `Nat`-valued. Binder names are not consulted after `f`: a compiled prelude
+   may carry hygienic ones (Lean 4.36's `noConfusionTypeEnum` ends in `a._@._internal._hyg.0`).
+   Each universe parameter comes from the sort binder that carries it."
+  [ctx hn alpha args]
   (let [ci (env/lookup! (:env @ctx) (name/from-string hn))
-        vals (merge {"β" (u/const' "Nat" []) "inst" (u/const' "instDecidableEqNat" [])} vals)
-        val-of (fn [b] (or (get vals (str b))
-                           (throw (ex-info (str hn ": unexpected binder " b) {:helper hn :binder (str b)}))))
         binders (loop [t (.type ci) acc []]
-                  (if (e/forall? t) (recur (e/forall-body t) (conj acc [(e/forall-name t) (e/forall-type t)])) acc))
-        levels (into {} (keep (fn [[b bt]]
+                  (if (e/forall? t) (recur (e/forall-body t) (conj acc (e/forall-type t))) acc))
+        n-lead (- (count binders) (count args))
+        lead ({1 [alpha] 3 [alpha (u/const' "Nat" []) (u/const' "instDecidableEqNat" [])]} n-lead)
+        _ (when-not lead
+            (throw (ex-info (str hn ": unexpected telescope") {:helper hn :binders (count binders)})))
+        vals (into lead args)
+        levels (into {} (keep (fn [[bt v]]
                                 (when (and (e/sort? bt) (lvl/param? (e/sort-level bt)))
-                                  [(lvl/param-name (e/sort-level bt)) (u/get-level ctx (val-of b))])))
-                     binders)]
+                                  [(lvl/param-name (e/sort-level bt)) (u/get-level ctx v)])))
+                     (map vector binders vals))]
     (u/app (u/const' hn (mapv #(or (levels %) (throw (ex-info (str hn ": no binder carries level " %) {:helper hn})))
                               (.levelParams ci)))
-           (map (comp val-of first) binders))))
+           vals)))
 
 (declare mk-no-confusion-core)
 
@@ -255,13 +259,13 @@
         tag (u/const' (str n ".ctorIdx") us)
         single? (= 1 (count (.ctors info)))
         val (if single? (u/mk-arrow ctx p p)
-                (enum-helper-app ctx "noConfusionTypeEnum" {"α" t "f" tag "P" p "x" x "y" y}))
+                (enum-helper-app ctx "noConfusionTypeEnum" t [tag p x y]))
         env (u/add-reducible-definition env ctx (str n ".noConfusionType") lps [p x y] (e/sort' v) val)
         _ (u/set-env! ctx env)
         _ (u/implicit! ctx [p x y])
         h (u/local-decl ctx "h" (u/mk-eq ctx x y))
         val (if single? (let [q (u/local-decl ctx "p" p)] (u/mk-lambda-fvars ctx [q] q))
-                (enum-helper-app ctx "noConfusionEnum" {"α" t "f" tag "P" p "x" x "y" y "h" h}))]
+                (enum-helper-app ctx "noConfusionEnum" t [tag p x y h]))]
     (u/add-reducible-definition env ctx (str n ".noConfusion") lps [p x y h]
                                 (u/app (u/const' (str n ".noConfusionType") ls) [p x y]) val)))
 
