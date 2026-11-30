@@ -85,11 +85,10 @@
 (def model-profiles ["jvm112" "jvm113" "bb" "js" "nbb"])
 
 (def model-corpus
-  "The corpus files the model profiles run by default: the evaluation and evaluator probes (S2),
-   since S3 the review probes (every step's gate), equality and identity, state, and the
-   follow-ups (hash order); since S4 the two contract corpora (CljM's and a/defn's). Also read by
-   the module test (modules/clj-core, clj-core-model-corpus-gate) from model-corpus.edn.
-   17-review-resource is hosts only (a caught stack overflow: outside the claim)."
+  "The corpus files the model profiles run by default: since S4 stage 2 the full M0 corpus but
+   the hosts-only files 17-review-resource (a caught stack overflow: outside the claim, D14) and
+   22-laziness (real laziness, S4b). Also read by the module test (modules/clj-core,
+   clj-core-model-corpus-gate) from model-corpus.edn."
   (edn/read-string (slurp "model-corpus.edn")))
 
 (defn run-model!

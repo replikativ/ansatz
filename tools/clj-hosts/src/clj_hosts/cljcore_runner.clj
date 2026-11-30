@@ -156,9 +156,15 @@
    (fn [t] (swap! rec update :keys #(if (some #{t} %) % (conj (or % []) t))) (get (:hash choice) t 0))
    (fn [q] (swap! rec update :lits #(if (some #{q} %) % (conj (or % []) q))) (get (:lit choice) q 0))))
 
+(def ^:dynamic *fuel*
+  "Moves per top-level form of a probe (exhausted: no claim). The report uses the evaluator's
+   default; the module's corpus gate a smaller budget, to bound its time (it then checks a
+   subset of the report's claims)."
+  ev/default-fuel)
+
 (defn- run-with [s entry choice]
   (let [rec (atom {})
-        [o s2] (try (ev/run-probe (assoc s :orc (recording-oracle choice rec)) entry)
+        [o s2] (try (ev/run-probe (assoc s :orc (recording-oracle choice rec)) entry :fuel *fuel*)
                     (catch Throwable e [{:runner-error (str e)} s]))
         out (if (:runner-error o) o (outcome o))]
     {:out out :s (assoc s2 :orc (:orc s)) :rec @rec}))

@@ -665,26 +665,33 @@
 (def ^:private hosts-dir "../../tools/clj-hosts")
 
 (deftest clj-core-model-corpus-gate
-  ;; the harness's model corpus (tools/clj-hosts/model-corpus.edn: the S2/S3 sections, the
-  ;; review probes and, since S4, the two contract corpora) on the four profiles, each against its
+  ;; the harness's model corpus (tools/clj-hosts/model-corpus.edn: since S4 stage 2 the full M0
+  ;; corpus but its hosts-only files) on the five profiles, each against its
   ;; host's committed claims (results/results.edn) with the runner's oracle search: no model-bug,
   ;; the verdict `bb cljcore-compare` reports
   (clj-core-eval!)
   (let [run-corpus (requiring-resolve 'clj-hosts.cljcore-runner/run-corpus)
         read-claims (requiring-resolve 'clj-hosts.cljcore-runner/read-claims)
         results-dir (requiring-resolve 'clj-hosts.cljcore-runner/*results-dir*)
+        fuel (requiring-resolve 'clj-hosts.cljcore-runner/*fuel*)
         profiles @(requiring-resolve 'clj-hosts.verdict/profiles)
         verdict (requiring-resolve 'clj-hosts.verdict/verdict)
         files (mapv #(str hosts-dir "/" %) (edn/read-string (slurp (str hosts-dir "/model-corpus.edn"))))]
-    (with-bindings {results-dir (str hosts-dir "/results")}
+    ;; 4M moves per form (the report's 50M would add minutes for two probes: a million-step loop,
+    ;; a 5000-deep lazy nesting); exhausted is no claim
+    (with-bindings {results-dir (str hosts-dir "/results") fuel 4000000}
       (doseq [{:keys [profile host] :as p} profiles]
         (let [claims (read-claims host)
               bugs (atom [])
-              n (atom 0)]
+              n (atom 0)
+              t0 (System/nanoTime)]
           (run-corpus (subs profile (count "model-")) files
                       (fn [{:keys [id claim detail]}]
                         (swap! n inc)
                         (when (= :model-bug (verdict p id claim (get claims id) (:oracle detail)))
                           (swap! bugs conj [id claim (get claims id)]))))
+          (println (format "clj-core-model-corpus-gate: %s, %d probes, %d model-bug, %.0f s" profile @n (count @bugs)
+                           (/ (- (System/nanoTime) t0) 1e9)))
+          (flush)
           (is (< 3000 @n) (str profile ": the corpus ran"))
           (is (empty? @bugs) (str profile ": model-bug on " (count @bugs) " probes, e.g. " (pr-str (take 5 @bugs)))))))))
