@@ -53,13 +53,27 @@ partial def exportWithEquations (env : Environment) (roots : Array Name)
     exportWithEquations coreState.env (roots ++ equations ++ targets)
       (pending.foldl (fun seen name => seen.insert name) processed)
 
+/-- Meta/UnificationHint.lean unificationHintExtension: the declarations of the imported global
+`@[unification_hint]` entries, in module order. Every environment importing Init has Init/Hints.lean's
+`Not p =?= p → False` in effect; its declaration is hygienic, so no root list can name it.
+scripts/dump_attrs.lean emits the attribute rows. -/
+def unificationHintRoots (env : Environment) : Array Name := Id.run do
+  let mut names := #[]
+  for modIdx in [0:env.header.moduleNames.size] do
+    for entry in unificationHintExtension.ext.getModuleEntries env modIdx do
+      if let .global e := entry then
+        names := names.push e.val
+  return names
+
 unsafe def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   -- Elab/Import.lean processHeaderCore loads the extensions used by equation proofs.
   enableInitializersExecution
   let env ← importModules #[{ module := `Init }] {} (loadExts := true)
-  let roots ← args.toArray.mapM fun raw => do
+  -- `--unification-hints`: the role also exports the imported unification hints (the Init role).
+  let hints := args.contains "--unification-hints"
+  let roots ← (args.filter (· != "--unification-hints")).toArray.mapM fun raw => do
     let some name := Syntax.decodeNameLit ("`" ++ raw)
       | throw <| IO.userError s!"Invalid root: {raw}"
     return name
-  exportWithEquations env roots
+  exportWithEquations env (if hints then roots ++ unificationHintRoots env else roots)

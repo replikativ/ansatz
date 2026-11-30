@@ -14,7 +14,9 @@
 (defn context [env] (atom (tc/mk-tc-state env)))
 (defn set-env! [ctx env]
   ;; A cached Java checker belongs to its original Env as well as its locals.
-  (reset! ctx (assoc (tc/mk-tc-state-with-locals env (:lctx @ctx)) :next-id (:next-id @ctx))))
+  ;; The local context is kept whole (binder infos, user names, let values): rebuilding it from
+  ;; names and types made every binder of a split equation explicit.
+  (reset! ctx (assoc (tc/attach-lctx (tc/mk-tc-state env) (:lctx @ctx)) :next-id (:next-id @ctx))))
 (defn infer-type [ctx x] (tc/infer-type @ctx x))
 (defn whnf [ctx x] (red/whnf (:env @ctx) x (:lctx @ctx)))
 (defn get-level [ctx t] (e/sort-level (tc/ensure-sort @ctx (infer-type ctx t))))

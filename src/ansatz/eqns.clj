@@ -34,14 +34,14 @@
         (env/update-extension :eqns-errors {} assoc n errors))))
 
 (defn get-unfold-eqn-for?
-  "Lean 4.33.1 Meta/Eqns.lean getUnfoldEqnFor?: existing theorem lookup.
-   Generation of missing unfold equations (mkUnfoldEq) is not yet supported."
+  "Lean Meta/Eqns.lean getUnfoldEqnFor?: the existing unfold theorem `f.eq_def` (realization is
+   ansatz.elab.eqns/realize-unfold-eqn*). A well-founded definition of the fuel encoding has none;
+   its internal unfold lemma `f._fuel_unfold` (ansatz.wf) stands in for it."
   [environment n]
-  ;; eq_unfold is the local well-founded compiler's existing equation spelling.
   (some (fn [suffix]
-          (let [eqn (name/from-string (str (name/->string (decl-name n)) suffix))]
+          (let [eqn (name/mk-str (decl-name n) suffix)]
             (when (env/lookup environment eqn) eqn)))
-        [".eq_def" ".eq_unfold"]))
+        ["eq_def" "_fuel_unfold"]))
 
 (defn already-generated?
   "Lean Meta/Eqns.lean alreadyGenerated?: imported sequential eq_1, eq_2, ….

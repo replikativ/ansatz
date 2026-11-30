@@ -10,6 +10,8 @@
             [ansatz.meta.rec-ext :as rec-ext]
             [ansatz.eqns :as eqns]
             [ansatz.elab.eqns :as elab-eqns]
+            [ansatz.meta.constructions.util :as u]
+            [ansatz.meta.match.matcher-app :as matcher-app]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.quotient :as quotient]
@@ -1052,73 +1054,50 @@
                                               body (or binfo :default))))))]
     {:param-types ptys :ret-ansatz ret :type-ansatz type-ansatz}))
 
+(clojure.core/defn- fuel-unfold-name
+  "The fuel encoding's own unfold lemma `∀ xs, f xs = <one fuel step of the body>`. Its right-hand
+   side recurses through the fuel recursor, not through `f`: it is not Lean's `f.eq_def` (nor
+   `f.eq_unfold`), so it lives under an internal name."
+  [fn-name]
+  (name/mk-str (name/from-string (str fn-name)) "_fuel_unfold"))
+
+(clojure.core/defn- wf-fix-base
+  "The fixed-point equation of a WellFounded.fix encoding at `lhs` = `f a₁ … aₙ` (Lean WF/Unfold.lean
+   rwFixEq): `fix_eq … (pack a₁ … aₙ) : f a₁ … aₙ = F (pack …) (fun y _ => f y)` up to
+   definitional equality (`f` unfolds to the fixed point; the functional reduces on a constructor
+   pattern to the branch with `f` at the recursive calls)."
+  [{:keys [fix-info param-types]}]
+  (let [[fixh fixargs] (e/get-app-fn-args (:fix fix-info))
+        fix-eq (e/const' (name/from-string (str (name/->string (e/const-name fixh)) "_eq"))
+                         (vec (e/const-levels fixh)))]
+    (fn [_ctx lhs]
+      (let [args (vec (e/get-app-args lhs))
+            packed (if (= 1 (count args)) (first args) (wf-fix-pack-vals param-types args))]
+        (apply e/app* fix-eq (conj (vec fixargs) packed))))))
+
 (clojure.core/defn- wf-equations
-  "Lean WF/Eqns.lean getEqnsFor? for a well-founded definition: its equations realized into
-   `environment` and registered (registerEqnThms), from what the definition recorded (`info`,
-   its :eqn-info). With the WellFounded.fix encoding, one `f.eq_<i>` per leaf of the fix_eq
-   unfolding; with the fuel encoding, the unfold equation (spelled `f.eq_unfold` here).
-   Returns {:env :added}."
-  [environment {:keys [fn-name n pairs param-types ret-ansatz fix-info encoding]}]
+  "Lean getEqnsFor? for a well-founded definition (Elab/PreDefinition/Eqns.lean mkEqns from the
+   unfold equation): its equations realized into `environment` and registered (registerEqnThms).
+   With the WellFounded.fix encoding, `f.eq_<i>` are Lean's: the unfold equation `f xs = body`
+   (body: the predefinition, recursive calls to `f`) split at its matchers (split-equations), each
+   proof starting from the fixed-point equation. The fuel encoding has no such equations (its
+   recursion is through the fuel); its own unfold lemma is registered under an internal name
+   (fuel-unfold-name), so `simp [f]` unfolds it. Returns {:env :added}."
+  [environment {:keys [fn-name n pairs param-types ret-ansatz encoding value] :as info}]
   (let [cname (name/from-string (str fn-name))
         eqn-env (atom environment)
         ;; Meta/Eqns.lean registerEqnThms: record equations at their admission site.
         equation-names (atom [])
         equation-errors (atom [])
-        ;; Generate equation theorem: fn(args) = body[fn → fn]
-        ;; For the fuel-based Nat.rec approach, this is true by computation:
-        ;; Nat.rec motive base step (succ k) args = step k (Nat.rec ... k) args
-        ;; which is = body[ih → fn] (the original body with recursive calls intact).
-        ;; The proof is just Eq.refl (fn args).
-        ;; For the wf-fix encoding, whnf of fn(args) is STUCK on the Acc proof, so the equations
-        ;; come from WellFounded.Nat.fix_eq instead: per-leaf `<fn>.eq_N` theorems,
-        ;; each proven by the bare fix_eq instance + kernel defeq.
         _ (if (= encoding :wf-fix)
             (try
-              (let [env' @eqn-env
-                    [fixh fixargs] (e/get-app-fn-args (:fix fix-info))
-                    tc-eq (doto (ansatz.kernel.TypeChecker. env') (.setFuel (long config/*default-fuel*)))
-                    red-eq (doto (.getReducer tc-eq) (.setStructureEta false))
-                    eq-lvl (let [s (.inferType tc-eq ret-ansatz)]
-                             (if (e/sort? s) (e/sort-level s) (lvl/succ lvl/zero)))
-                    X2id (wf-fix-fresh) X2 (e/fvar X2id)
-                    _ (binding [*wf-checker* tc-eq] (open-local! red-eq X2id "x" (:packed-ty fix-info)))
-                    rawX2 (e/instantiate1 (:eqbody fix-info) X2)
-                    ;; the equation LHS uses the user-facing n-ary application: unpack a
-                    ;; Prod.mk-rooted pattern back into the argument list (defeq to the packed
-                    ;; fix application by delta+beta)
-                    unpack (fn [pattern]
-                             ;; right-nested (Prod.mk a (Prod.mk b …)) → the n-ary argument list
-                             (loop [t pattern acc [] left (:arity fix-info)]
-                               (if (= 1 left)
-                                 (conj acc t)
-                                 (let [[ph pas] (e/get-app-fn-args t)]
-                                   (if (and (e/const? ph) (= "Prod.mk" (name/->string (e/const-name ph)))
-                                            (= 4 (count pas)))
-                                     (recur (nth pas 3) (conj acc (nth pas 2)) (dec left))
-                                     (throw (ex-info "wf-fix eq: unsplit packed pattern" {})))))))
-                    leaves (binding [*wf-checker* tc-eq]
-                             (wf-fix-eq-leaves env' tc-eq red-eq rawX2 X2 [[X2id (:packed-ty fix-info)]] ret-ansatz))]
-                (doseq [[i {:keys [fields pattern rhs]}] (map-indexed vector leaves)]
-                  (let [ids (mapv first fields)
-                        eq-core (e/app* (e/const' (name/from-string "Eq") [eq-lvl])
-                                        ret-ansatz (apply e/app* (e/const' cname []) (unpack pattern)) rhs)
-                        eq-type (loop [k (dec (count fields)) acc (e/abstract-many eq-core ids)]
-                                  (if (< k 0) acc
-                                      (recur (dec k) (e/forall' "x" (e/abstract-many (second (nth fields k)) (subvec ids 0 k)) acc :default))))
-                        ;; WellFounded.Nat.fix -> Nat.fix_eq; WellFounded.fix (lex) -> fix_eq --
-                        ;; both take the fix's own args plus the scrutinee
-                        pf-core (apply e/app* (e/const' (name/from-string
-                                                         (str (name/->string (e/const-name fixh)) "_eq"))
-                                                        (vec (e/const-levels fixh)))
-                                       (conj (vec fixargs) pattern))
-                        pf (loop [k (dec (count fields)) acc (e/abstract-many pf-core ids)]
-                             (if (< k 0) acc
-                                 (recur (dec k) (e/lam "x" (e/abstract-many (second (nth fields k)) (subvec ids 0 k)) acc :default))))
-                        eq-name (name/from-string (str fn-name ".eq_" (inc i)))]
-                    (swap! eqn-env env/check-constant (env/mk-thm eq-name [] eq-type pf))
-                    (swap! equation-names conj eq-name)))
+              (let [{env' :env names :names} (elab-eqns/split-equations
+                                              @eqn-env fn-name value []
+                                              {:base (wf-fix-base info) :always? true})]
+                (reset! eqn-env env')
+                (reset! equation-names names)
                 (when (verbose?)
-                  (println (str "  ✓ " fn-name ".eq_1.." (count leaves) " equations (fix_eq)"))))
+                  (println (str "  ✓ " fn-name ".eq_1.." (count names) " equations (fix_eq)"))))
               (catch Exception e
                 (swap! equation-errors conj e)
                 (when (verbose?)
@@ -1162,27 +1141,64 @@
                                      (recur (dec i)
                                             (e/lam (str (first (nth pairs i)))
                                                    (nth param-types i) body :default))))
-                    eq-name (name/from-string (str fn-name ".eq_unfold"))
+                    eq-name (fuel-unfold-name fn-name)
                     eq-ci (env/mk-thm eq-name [] eq-full-type proof-full)]
                 (swap! eqn-env env/check-constant eq-ci)
                 (swap! equation-names conj eq-name)
                 (when (verbose?)
-                  (println (str "  ✓ " fn-name ".eq_unfold equation theorem"))))
+                  (println (str "  ✓ " fn-name "._fuel_unfold equation theorem (internal)"))))
               (catch Exception e
                 (swap! equation-errors conj e)
                 (when (verbose?)
                   (println (str "  ⚠ equation theorem generation failed: " (.getMessage e)))))))
-
         _ (swap! eqn-env eqns/register-eqn-thms cname @equation-names @equation-errors)]
     {:env @eqn-env :added @equation-names}))
 
+(clojure.core/defn- wf-unfold-equation
+  "Lean getUnfoldEqnFor? for a well-founded definition: `f.eq_def : ∀ xs, f xs = body` (Lean
+   WF/Unfold.lean mkUnfoldEq proves it from fix_eq at definition time). Here it is realized on
+   request from the equations: when the body has no matcher to split it is `f.eq_1` itself;
+   otherwise by `split` on the body's matchers, each case closed by rewriting with its
+   equation. The fuel encoding has none (its internal unfold lemma is realized instead).
+   Returns {:env :added}."
+  [environment n {:keys [fn-name encoding value]}]
+  (if-not (= :wf-fix encoding)
+    ;; the fuel encoding: its internal unfold lemma (fuel-unfold-name), for `unfold f`
+    (elab-eqns/realize-eqns* environment n)
+    (let [{env1 :env added :added} (elab-eqns/realize-eqns* environment n)
+          eqn-names (eqns/eqns-for env1 n)
+          eq-def (name/mk-str (name/from-string (str fn-name)) "eq_def")
+          ctx (u/context env1)
+          arity (loop [v value k 0] (if (e/lam? v) (recur (e/lam-body v) (inc k)) k))
+          [xs body] (matcher-app/lambda-telescope ctx value arity)
+          lhs (u/app (e/const' (name/from-string (str fn-name)) []) xs)
+          statement (u/mk-forall-fvars ctx xs (u/app (e/const' (name/from-string "Eq") [(u/get-level ctx (u/infer-type ctx lhs))])
+                                                     [(u/infer-type ctx lhs) lhs body]))
+          single (when (= 1 (count eqn-names))
+                   (let [ci (env/lookup env1 (first eqn-names))]
+                     (when (= statement (.type ^ansatz.kernel.ConstantInfo ci)) (first eqn-names))))]
+      (if (empty? eqn-names)
+        {:env env1 :added added}
+        (let [env2 (if single
+                     (env/check-constant env1 (env/mk-thm eq-def [] statement (e/const' single [])))
+                     ;; Lean mkUnfoldEq: after fix_eq, split the body's matchers and close each
+                     ;; case (here by its equation)
+                     (let [run-tactic (requiring-resolve 'ansatz.core/run-tactic)
+                           rw (fn [eq] (list 'rw [(symbol (str eq))]))
+                           [ps _] (proof/start-proof env1 statement)
+                           ps (basic/intros ps (mapv #(str (:name (get (:lctx @ctx) (e/fvar-id %)))) xs))
+                           ps (reduce run-tactic ps
+                                      ['(split) (list 'all_goals (apply list 'first (map rw eqn-names)))])]
+                       (when-not (proof/solved? ps)
+                         (throw (ex-info (str "failed to generate unfold theorem for `" fn-name "`")
+                                         {:kind :equation-generation-error :lemma (str eq-def)})))
+                       (extract/verify ps)
+                       (env/check-constant (:env ps) (env/mk-thm eq-def [] statement (extract/extract ps)))))]
+          {:env env2 :added (conj (vec added) eq-def)})))))
+
 (elab-eqns/register-eqns-generator!
  :wf {:eqns (fn [environment _ info] (wf-equations environment info))
-      ;; the fuel encoding's unfold equation is its single equation (`f.eq_unfold`)
-      :unfold (fn [environment n info]
-                (if (= :fuel (:encoding info))
-                  (elab-eqns/realize-eqns* environment n)
-                  {:env environment :added []}))})
+      :unfold (fn [environment n info] (wf-unfold-equation environment n info))})
 
 (clojure.core/defn define-verified-wf
   "Define a verified function with well-founded recursion.
@@ -1499,6 +1515,8 @@
         _ (swap! ansatz-env elab-eqns/mark-eqn-info cname
                  {:kind :wf :fn-name (str fn-name) :n n :pairs pairs :param-types param-types
                   :ret-ansatz ret-ansatz :fix-info (select-keys fix-info [:fix :eqbody :packed-ty :arity])
+                  ;; the predefinition `fun xs => body`, recursive calls to the constant
+                  :value body-ansatz
                   :encoding encoding})
 
         ;; Basic.lean addAndCompilePartialRec: compile the predefinition with
