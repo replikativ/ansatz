@@ -253,7 +253,9 @@
           (reset! trace [])
           (binding [simp/*simp-trace* trace a/*verbose* false]
             (a/prove-theorem 'origin-pre-all '[^Nat n ^{:- (=> Nat Prop)} P ^{:- (P n)} h]
-                             '(P (+ 0 n)) '[(simp_all) (exact h)]))
+                             ;; h : P n is itself the rule `P n = True` (Lean preprocess), so
+                             ;; simp_all closes the goal
+                             '(P (+ 0 n)) '[(simp_all)]))
           (is (contains? (fired) [:pre "↓ Nat.zero_add"]))))
       (testing "an explicit simp [n] restores an erased inherited forward rule and erases ←n"
         (let [r (simp/elab-simp-args (a/env) ['List.length_nil] (#'simp/default-simp-arg-context (a/env) {}))]
