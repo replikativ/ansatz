@@ -37,8 +37,18 @@
 ;; - cons t:   a Cons cell (cons, conj onto a seq) before items of kind t: its rest is the tail
 ;;             it was built on; list? is false on the JVM and true on cljs (Cons is an IList);
 ;; - realized: the realized cells of a lazy seq on the js hosts, whose list? is not known.
+;; S4b (§10.2, §10.4) adds two kinds; lazy and realized are no longer built (a lazy seq is a heap
+;; object, `lzy`, and its cells are `scons`/`chunked`):
+;; - cseq k:   a vector's ChunkedSeq (PersistentVector.ChunkedSeq, cljs ChunkedSeq), k items left
+;;             in its current chunk (the 32-item leaf of the trie, or the tail, holding the first
+;;             item); the items are the ones left in the vector;
+;; - chunk:    a chunk (chunk-first: ArrayChunk, LongChunk, cljs ArrayChunk): its items, indexed
+;;             and counted, not a seq (only count, nth and the chunk primitives read it);
+;; - svec:     a subvector (subvec: APersistentVector.SubVector, cljs Subvec), a vector in every
+;;             operation but seq: its seq is not chunked (an APersistentVector.Seq; on cljs a Cons
+;;             cell over a lazy seq), and it is not IDrop (§10.4).
 (a/inductive CljCore.Kind [] (list) (vec) (seq [o CljCore.Ord]) (set)
-  (lazy) (cons [t CljCore.Kind]) (realized))
+  (lazy) (cons [t CljCore.Kind]) (realized) (cseq [k Nat]) (chunk) (svec))
 
 (a/inductive CljCore.ErrKind []
   (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported)
@@ -68,6 +78,13 @@
 ;; tower, for the prelude's functions whose cljs.core definitions differ) and lazyQ (a lazy seq
 ;; or a Cons cell: what clojure.core's instance? checks tell apart from a collection's seq), and
 ;; noMatch (case without a matching clause: IllegalArgumentException, on cljs an Error).
+;; S4b's (§10; eval.edn "S4b: lazy sequences"): lazySeq (allocate a LazySeq over a thunk), seqU
+;; (the forcing frame's seq of a thunk's result, unwrapping nested LazySeqs), linkNext (record an
+;; Iterate or Cycle node's next node, allocated once), realizedQ, chunkedSeqQ, countedQ, the chunk
+;; primitives (chunkFirst chunkRest chunkNext chunkCons; chunkOf: a vector's items as a chunk),
+;; iterate, cycle, repeat (the sources), reduced and reducedQ, idropQ and drop (IDrop, which
+;; drop/nthnext/nthrest test), asSeq (a vector's items as an unchunked seq: a KeySeq, an ArraySeq)
+;; and lazyIn (does a value hold a lazy seq: the observation walks only those, §10.5).
 (a/inductive CljCore.PrimOp []
   (add) (sub) (lt) (eq) (identical) (count) (conj) (get) (assoc)
   (mul) (inc) (dec) (neg) (le) (gt) (ge) (numEq) (zeroQ) (posQ) (negQ) (nilQ) (num) (boolean)
@@ -89,7 +106,10 @@
   (dissoc) (disj) (containsQ) (hashMap) (setOf)
   (peek) (pop) (subvec)
   (charQ) (sequentialQ) (integerQ) (evenQ) (oddQ)
-  (merge2) (jsQ) (lazyQ) (noMatch))
+  (merge2) (jsQ) (lazyQ) (noMatch)
+  (lazySeq) (seqU) (linkNext) (realizedQ) (chunkedSeqQ) (countedQ)
+  (chunkFirst) (chunkRest) (chunkNext) (chunkCons) (chunkOf)
+  (iterate) (cycle) (repeat) (reduced) (reducedQ) (idropQ) (drop) (asSeq) (lazyIn))
 
 ;; ── Terms (§3.3): the mutual block {Tm, Arity, Entry, Catch} ───────────────────────────────
 ;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with
@@ -125,7 +145,20 @@
    (binding_ [ps (List (Prod (List Nat) CljCore.Tm))] [b CljCore.Tm])
    ;; runtime forms
    (bound  [fr (List (Prod (List Nat) CljCore.Tm))] [b CljCore.Tm])
-   (quiet  [b CljCore.Tm]))
+   (quiet  [b CljCore.Tm])
+   ;; S4b (§10.2): lazy sequences. Values: a heap object (a LazySeq, an Iterate or a Cycle node);
+   ;; a Cons cell whose rest is not materialized (cons onto a lazy seq, the producers' cells); a
+   ;; ChunkedCons (a non-empty chunk, then the rest); LongRange/IntegerRange (end none: the
+   ;; unbounded js `(range)`); Repeat (n copies, or infinitely many); a Reduced box (reduced).
+   ;; The runtime frame `forcing id ran b`: object id's pending computation b, running at the
+   ;; demand site (ran: a LazySeq's thunk has returned, its seq is being taken).
+   (lzy     [id Nat])
+   (scons   [x CljCore.Tm] [tl CljCore.Tm])
+   (chunked [xs (List CljCore.Tm)] [tl CljCore.Tm])
+   (rng     [start Int] [end (Option Int)] [step Int])
+   (rep     [n (Option Nat)] [x CljCore.Tm])
+   (forcing [id Nat] [ran Bool] [b CljCore.Tm])
+   (red     [x CljCore.Tm]))
  (a/structure CljCore.Arity [] (n Nat) (rest Bool) (body CljCore.Tm))
  (a/structure CljCore.Entry [] (k CljCore.Tm) (v CljCore.Tm))
  (a/structure CljCore.Catch [] (sel CljCore.Sel) (h CljCore.Tm)))
@@ -145,6 +178,12 @@
 (a/inductive CljCore.DefVal [] (var) (value) (nil))
 (a/inductive CljCore.SetRoot [] (throws) (sets))
 
+;; S4b (§10.7, D18): how much an operation forces, and which vectors seq to chunks, per profile.
+;; vecChunkMin: the least count of a vector whose seq is chunked (JVM 1; js 33: cljs gives an
+;; IndexedSeq for at most 32 items); conjSeqs: conj onto a LazySeq takes its seq first (JVM:
+;; LazySeq.cons is RT.cons(o, seq()); cljs's -conj is (cons o coll)).
+(a/structure CljCore.LzProfile [] (vecChunkMin Nat) (conjSeqs Bool))
+
 (a/structure CljCore.Host []
   (tower      CljCore.Tower)
   (charIsStr  Bool)
@@ -159,7 +198,8 @@
   (arityCheck Bool)
   (staticReject Bool)
   (directLink Bool)
-  (chunk      Nat))
+  (chunk      Nat)
+  (lz         CljCore.LzProfile))
 
 ;; JVM catch selection. Error kinds are AssertionError only; ArityException is an
 ;; IllegalArgumentException.
@@ -220,7 +260,24 @@
 
 (a/structure CljCore.VarCell [] (root (Option CljCore.Tm)) (stamp Nat) (dynamic Bool))
 (a/inductive CljCore.World [] (empty) (bind [g (List Nat)] [c CljCore.VarCell] [rest CljCore.World]))
-(a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v CljCore.Tm] [rest CljCore.Heap]))
+;; S4b (§10.2): the memo state of a heap object's pending computation (D17): pending (a closure of
+;; no arguments, not run yet), realizing (a `forcing id` frame runs it), failed (it threw: the thunk
+;; itself, ran false, or taking the seq of its result, ran true; terminal), done (a LazySeq's seq,
+;; nil or a seq value; an Iterate node's seed; a Cycle node's current seq).
+(a/inductive CljCore.LzSt []
+  (pending [f CljCore.Tm]) (realizing) (failed [ran Bool]) (done [v CljCore.Tm]))
+;; a lazy host object: a LazySeq (sure: realized at a time every host agrees on, §10.2), an
+;; Iterate node (f; st computes its seed (f prev); nxt caches .next()), a Cycle node (all; st
+;; computes its current seq (or (next prev) all); nxt)
+(a/inductive CljCore.HObj []
+  (lazy [st CljCore.LzSt] [sure Bool])
+  (iter [f CljCore.Tm] [st CljCore.LzSt] [nxt (Option Nat)])
+  (cyc  [all CljCore.Tm] [st CljCore.LzSt] [nxt (Option Nat)]))
+
+;; the heap is a log: a write puts the entry's new state in front. Atoms and volatiles are cells
+;; (S3), lazy objects are obj entries (S4b); they share the id space (the allocation counter).
+(a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v CljCore.Tm] [rest CljCore.Heap])
+  (obj [id Nat] [o CljCore.HObj] [rest CljCore.Heap]))
 
 ;; world, last stamp issued, heap, allocation counter (last closure/cell id issued), choice
 ;; counter, output trace (newest first), term
@@ -239,7 +296,10 @@
   (thrown [x CljCore.Tm])
   (noClaim)
   (wrong)
-  (call  [g (List Nat)] [v CljCore.Tm] [as (List CljCore.Tm)] [F (=> CljCore.Tm CljCore.Tm)]))
+  (call  [g (List Nat)] [v CljCore.Tm] [as (List CljCore.Tm)] [F (=> CljCore.Tm CljCore.Tm)])
+  ;; S4b (§10.3): allocate a lazy heap object (k binds `lzy id`); write one (k binds nothing)
+  (oalloc [o CljCore.HObj] [k CljCore.Tm])
+  (hw    [id Nat] [o CljCore.HObj] [k CljCore.Tm]))
 
 (a/inductive CljCore.Result [] (val [v CljCore.Tm]) (thrown [x CljCore.Tm]) (noClaim) (exhausted))
 (a/inductive CljCore.Move [] (go [c CljCore.Config]) (halt [r CljCore.Result]))
