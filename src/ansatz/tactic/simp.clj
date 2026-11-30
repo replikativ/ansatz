@@ -148,8 +148,48 @@
 ;; Congruence proof builders — following Lean 4's Types.lean
 ;; ============================================================
 
-(defn- safe-infer [st e]
-  (tc/infer-type st e))
+(defn- safe-infer
+  "The type of a proof or term simp builds a congruence over: Lean's Meta `inferType`
+   (Simp/Types.lean mkCongr, mkCongrArg, … call `inferType`), which instantiates the head's type
+   with the arguments and checks nothing. The kernel checks the finished proof. A checking
+   inference compares every argument with its domain at default transparency, which unfolds
+   `(hi - 55296) * 1024` through its literals."
+  [st e]
+  (meta/infer-type meta/empty-context st e))
+
+(defn- beta-redexes
+  "`x` with its beta-redexes reduced. Lean's inferType instantiates a function type with its
+   arguments by instantiateBetaRevRange, which reduces the redexes an instantiated lambda forms
+   (`motive t` with `motive := fun _ => Bool` is `Bool`); our inference leaves them."
+  [x]
+  (case (e/tag x)
+    :app (let [[f args] (e/get-app-fn-args x)
+               f (beta-redexes f)
+               args (mapv beta-redexes args)]
+           (if (e/lam? f)
+             (beta-redexes (reduce (fn [g a] (if (e/lam? g) (e/instantiate1 (e/lam-body g) a) (e/app g a))) f args))
+             (reduce e/app f args)))
+    :lam (e/lam (e/lam-name x) (beta-redexes (e/lam-type x)) (beta-redexes (e/lam-body x)) (e/lam-info x))
+    :forall (e/forall' (e/forall-name x) (beta-redexes (e/forall-type x)) (beta-redexes (e/forall-body x))
+                       (e/forall-info x))
+    x))
+
+(defn- arrow-codomain
+  "Lean `Expr.arrow?`'s codomain of the function type `t`, or nil when `t` is not a
+   non-dependent arrow."
+  [t]
+  (when (e/forall? t)
+    (let [body (e/forall-body t)
+          body (if (e/has-loose-bvars? body 0) (beta-redexes body) body)]
+      (when-not (e/has-loose-bvars? body 0) (e/instantiate1 body (e/sort' lvl/zero))))))
+
+(defn- app-builder-error!
+  "Lean AppBuilder.lean throwAppBuilderException. Its `:type-error` kind makes simp's congruence
+   step discard the rewrite it cannot transport (simp-subterms, the matcher-discriminant
+   congruence), as an ill-typed term would have been."
+  [op msg e]
+  (throw (ex-info (str "AppBuilder for `" op "`, " msg)
+                  {:kind :type-error :app-builder op :expr e})))
 
 (defn- safe-whnf [st e]
   (#'tc/cached-whnf st e))
@@ -218,8 +258,12 @@
                (when (and alpha a1 a2) [alpha a1 a2])))]
        (if (and alpha a1 a2)
          (let [u (get-sort-level st alpha)
-               beta (safe-infer st (e/app f a1))
-               v (if beta (get-sort-level st beta) lvl/zero)]
+               ;; Lean AppBuilder.lean mkCongrArg: `f` must be a non-dependent function
+               ;; (`fType.arrow?`); β is its codomain
+               beta (arrow-codomain (safe-whnf st (safe-infer st f)))
+               _ (when-not beta
+                   (app-builder-error! "congrArg" "non-dependent function expected" f))
+               v (get-sort-level st beta)]
            {:expr (e/app f (:expr a-result))
             :proof? (e/app* (e/const' congr-arg-name [u v])
                             alpha beta a1 a2 f h)
@@ -247,8 +291,16 @@
       (if (and head (e/const? head) (= (e/const-name head) eq-name) (= 3 (count args)))
         (let [alpha (nth args 0)       ;; α (arg type)
               u (get-sort-level st alpha)
-              beta (safe-infer st (e/app orig-f orig-a))  ;; β (result type)
-              v (if beta (get-sort-level st beta) lvl/zero)]
+              ;; Lean AppBuilder.lean mkCongr: the functions' type ρ (from hf : f₁ = f₂),
+              ;; whnfD'd, must be a non-dependent arrow; β is its codomain
+              hf-type (safe-whnf st (safe-infer st (:proof? f-result)))
+              [hf-head hf-args] (e/get-app-fn-args hf-type)
+              rho (when (and (e/const? hf-head) (= (e/const-name hf-head) eq-name) (= 3 (count hf-args)))
+                    (safe-whnf st (nth hf-args 0)))
+              beta (when rho (arrow-codomain rho))  ;; β (result type)
+              _ (when-not beta
+                  (app-builder-error! "congr" "non-dependent function expected" (:proof? f-result)))
+              v (get-sort-level st beta)]
           {:expr (e/app (:expr f-result) (:expr a-result))
              ;; congr.{u,v} {α} {β} {f₁} {f₂} {a₁} {a₂} hf ha
            :proof? (e/app* (e/const' congr-name [u v])

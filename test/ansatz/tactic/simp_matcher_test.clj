@@ -148,3 +148,44 @@
     (is (contains? @#'simp/match-unfold-whitelist "One.one"))
     (let [[environment _] (attrs/import-attr-tuples (a/env) [["reducibility" "Add.add" "irreducible" nil]] {})]
       (is (false? (#'simp/can-unfold-at-matcher? environment (name/from-string "Add.add")))))))
+
+(deftest equations-with-large-literals-close-by-simp
+  ;; CljCore S1b's UTF-16 decoder: `simp [f, h…]` fires f's constructor equations and the
+  ;; default set (Nat.sub_eq), and builds congruences over `(hi - 55296) * 1024`. The proof
+  ;; builders infer types as Lean's inferType (no argument check); a checking inference unfolded
+  ;; the literal subtraction (WHNF depth limit).
+  (binding [a/*verbose* false *ns* (the-ns 'ansatz.tactic.simp-matcher-test)]
+    (eval '(a/defn matcher-bmp [n :- Nat] Bool
+             (Bool.or (Nat.blt n 55296) (Bool.and (Nat.blt 57343 n) (Nat.blt n 65536)))))
+    (eval '(a/defn matcher-cons-o [c :- Char, r :- (Option (List Char))] (Option (List Char))
+             (match r (Option.none) (Option.none (List Char))
+                    (Option.some cs) (Option.some (List Char) (List.cons Char c cs)))))
+    (eval '(a/defn matcher-unutf16 [u :- (List Nat)] (Option (List Char))
+             (match u
+               (List.nil) (Option.some (List Char) (List.nil Char))
+               (List.cons x r)
+               (match (matcher-bmp x)
+                 true (matcher-cons-o (Char.ofNat x) (matcher-unutf16 r))
+                 false (match (Bool.and (Nat.ble 55296 x) (Nat.blt x 56320))
+                         false (Option.none (List Char))
+                         true (match r
+                                (List.nil) (Option.none (List Char))
+                                (List.cons y r2)
+                                (match (Bool.and (Nat.ble 56320 y) (Nat.blt y 57344))
+                                  false (Option.none (List Char))
+                                  true (matcher-cons-o (Char.ofNat (+ 65536 (+ (* (Nat.sub x 55296) 1024) (Nat.sub y 56320))))
+                                                       (matcher-unutf16 r2)))))))))
+    (is (true? (do (eval '(a/theorem matcher-unutf16-pair
+                                     [hi :- Nat, lo :- Nat, r :- (List Nat),
+                                      hb :- (= Bool (matcher-bmp hi) false),
+                                      hh :- (= Bool (Bool.and (Nat.ble 55296 hi) (Nat.blt hi 56320)) true),
+                                      hl :- (= Bool (Bool.and (Nat.ble 56320 lo) (Nat.blt lo 57344)) true)]
+                                     (= (Option (List Char)) (matcher-unutf16 (List.cons Nat hi (List.cons Nat lo r)))
+                                        (matcher-cons-o (Char.ofNat (+ 65536 (+ (* (Nat.sub hi 55296) 1024) (Nat.sub lo 56320))))
+                                                        (matcher-unutf16 r)))
+                                     (simp [matcher-unutf16 hb hh hl]))) true)))
+    (is (true? (do (eval '(a/theorem matcher-unutf16-bmp
+                                     [x :- Nat, r :- (List Nat), hb :- (= Bool (matcher-bmp x) true)]
+                                     (= (Option (List Char)) (matcher-unutf16 (List.cons Nat x r))
+                                        (matcher-cons-o (Char.ofNat x) (matcher-unutf16 r)))
+                                     (cases r) (simp [matcher-unutf16 hb]) (simp [matcher-unutf16 hb]))) true)))))
