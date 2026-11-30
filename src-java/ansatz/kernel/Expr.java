@@ -21,6 +21,7 @@ import java.util.Objects;
  * <ul>
  *   <li>bits 0-19:  bvarRange (20 bits, max ~1M)
  *   <li>bits 20-51: hash (32 bits)
+ *   <li>bit 60:     hasExprMVar
  *   <li>bit 61:     hasMVar
  *   <li>bit 62:     hasFVar
  *   <li>bit 63:     hasLevelParam (sign bit)
@@ -49,6 +50,7 @@ public final class Expr {
     private static final int HASH_SHIFT = 20;
     private static final long HAS_FVAR_BIT = 1L << 62;
     private static final long HAS_MVAR_BIT = 1L << 61; // free bit (52..61 unused by bvarRange/hash)
+    private static final long HAS_EXPR_MVAR_BIT = 1L << 60; // Lean Expr.Data.hasExprMVar
     // bit 63 = sign bit, used for hasLevelParam
 
     public final byte tag;
@@ -97,11 +99,23 @@ public final class Expr {
     // --- Packed data helpers ---
 
     private static long packData(long bvarRange, int hash, boolean hasFVar, boolean hasMVar, boolean hasLevelParam) {
+        return packData(bvarRange, hash, hasFVar, hasMVar, false, hasLevelParam);
+    }
+
+    /** {@code hasExprMVar} implies {@code hasMVar}: an expression metavariable is a metavariable. */
+    private static long packData(long bvarRange, int hash, boolean hasFVar, boolean hasMVar,
+                                 boolean hasExprMVar, boolean hasLevelParam) {
         return (bvarRange & BVAR_RANGE_MASK)
              | (((long) hash & HASH_MASK) << HASH_SHIFT)
              | (hasFVar ? HAS_FVAR_BIT : 0L)
-             | (hasMVar ? HAS_MVAR_BIT : 0L)
+             | (hasMVar || hasExprMVar ? HAS_MVAR_BIT : 0L)
+             | (hasExprMVar ? HAS_EXPR_MVAR_BIT : 0L)
              | (hasLevelParam ? Long.MIN_VALUE : 0L); // bit 63
+    }
+
+    /** The has-expression-metavariable bit of a child. */
+    private static boolean emv(Expr e) {
+        return (e.data & HAS_EXPR_MVAR_BIT) != 0;
     }
 
     /** True iff any level in the CONST level list contains a universe parameter. */
@@ -163,28 +177,15 @@ public final class Expr {
     }
 
     /**
-     * Lean's has_expr_mvar: an expression metavariable occurs (universe metavariables do not
-     * count). hasMVar() covers both kinds, so only an expression whose bit is set is walked.
+     * Lean's Expr.hasExprMVar: an expression metavariable occurs (universe metavariables do not
+     * count). O(1) — computed compositionally at construction, like Lean's Expr.mkData.
      */
+    public boolean hasExprMVar() {
+        return (data & HAS_EXPR_MVAR_BIT) != 0;
+    }
+
     public static boolean hasExprMVar(Expr e) {
-        if (!e.hasMVar()) return false;
-        java.util.ArrayDeque<Expr> todo = new java.util.ArrayDeque<>();
-        java.util.Set<Expr> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-        todo.push(e);
-        while (!todo.isEmpty()) {
-            Expr x = todo.pop();
-            if (!x.hasMVar() || !seen.add(x)) continue;
-            switch (x.tag) {
-                case MVAR: return true;
-                case APP: todo.push((Expr) x.o0); todo.push((Expr) x.o1); break;
-                case LAM: case FORALL: todo.push((Expr) x.o1); todo.push((Expr) x.o2); break;
-                case LET: todo.push((Expr) x.o1); todo.push((Expr) x.o2); todo.push((Expr) x.o3); break;
-                case MDATA: todo.push((Expr) x.o1); break;
-                case PROJ: todo.push((Expr) x.o1); break;
-                default: break;   // SORT, CONST: universe metavariables only
-            }
-        }
-        return false;
+        return e.hasExprMVar();
     }
 
     /** Does this expression contain any universe level parameter? */
@@ -475,8 +476,9 @@ public final class Expr {
         boolean fv = fn.hasFVar() || arg.hasFVar();
         boolean lp = fn.hasLevelParam() || arg.hasLevelParam();
         boolean mv = fn.hasMVar() || arg.hasMVar();
+        boolean em = emv(fn) || emv(arg);
         int h = (fn.structuralHash() * 31 + arg.structuralHash()) * 31 + APP;
-        long d = packData(br, h, fv, mv, lp);
+        long d = packData(br, h, fv, mv, em, lp);
         return new Expr(APP, d, fn, arg, null, null, 0);
     }
 
@@ -510,8 +512,9 @@ public final class Expr {
         boolean fv = type.hasFVar() || body.hasFVar();
         boolean lp = type.hasLevelParam() || body.hasLevelParam();
         boolean mv = type.hasMVar() || body.hasMVar();
+        boolean em = emv(type) || emv(body);
         int h = (type.structuralHash() * 31 + body.structuralHash()) * 31 + LAM;
-        long d = packData(br, h, fv, mv, lp);
+        long d = packData(br, h, fv, mv, em, lp);
         return new Expr(LAM, d, n, type, body, binderInfo, 0);
     }
 
@@ -523,8 +526,9 @@ public final class Expr {
         boolean fv = type.hasFVar() || body.hasFVar();
         boolean lp = type.hasLevelParam() || body.hasLevelParam();
         boolean mv = type.hasMVar() || body.hasMVar();
+        boolean em = emv(type) || emv(body);
         int h = (type.structuralHash() * 31 + body.structuralHash()) * 31 + FORALL;
-        long d = packData(br, h, fv, mv, lp);
+        long d = packData(br, h, fv, mv, em, lp);
         return new Expr(FORALL, d, n, type, body, binderInfo, 0);
     }
 
@@ -545,8 +549,9 @@ public final class Expr {
         boolean fv = type.hasFVar() || value.hasFVar() || body.hasFVar();
         boolean lp = type.hasLevelParam() || value.hasLevelParam() || body.hasLevelParam();
         boolean mv = type.hasMVar() || value.hasMVar() || body.hasMVar();
+        boolean em = emv(type) || emv(value) || emv(body);
         int h = ((type.structuralHash() * 31 + value.structuralHash()) * 31 + body.structuralHash()) * 31 + LET;
-        long d = packData(br, h, fv, mv, lp);
+        long d = packData(br, h, fv, mv, em, lp);
         return new Expr(LET, d, n, type, value, body, nondep ? 1 : 0);
     }
 
@@ -599,7 +604,7 @@ public final class Expr {
     /** Metadata annotation (definitionally transparent). */
     public static Expr mdata(Object data, Expr expr) {
         int h = expr.structuralHash() * 31 + MDATA;
-        long dd = packData(expr.bvarRange(), h, expr.hasFVar(), expr.hasMVar(), expr.hasLevelParam());
+        long dd = packData(expr.bvarRange(), h, expr.hasFVar(), expr.hasMVar(), emv(expr), expr.hasLevelParam());
         return new Expr(MDATA, dd, data, expr, null, null, 0);
     }
 
@@ -610,7 +615,7 @@ public final class Expr {
                 "a projection index must be non-negative (Lean's Expr.proj takes a Nat), got " + idx);
         int h = (Objects.hashCode(typeName) * 31 + Long.hashCode(idx) * 17
                 + struct.structuralHash()) * 31 + PROJ;
-        long d = packData(struct.bvarRange(), h, struct.hasFVar(), struct.hasMVar(), struct.hasLevelParam());
+        long d = packData(struct.bvarRange(), h, struct.hasFVar(), struct.hasMVar(), emv(struct), struct.hasLevelParam());
         return new Expr(PROJ, d, typeName, struct, null, null, idx);
     }
 
@@ -626,7 +631,7 @@ public final class Expr {
     public static Expr mvar(long id) {
         int h = Long.hashCode(id) * 31 + MVAR;
         // MVAR does NOT set HAS_FVAR_BIT — this ensures abstract1 skips it
-        long d = packData(0, h, false, true, false);
+        long d = packData(0, h, false, true, true, false);
         return new Expr(MVAR, d, null, null, null, null, id);
     }
 

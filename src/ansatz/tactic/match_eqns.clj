@@ -224,7 +224,9 @@
         eligible (zipmap (keys (:lctx (proof/current-goal ps)))
                          (repeat extra-budget))
         run (requiring-resolve 'ansatz.core/run-tactic)
-        steps (atom 0)
+        ;; Bounds the case splits, not the goals: one split of an n-constructor
+        ;; discriminant opens n goals (Lean's casesOnStuckLHS has no goal bound).
+        splits (atom 0)
         close-guard (when (seq guard-names)
                       (cons 'first
                             ;; Like MatchEqs.proveCondEqThm's contradiction branch,
@@ -234,9 +236,6 @@
     (letfn [(try-step [ps f]
               (try (f ps) (catch clojure.lang.ExceptionInfo _ ps)))
             (solve [ps depth eligible]
-              (when (> (swap! steps inc) 32)
-                (throw (ex-info "match-eqns: cases search exceeded 32 goals"
-                                {:kind :match-eqns-search-limit})))
               (let [ps (try-step ps basic/rfl)
                     ps (if (seq (:goals ps)) (try-step ps basic/contradiction) ps)
                     ps (if (seq (:goals ps)) (or (close-by-guard ps) ps) ps)
@@ -254,7 +253,10 @@
                   (if (>= depth 4)
                     ps
                     (if-let [fid (split-candidate ps eligible)]
-                      (let [before (set (keys (:lctx (proof/current-goal ps))))
+                      (let [_ (when (> (swap! splits inc) 32)
+                                (throw (ex-info "match-eqns: cases search exceeded 32 splits"
+                                                {:kind :match-eqns-search-limit})))
+                            before (set (keys (:lctx (proof/current-goal ps))))
                             budget (get eligible fid 0)]
                         (basic/all-goals
                          (basic/cases ps fid)

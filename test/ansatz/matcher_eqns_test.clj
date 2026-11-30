@@ -71,3 +71,28 @@
               rhs (last (e/get-app-args concl))]
           (is (e/bvar? (e/get-app-fn rhs)) "an alternative")
           (is (= ["Unit.unit"] (mapv #(str (e/const-name %)) (e/get-app-args rhs))) n))))))
+
+(deftest wide-overlapping-matchers-prove-their-conditional-equations
+  ;; The catch-all's equation carries one precedence hypothesis per earlier arm (Lean
+  ;; MatchEqs.proveCondEqThm). Instantiating mvars under `cases` re-instantiated the nested
+  ;; delayed assignments once per level, 2^arms in all: 16 arms took 4.6 s, 23 about ten
+  ;; minutes, CljCore.primsJvm's 55 never finished. And one split of the discriminant opens
+  ;; a goal per constructor, which the 32-goal bound refused beyond 31.
+  (let [ctor-arms (fn [t n] (mapcat (fn [i] [(list (symbol (str t ".c" i))) i]) (range n)))]
+    ;; CljCore.settle's shape: an 11-constructor type with fields, five arms and a catch-all
+    (eval '(ansatz.core/inductive MeOut [] (val) (next [a Nat] [q Nat] [e Nat]) (pub [g Nat] [v Nat] [k Nat])
+                                  (setd [g Nat] [v Nat] [k Nat]) (store [i Nat] [v Nat] [k Nat])
+                                  (alloc [b Bool] [v Nat] [k Nat]) (emit [s Nat] [k Nat]) (thrown [x Nat])
+                                  (noClaim) (wrong) (call [g Nat] [v Nat] [xs (List Nat)] [F (=> Nat Nat)])))
+    (eval '(ansatz.core/defn me-settle [o :- MeOut] Nat
+             (match o (MeOut.val) 0 (MeOut.next a q e) a (MeOut.pub g v k) v (MeOut.thrown x) x
+                    (MeOut.call g v xs F) (F v) _ 9)))
+    (eval `(ansatz.core/inductive ~'MeOp [] ~@(map #(list (symbol (str "c" %))) (range 41))))
+    (eval `(ansatz.core/defn ~'me-op [~'o :- ~'MeOp] ~'Nat (~'match ~'o ~@(ctor-arms "MeOp" 40) ~'_ 99)))
+    (doseq [[m n] [["me-settle.match_1" 6] ["me-op.match_1" 41]]]
+      (let [t0 (System/nanoTime)
+            {:keys [eqn-names]} (match-eqns/get-equations-for m)
+            ms (/ (- (System/nanoTime) t0) 1e6)]
+        (is (= n (count eqn-names)) m)
+        (is (< ms 30000) (str m " took " ms " ms"))
+        (doseq [x eqn-names] (is (checks? x) x))))))
