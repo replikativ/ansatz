@@ -66,3 +66,75 @@ def Forest.depthFrom : Forest → Nat → Nat
   | .cons t f, d => max (t.depthFrom d) (f.depthFrom d)
 end
 example : Tree.depthFrom (.node .leaf .nil) 0 = 1 := rfl
+
+-- functions over the same type share that type's motive, packed with PProd
+mutual
+def ev : Nat → Bool
+  | 0 => true
+  | n+1 => od n
+def od : Nat → Bool
+  | 0 => false
+  | n+1 => ev n
+end
+
+/-- info: def ev : Nat → Bool :=
+fun x => (Nat.brecOn x fun t f => ⟨ev._f t f, od._f t f⟩).1 -/
+#guard_msgs in #print ev
+
+example : ev 10 = true := rfl
+example (k : Nat) : od (k + 1) = ev k := by simp [od]
+
+mutual
+def a3 : Nat → Nat
+  | 0 => 0
+  | n+1 => b3 n + 1
+def b3 : Nat → Nat
+  | 0 => 1
+  | n+1 => c3 n + 1
+def c3 : Nat → Nat
+  | 0 => 2
+  | n+1 => a3 n + 1
+end
+
+example : a3 5 = 7 := rfl
+
+mutual
+def Tree.l : Tree → Nat
+  | .leaf => 1
+  | .node t f => t.r + f.l
+def Tree.r : Tree → Nat
+  | .leaf => 2
+  | .node t f => t.l + f.l
+def Forest.l : Forest → Nat
+  | .nil => 0
+  | .cons t f => t.l + f.l
+end
+
+example : Tree.l (.node .leaf (.cons .leaf .nil)) = 3 := rfl
+
+-- a codomain `Sort u` does not fit the packed motive, which lives in `Sort (max 1 u)`
+universe u
+/--
+error: failed to infer structural recursion:
+Cannot use parameters #4 of ev2 and #4 of od2:
+  brecOn is type incorrect
+    Application type mismatch: The argument
+      fun t => α ×' α
+    has type
+      Nat → Sort (max 1 u)
+    of sort `Type (max 1 u)` but is expected to have type
+      Nat → Sort u
+    of sort `Type u` in the application
+      @Nat.brecOn fun t => α ×' α
+-/
+#guard_msgs in
+mutual
+def ev2 {α : Sort u} (a b : α) : Nat → α
+  | 0 => a
+  | n+1 => od2 a b n
+termination_by structural x => x
+def od2 {α : Sort u} (a b : α) : Nat → α
+  | 0 => b
+  | n+1 => ev2 a b n
+termination_by structural x => x
+end
