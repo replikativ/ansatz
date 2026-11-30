@@ -67,6 +67,7 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 | `dissoc` of a record field keeps the record type on bb | bb | `:rec/dissoc-field` | Host bug; records out of scope in v1 |
 | `compare-and-set!` against an equal but distinct vector succeeds on cljs, fails on JVM | JVM vs JS | `:ident/atom-cas-equal-value` | Host (identity of data); no claim on data identity |
 | `(identical? :a :a)` true on JVM, false on cljs | JVM vs JS | `:ident/*` | No claim (identity of data) |
+| `(list? (cons 1 '(2)))`: a `Cons` is not a list on JVM, is one on cljs/nbb (it implements `IList`) | JVM vs JS | `:ev/recur-variadic-rest-as-seq` | Host (the js table's `cons` builds a list) |
 
 ## Evaluation
 
@@ -77,6 +78,8 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 | A non-tail `recur` is rejected at compile time by clj and cljs; accepted by bb (throws ClassCastException) and nbb (returns `"[object Object]1"`) | SCI hosts | `:eval/recur-non-tail` | Model (static rejection, compiling hosts); Host bug (SCI) |
 | A wrong-arity `recur` loops forever on bb | bb | `:eval/recur-arity-mismatch` | Host bug |
 | `(nil 1)` is rejected at compile time by clj and cljs, thrown at run time by SCI | SCI hosts | `:err/call-nil` | Host (`staticReject`) |
+| SCI accepts what the compilers reject: a fixed arity above the variadic one, two arities of the same count, `recur` in an `if` test (bb, nbb) | SCI hosts | `:ev/fixed-above-variadic`, `:ev/same-arity`, `:ev/recur-in-if-test` | Model (static rejection, compiling hosts); no claim on SCI hosts (D11) |
+| A keyword called on 3 arguments throws on clj (ArityException) and cljs (TypeError), is rejected statically by bb and nbb | SCI hosts | `:arity/keyword-call-3` | Model (throws) on compiling hosts; no claim on SCI hosts (`staticReject`) |
 | `def` returns the var on JVM, the value on cljs | JVM vs cljs | `:eval/def-returns-var` | Host |
 | cljs compiles an undeclared var with only a warning and fails at run time; nbb rejects it at analysis time | cljs vs nbb | `:dyn/bound-fn`, `:state/future`, `:str/format`, `:big/bigdec` | Host |
 | cljs `case` on a grouped list constant emits a call and throws TypeError | cljs | `:case/list-test-vector-value` | Host bug |

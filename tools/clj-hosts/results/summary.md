@@ -13,11 +13,11 @@
 
 ## Counts
 
-- all probes (3631): common 3059, host-dependent 511, version-dependent 61, nondeterministic 0, runner-error 0
-- hand probes (565): common 343, host-dependent 196, version-dependent 26, nondeterministic 0, runner-error 0
+- all probes (3676): common 3092, host-dependent 523, version-dependent 61, nondeterministic 0, runner-error 0
+- hand probes (610): common 376, host-dependent 208, version-dependent 26, nondeterministic 0, runner-error 0
 - contract instances (3066): common 2716, host-dependent 315, version-dependent 35, nondeterministic 0, runner-error 0
-- non-common probes by split: evaluator-js 98, evaluator-jvm 27, jvm-version-only 39, library 416
-- non-common probes by difference: char-vs-string 4, number-repr 52, rejected-on-some 30, seq-kind 18, throw-kind 2, timeout-on-some 1, value-vs-throws 199
+- non-common probes by split: evaluator-js 103, evaluator-jvm 30, jvm-version-only 39, library 421
+- non-common probes by difference: char-vs-string 4, number-repr 52, rejected-on-some 36, seq-kind 19, throw-kind 2, timeout-on-some 1, value-vs-throws 201
 
 ## Against the report's predicted tables (hand probes)
 
@@ -25,7 +25,7 @@ S predicted shared: `confirmed` if common, else `contradicted`. H predicted host
 `confirmed` if not common, `contradicted` if common. U predicted unspecified: `consistent` if
 not common, `not-observed` if all hosts agreed (U allows agreement).
 
-Verdicts: confirmed 319, consistent 45, contradicted 34, not-observed 67, unpredicted 100
+Verdicts: confirmed 352, consistent 45, contradicted 46, not-observed 67, unpredicted 100
 
 | section | predicted | probes | common | host-dep. | version-dep. | nondet. | verdicts |
 |---|---|---|---|---|---|---|---|
@@ -37,6 +37,10 @@ Verdicts: confirmed 319, consistent 45, contradicted 34, not-observed 67, unpred
 | 3.1 case | H | 15 | 11 | 4 | 0 | 0 | confirmed 12, contradicted 2, unpredicted 1 |
 | 3.1 vars and dynamic binding | S | 13 | 9 | 4 | 0 | 0 | confirmed 11, unpredicted 2 |
 | 3.1 macroexpansion | H | 18 | 17 | 1 | 0 | 0 | confirmed 14, contradicted 2, unpredicted 2 |
+| 7.3 forward references | S | 6 | 2 | 4 | 0 | 0 | confirmed 2, contradicted 4 |
+| 7.3 recur positions | S | 14 | 12 | 2 | 0 | 0 | confirmed 12, contradicted 2 |
+| 7.3 arities and apply | S | 15 | 11 | 4 | 0 | 0 | confirmed 11, contradicted 4 |
+| 7.3 catch and finally | S | 10 | 8 | 2 | 0 | 0 | confirmed 8, contradicted 2 |
 | 3.2 = on collections | S | 10 | 10 | 0 | 0 | 0 | confirmed 10 |
 | 3.2 = on numbers | H | 7 | 0 | 7 | 0 | 0 | confirmed 7 |
 | 3.2 NaN | U | 8 | 4 | 4 | 0 | 0 | consistent 4, not-observed 4 |
@@ -91,6 +95,18 @@ Verdicts: confirmed 319, consistent 45, contradicted 34, not-observed 67, unpred
 | `:case/list-test-vector-value` | S | host-dependent (evaluator-js) | `(case [1 2] (quote (1 2)) :quoted-list :none)` | `:quoted-list` | = | = | `throws #object[TypeError]: 1.call is not a function` | `:quoted-list` |
 | `:macro/expand-when` | H | common | `(pr-str (macroexpand-1 (quote (when a b c))))` | `"(if a (do b c))"` | = | = | = | = |
 | `:macro/expand-cond` | H | common | `(pr-str (macroexpand-1 (quote (cond a b :else c))))` | `"(if a b (clojure.core/cond :else c))"` | = | = | = | = |
+| `:ev/forward-ref-rejected` | S | host-dependent (evaluator-js) | `(fn [] probe-ev-undeclared)` | `rejected: Unable to resolve symbol: probe-ev-undeclared in this context` | = | = | `#object[Function]` | `rejected: Unable to resolve symbol: probe-ev-undeclared` |
+| `:ev/use-before-def-in-form` | S | host-dependent (evaluator-js) | `(do probe-ev-later (def probe-ev-later 1))` | `rejected: Unable to resolve symbol: probe-ev-later in this context` | = | = | `1` | `rejected: Unable to resolve symbol: probe-ev-later` |
+| `:ev/def-self-ref-inline` | S | host-dependent (evaluator-js) | `(let [v (def probe-ev-self2 (fn [] probe-ev-self2))] (identical? @v (@…` | `true` | = | = | `throws #object[Error]: No protocol method IDeref.-deref defined for type function: …` | `true` |
+| `:ev/def-in-fn-interned` | S | host-dependent (evaluator-js) | `[(probe-ev-definer) probe-ev-defined]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` | = | = | `[7 7]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` |
+| `:ev/recur-in-if-test` | S | host-dependent (evaluator-js, evaluator-jvm) | `(loop [i 0] (if (recur 1) 1 2))` | `rejected: Can only recur from tail position` | = | `1` | `rejected: ExceptionInfo: Can't recur here` | `1` |
+| `:ev/recur-variadic-rest-as-seq` | S | host-dependent (library) | `((fn [n & xs] (if (pos? n) (recur (dec n) (cons n xs)) xs)) 3)` | `(1 2 3)` | = | = | `(1 2 3)` | = |
+| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x47a8d64a "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/two-variadic` | S | host-dependent (library) | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
+| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x52e73da9 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/apply-arity-error` | S | host-dependent (library) | `(apply (fn [a] a) [1 2])` | `throws ArityException: Wrong number of args (2) passed to: clj-hosts.scratch/eval10…` | = | = | `1` | = |
+| `:ev/catch-by-kind` | S | host-dependent (library) | `#?(:clj (try (inc 9223372036854775807) (catch IllegalArgumentException…` | `:arith` | = | = | `2` | = |
+| `:ev/catch-arity-exception` | S | host-dependent (library) | `(try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :de…` | `:arity` | = | = | `nil` | = |
 | `:hash/nan-inf` | H | common | `[(hash ##NaN) (hash ##Inf) (hash ##-Inf)]` | `[2146959360 2146435072 -1048576]` | = | = | = | = |
 | `:hash/strings` | H | common | `[(hash "") (hash "a") (hash "abc") (hash "😀")]` | `[0 1455541201 74834163 -1934073014]` | = | = | = | = |
 | `:hash/keywords-symbols` | H | common | `[(hash :a) (hash :a/b) (hash (quote a)) (hash (quote a/b))]` | `[-2123407586 1482224565 -482876059 -1172211204]` | = | = | = | = |

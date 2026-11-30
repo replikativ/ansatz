@@ -10,6 +10,8 @@
             [ansatz.clj-model.boundary :as b]
             [ansatz.clj-core :as core]
             [ansatz.clj-core.embed :as emb]
+            [ansatz.clj-core.eval :as cev]
+            [ansatz.clj-core.front :as front]
             [ansatz.codegen :as cg]
             [ansatz.surface.data :as data]
             [ansatz.surface.ingest :as ingest]
@@ -413,3 +415,201 @@
     (testing "outside the conventions: a set of two elements iterates in hash order, πV refuses it"
       (is (nil? (m/opt-value (piV (iotaV (data/edn->value #{1 2}))))))
       (is (false? (wfV 0 (data/edn->value #{1 2})))))))
+
+;; ── CljCore S2 (ansatz.clj-core.eval/front): the evaluator, the loader, the front end ────────
+;; The evaluator, the primitive tables and the profiles are kernel-checked definitions, run here
+;; through Ansatz codegen. Forms are compared with this JVM's Clojure 1.12 evaluating them (the
+;; jvm112 profile's host), in clj-hosts.norm's sense: lists, vectors and seqs are distinct.
+
+(defn- clj-core-eval! []
+  (binding [a/*verbose* false] (cev/install!)))
+
+(def ^:private eval-sessions (atom {}))
+
+(defn- session [p]
+  (or (get @eval-sessions p)
+      (let [s (cev/session p "clj-core.s2-test")] (swap! eval-sessions assoc p s) s)))
+
+(defn- model
+  "The model's outcome of FORM (as a probe: (fn [] FORM) analyzed, then called) under profile p,
+   from the profile's fresh session: {:value v} | {:thrown obj} | {:no-claim true} |
+   {:exhausted true} | {:rejected msg}."
+  [p form & {:keys [setup fuel] :or {fuel 2000000}}]
+  (let [[o _] (cev/run-probe (session p) {:setup setup :form form} :fuel fuel)]
+    (cond (:result o) (cev/result-value (:result o))
+          (:setup-failed o) {:setup-failed (:setup-failed o)}
+          :else o)))
+
+(defn- kind-of [x]
+  (cond (list? x) :list (vector? x) :vec (seq? x) :seq (map? x) :map (set? x) :set
+        (fn? x) :fn (var? x) :var :else :atom))
+
+(defn- same-claim?
+  "Equal as clj-hosts.norm compares: kinds of sequential collections kept, numbers by category,
+   closures as [:fn], vars by name."
+  [x y]
+  (and (= (kind-of x) (kind-of y))
+       (case (kind-of x)
+         (:list :vec :seq) (and (= (count x) (count y)) (every? true? (map same-claim? x y)))
+         :map (and (= (set (keys x)) (set (keys y))) (every? #(same-claim? (get x %) (get y %)) (keys x)))
+         :set (= x y)
+         :fn true
+         :var (= [(str (:ns (meta x))) (str (:name (meta x)))] [(str (:ns (meta y))) (str (:name (meta y)))])
+         (let [cat (fn [v] (cond (int? v) :long (instance? clojure.lang.BigInt v) :bigint :else (class v)))]
+           (and (= x y) (= (cat x) (cat y)))))))
+
+(defn- host
+  "This JVM's Clojure on FORM, as the eval runner runs it: {:value v} | {:thrown e} | {:rejected}."
+  [form]
+  (let [n (or (find-ns 'clj-core.s2-host) (let [n (create-ns 'clj-core.s2-host)] (binding [*ns* n] (refer-clojure)) n))]
+    (binding [*ns* n]
+      (let [thunk (try (eval (list 'fn [] form)) (catch Throwable _ ::rejected))]
+        (if (= ::rejected thunk)
+          {:rejected true}
+          (try {:value (let [v (thunk)] (if (seq? v) (doall v) v))}
+               (catch Throwable e {:thrown e})))))))
+
+(defn- agrees?
+  "The model's claim on FORM (jvm112) equals the host's, or the model makes no claim."
+  [form]
+  (let [m (model :jvm112 form) h (host form)]
+    (cond
+      (or (:no-claim m) (:exhausted m)) :no-claim
+      (:rejected m) (boolean (:rejected h))
+      (contains? m :value) (and (contains? h :value) (same-claim? (:value m) (:value h)))
+      (:thrown m) (and (:thrown h)
+                       (if (instance? clojure.lang.ExceptionInfo (:thrown m))
+                         (and (instance? clojure.lang.ExceptionInfo (:thrown h))
+                              (= (ex-message (:thrown m)) (ex-message (:thrown h)))
+                              (same-claim? (ex-data (:thrown m)) (ex-data (:thrown h))))
+                         (not (instance? clojure.lang.ExceptionInfo (:thrown h)))))
+      :else false)))
+
+(def ^:private s2-theorems
+  ["CljCore.runC_mono_all" "CljCore.runC_mono" "CljCore.run_mono"])
+
+(def ^:private s2-defs
+  ["CljCore.ev" "CljCore.evL" "CljCore.evEs" "CljCore.evE" "CljCore.evO" "CljCore.settle" "CljCore.move"
+   "CljCore.step" "CljCore.runC" "CljCore.run" "CljCore.loadForm" "CljCore.loadAll" "CljCore.primsJvm"
+   "CljCore.primsJs" "CljCore.jvm112" "CljCore.bb" "CljCore.js" "CljCore.nbb"])
+
+(deftest clj-core-evaluator-is-kernel-checked
+  (clj-core-eval!)
+  (doseq [n s2-defs]
+    (let [^ansatz.kernel.ConstantInfo ci (env/lookup (a/env) (name/from-string n))]
+      (is (and ci (.isDef ci)) n)))
+  (doseq [n s2-theorems]
+    (let [^ansatz.kernel.ConstantInfo ci (env/lookup (a/env) (name/from-string n))]
+      (is (and ci (.isThm ci)) n)
+      (is (empty? (get-in ((requiring-resolve 'ansatz.clj-model.proof/trust-report) (symbol n)) [:axioms :other])) n))))
+
+(def ^:private s2-forms
+  "Forms whose jvm112 claim must equal Clojure 1.12's (or be no claim): the M0 special-form and
+   arity probes and §7.3's evaluator probes 3, 7, 8, 9, plus primitive edge cases."
+  '[(quote (a b [c])) (if true (do 1 2) 3) (let [x 1 x (inc x) y x] [x y])
+    (loop [i 0 acc []] (if (< i 5) (recur (inc i) (conj acc i)) acc))
+    ((fn fact [n] (if (zero? n) 1 (* n (fact (dec n))))) 10)
+    (let [f (fn ([] :zero) ([x] [:one x]) ([x y & more] [:many x y more]))] [(f) (f 1) (f 1 2) (f 1 2 3 4)])
+    ((fn [a & r] [a r]) 1) ((fn [& r] [(seq? r) (vector? r) r]) 1 2)
+    ((fn f [acc & xs] (if xs (recur (+ acc (first xs)) (next xs)) acc)) 0 1 2 3)
+    (letfn [(ev? [n] (if (zero? n) true (od? (dec n)))) (od? [n] (if (zero? n) false (ev? (dec n))))] [(ev? 10) (od? 7)])
+    (let [fs (mapv (fn [i] (fn [] i)) (range 3))] (mapv (fn [f] (f)) fs))
+    (#'inc 1) (throw (ex-info "boom" {:k 1}))
+    (try (throw (ex-info "boom" {:k 1})) (catch Exception e [(ex-message e) (ex-data e)]))
+    (try 1 (finally 2)) (try (throw (ex-info "x" {:a 1})) (catch clojure.lang.ExceptionInfo e (ex-data e)))
+    (loop [i 0] (try (if (< i 3) (recur (inc i)) i))) (loop [i 0] (inc (recur i))) (loop [i 0] (if (< i 3) (recur) i))
+    ((fn [x] x)) ((fn [x] x) 1 2) (inc 1 2) ((fn ([x] x) ([x y] y)) 1 2 3) (:a {:a 1} 2 3)
+    (fn [] probe-s2-undeclared) (do probe-s2-later (def probe-s2-later 1))
+    (loop [i 0] (try (throw (ex-info "x" {})) (catch Exception e (if (< i 3) (recur (inc i)) i))))
+    (loop [i 0] (try i (finally (when (< i 3) (recur (inc i))))))
+    (try (throw (ex-info "x" {})) (catch Exception e (loop [i 0] (if (< i 3) (recur (inc i)) i))))
+    (letfn [(f [n acc] (if (zero? n) acc (recur (dec n) (conj acc n))))] (f 3 []))
+    (loop [a 1 b a] (if (< b 3) (recur (inc a) (+ a b)) [a b])) (let [x 10] (loop [x 1 y x] [x y]))
+    (loop [i 0] ((fn [j] (if (< j 3) (recur (inc j)) j)) i)) (loop [i 0] (let [j (recur 1)] j))
+    ((fn [n & xs] (if (pos? n) (recur (dec n) (cons n xs)) xs)) 3)
+    (let [f (fn ([x] [:fixed x]) ([x & r] [:var x r]))] [(f 1) (f 1 2)])
+    (fn ([x y] 1) ([x & r] 2)) (fn ([& a] 1) ([x & r] 2)) (fn ([x] 1) ([y] 2))
+    (apply + []) (apply + 1 []) (apply + 1 2 [3 4]) (apply list 1 2 [3]) (apply (fn [a & r] [a r]) 1 [2 3])
+    (apply (fn [a] a) [1 2]) (apply vector 1 2 3 4 [5 6]) (apply vector nil) (apply #'+ 1 [2])
+    (try (throw (ex-info "x" {})) (catch ArithmeticException e :first) (catch clojure.lang.ExceptionInfo e :second))
+    (try (inc 9223372036854775807) (catch IllegalArgumentException e :iae) (catch ArithmeticException e :arith))
+    (try (throw (ex-info "x" {:k 1})) (catch ArithmeticException e :arith))
+    (try (try (throw (ex-info "a" {})) (catch Exception e (throw (ex-info "b" {}))) (finally :ignored)) (catch Exception e (ex-message e)))
+    (try (try 1 (finally (throw (ex-info "fin" {})))) (catch Exception e (ex-message e)))
+    (try (try (throw (ex-info "body" {})) (finally (throw (ex-info "fin" {})))) (catch Exception e (ex-message e)))
+    (try ((fn [x] x)) (catch clojure.lang.ArityException e :arity))
+    ;; primitives at their edges
+    (+ 9223372036854775807 1) (- -9223372036854775808 1) (* 4611686018427387904 2) (dec -9223372036854775808)
+    (nth [1 2] 2) (nth [1 2] 2 :nf) (nth '(1 2) -1 :nf) (get [1 2] 5) (get {:a 1} :b :nf) (assoc [1] 1 2) (assoc [1] 3 2)
+    (conj nil 1) (conj [1] 2) (conj '(1) 2) (rest [1]) (next [1]) (rest '(1 2)) (seq []) (cons 1 nil) (cons 1 [2])
+    (count "a😀") (str 1 :a nil "s") (= [1 2] '(1 2)) (= (fn []) (fn [])) (let [f (fn [])] (identical? f (first [f])))
+    (let [g (fn [] (fn [] 1))] (identical? (g) (g))) {(identity :a) 1 :a 2} #{(identity 1) 2}
+    (ex-data (ex-info "m" {:a [1]})) (ex-message (ex-info "m" {})) (ex-data 1) (#'+) ([1 2] 1) ({:a 1} :a) (:b {:a 1} :d)
+    (let [[a & r :as all] [1 2 3]] [a r all]) (let [{:keys [a b] :or {b 2}} {:a 1}] [a b])])
+
+(deftest clj-core-agrees-with-clojure-1-12
+  (clj-core-eval!)
+  (let [verdicts (mapv (fn [f] [f (agrees? f)]) s2-forms)]
+    (doseq [[f v] verdicts]
+      (is (not (false? v)) (str "model-bug: " (pr-str f) "\n  model " (pr-str (model :jvm112 f)) "\n  host " (pr-str (host f)))))
+    (testing "the model claims most of them"
+      (is (< (count (filter #(= :no-claim (second %)) verdicts)) 12)
+          (str "no claim on: " (pr-str (map first (filter #(= :no-claim (second %)) verdicts))))))))
+
+(deftest clj-core-front-end
+  (clj-core-eval!)
+  (let [env (:env (session :jvm112))
+        tr (fn [form] (front/translate env form))]
+    (testing "static rejections, as the JVM compiler"
+      (doseq [f '[(fn [] (loop [i 0] (inc (recur i)))) (fn [] (loop [i 0] (try (recur 1))))
+                  (fn [] (loop [i 0] (recur))) (fn [] undefined-s2-sym) (fn ([& a] 1) ([& b] 2))
+                  (fn ([x] 1) ([y] 2)) (fn ([x y] 1) ([x & r] 2)) (inc 1 2) (if 1) (nil 1)
+                  (fn [] (loop [i 0] (try 1 (catch Exception e (recur 1)))))]]
+        (is (:rejected (tr f)) (pr-str f))))
+    (testing "no claim where the model does not cover the form"
+      (doseq [f '[(.toString 1) (String. "a") (atom-s2) #{(inc 1) (dec 1)} (set! *warn-on-reflection* true)
+                  (case 1 1 :a) (binding [*out* nil] 1) 1N (map inc [1]) (def ^:dynamic *s2-dyn* 1)]]
+        (let [r (tr f)] (is (or (:no-claim r) (:rejected r)) (pr-str f)))))
+    (testing "loop* becomes a let and a self-application; a non-recurring loop just the let"
+      (let [t (:tm (tr '(loop [i 0] (if (< i 3) (recur (inc i)) i))))]
+        (is (= 11 (nth t 0)) "let_")
+        (is (= 10 (nth (nth t 2) 0)) "app of the loop function"))
+      (is (= [11 [0 [2 0]] [9 0]] (:tm (tr '(loop [i 0] i))))))
+    (testing "defs are interned when analyzed"
+      (is (= ["clj-core.s2-test/s2-def-a"] (:defs (tr '(let [v (def s2-def-a 1)] v))))))))
+
+(deftest clj-core-profiles
+  (clj-core-eval!)
+  (testing "def returns the var (jvm112, nbb) or the value (cljs)"
+    (is (true? (:value (model :jvm112 '(var? (def s2-p1 3))))))
+    (is (false? (:value (model :js '(var? (def s2-p2 3))))))
+    (is (true? (:value (model :nbb '(var? (def s2-p3 3)))))))
+  (testing "arity errors: thrown on the JVM, no claim on js (cljs pads or drops)"
+    (is (:thrown (model :jvm112 '((fn [x] x)))))
+    (is (:no-claim (model :js '((fn [x] x))))))
+  (testing "js: chars are strings, longs only as safe integers, any value can be thrown"
+    (is (= "a" (:value (model :js '(str \a)))))
+    (is (:no-claim (model :js '(+ 9007199254740991 1))))
+    (is (= 1 (:value (model :js '(try (throw 1) (catch :default e e))))))
+    (is (:thrown (model :jvm112 '(throw 1))) "JVM: a ClassCastException")))
+
+(deftest clj-core-run-is-monotone-in-fuel
+  (clj-core-eval!)
+  (let [s (session :jvm112)
+        run-c (core/core-fn "CljCore.runC")
+        forms ['((fn fact [n] (if (zero? n) 1 (* n (fact (dec n))))) 6)
+               '(loop [i 0 acc []] (if (< i 4) (recur (inc i) (conj acc i)) acc))
+               '(try (throw (ex-info "x" {:a 1})) (catch Exception e (ex-data e)) (finally 1))]
+        r (java.util.Random. 2)]
+    (doseq [f forms]
+      (let [{:keys [tm defs]} (cev/translate s (list (list 'fn [] f)))
+            [w st h a0 q out] (:config s)
+            [a1 t1] ((core/core-fn "CljCore.stamp") a0 tm)
+            c [w st h a1 q out t1]
+            full (run-c (:H s) (:orc s) 100000 c)
+            n (loop [k 0] (if (= 3 (nth (first (run-c (:H s) (:orc s) k c)) 0)) (recur (inc k)) k))]
+        (is (= full (cev/run-move (:H s) (:orc s) 100000 c)) "the unfolded run is runC")
+        (is (= [3] (first (run-c (:H s) (:orc s) (dec n) c))) "one move less is exhausted")
+        (dotimes [_ 5]
+          (let [k (+ n (.nextInt r 50))]
+            (is (= full (run-c (:H s) (:orc s) k c)) (str "run with " k " >= " n " moves"))))))))
