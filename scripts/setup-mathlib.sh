@@ -8,8 +8,8 @@
 #
 # This script:
 #   1. Clones lean4export and mathlib4 (if not present) and checks out the PINNED release
-#   2. Builds lean4export on Mathlib's toolchain
-#   3. Exports Mathlib to NDJSON
+#   2. Builds lean4export on Mathlib's toolchain, with scripts/export_library.lean as its entry point
+#   3. Exports Mathlib to NDJSON, plus the declarations of the imported unification hints
 #   4. Dumps the @[instance] registry (scripts/dump_instances.lean)
 #   5. Dumps the @[simp]/@[csimp]/@[extern] attributes (scripts/dump_attrs.lean)
 #   6. Dumps modules + docstrings for the catalogue (scripts/dump_modules.lean)
@@ -87,11 +87,24 @@ cd "$PARENT_DIR/lean4export"
 lake build
 echo "    Built: $(ls .lake/build/bin/lean4export 2>/dev/null && echo 'OK' || echo 'FAILED')"
 
+# The library exporter: the pinned lean4export with scripts/export_library.lean as its Main
+# (upstream's Main plus `--unification-hints`, see that file). Built from a COPY of the
+# checkout's tracked sources, so the checkout itself is never modified (generate-bundle.py does
+# the same for the bundle's exporter).
+PRODUCER_DIR="${PRODUCER_DIR:-$PROJECT_DIR/target/lean4export-library}"
+echo ">>> Building the library exporter in $PRODUCER_DIR ..."
+mkdir -p "$PRODUCER_DIR"
+git -C "$PARENT_DIR/lean4export" ls-files -z | (cd "$PARENT_DIR/lean4export" && xargs -0 cp --parents -t "$PRODUCER_DIR")
+cp "$PROJECT_DIR/scripts/export_library.lean" "$PRODUCER_DIR/Main.lean"
+(cd "$PRODUCER_DIR" && lake build)
+EXPORTER="$PRODUCER_DIR/.lake/build/bin/lean4export"
+
 # ============================================================
 # Step 3: Export Mathlib to NDJSON
 # ============================================================
 
-NDJSON="$PROJECT_DIR/test-data/mathlib-$MATHLIB_TAG.ndjson"
+# -hints: the export carries the unification-hint declarations (an export without them is not reused)
+NDJSON="$PROJECT_DIR/test-data/mathlib-$MATHLIB_TAG-hints.ndjson"
 if [ -f "$NDJSON" ]; then
     echo ""
     echo ">>> NDJSON already exists at $NDJSON ($(du -h "$NDJSON" | cut -f1))"
@@ -104,7 +117,9 @@ else
     # kernel trace/reduction behavior more closely.
     cd "$PARENT_DIR/mathlib4"
     # tmp + mv: a killed export must not leave a truncated file the "already exists" check reuses
-    lake env "$PARENT_DIR/lean4export/.lake/build/bin/lean4export" --export-mdata Mathlib > "$NDJSON.partial"
+    # --unification-hints: upstream's export, byte for byte, followed by the declarations of the
+    # imported global @[unification_hint]s (hygienic names upstream filters; see export_library.lean)
+    lake env "$EXPORTER" --export-mdata --unification-hints Mathlib > "$NDJSON.partial"
     mv "$NDJSON.partial" "$NDJSON"
     echo "    Exported: $(du -h "$NDJSON" | cut -f1)"
 fi
@@ -141,13 +156,14 @@ fi
 # under <store>/inputs/ for regeneration. Co-generating here means the attrs can never drift
 # from the store across a toolchain bump.
 
-ATTRS_GZ="$PROJECT_DIR/test-data/mathlib-$MATHLIB_TAG-attrs-v2.ndjson.gz"
+# -v3: carries the `unification-hint` rows (a dump from the older script is not reused)
+ATTRS_GZ="$PROJECT_DIR/test-data/mathlib-$MATHLIB_TAG-attrs-v3.ndjson.gz"
 if [ -f "$ATTRS_GZ" ]; then
     echo ""
     echo ">>> attrs already dumped at $ATTRS_GZ ($(zcat "$ATTRS_GZ" | wc -l) lines). Delete it to re-dump."
 else
     echo ""
-    echo ">>> Dumping Mathlib @[simp]/@[csimp]/@[extern] into $ATTRS_GZ ..."
+    echo ">>> Dumping Mathlib @[simp]/@[csimp]/@[extern]/@[unification_hint]/… into $ATTRS_GZ ..."
     cd "$LIB_DIR"
     lake env lean --run "$PROJECT_DIR/scripts/dump_attrs.lean" Mathlib | gzip -c > "$ATTRS_GZ.partial"
     mv "$ATTRS_GZ.partial" "$ATTRS_GZ"
@@ -188,8 +204,11 @@ else
     clj -T:build javac 2>/dev/null || true
     LIB_REV="$(git -C "$LIB_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
     EXPORT_REV="$(git -C "$PARENT_DIR/lean4export" rev-parse HEAD 2>/dev/null || echo unknown)"
+    EXPORT_MAIN_SHA="$(sha256sum "$PROJECT_DIR/scripts/export_library.lean" | cut -d' ' -f1)"
     clj "-J-Xmx${IMPORT_HEAP:-8g}" -M:datahike -m ansatz.import "$STORE_DIR" "$NDJSON" "mathlib" "$ATTRS_GZ" "$INSTANCES_TSV" "$MODULES_GZ" \
-        "lean/toolchain=$TOOLCHAIN" "library/tag=$MATHLIB_TAG" "library/rev=$LIB_REV" "lean4export/rev=$EXPORT_REV"
+        "lean/toolchain=$TOOLCHAIN" "library/tag=$MATHLIB_TAG" "library/rev=$LIB_REV" "lean4export/rev=$EXPORT_REV" \
+        "lean4export/main=scripts/export_library.lean" "lean4export/main-sha256=$EXPORT_MAIN_SHA" \
+        "export/unification-hints=true"
 fi
 
 echo ""
