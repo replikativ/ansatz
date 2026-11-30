@@ -778,6 +778,25 @@
     (catch Exception _
       "Application type mismatch: The argument is not of the expected type")))
 
+(defn- arith-at-expected
+  "Lean's `binop%` analyses an operand tree together with the EXPECTED type (Elab/Extra.lean):
+   where no leaf carries a type — `(+ 2 2)`, all numerals — the expected type decides the
+   carrier, and under an Int expected type a Nat leaf is coerced. The elaborated `+`/`-`/`*`
+   tree at `expected` in those two cases; nil otherwise (no arithmetic head, an unsolved
+   expected type, or a typed leaf that already fixes the carrier), so the caller elaborates
+   the form as usual."
+  [est expected sexpr]
+  (when (and (seq? sexpr) (<= 3 (count sexpr))
+             (symbol? (first sexpr))
+             (contains? #{"+" "-" "*"} (str (first sexpr))))
+    (let [d (zonk est expected)]
+      (when (not (e/mvar? d))
+        (let [[T tn mixed?] (arith-type est sexpr d)]
+          (cond
+            (nil? T) (elab-arith-operand est d (type-head-name est d) sexpr)
+            mixed? (elab-arith-operand est T tn sexpr)
+            :else nil))))))
+
 (defn- elab-app
   "Elaborate a function application, inserting implicit arguments."
   [est head-sexpr arg-sexprs]
@@ -826,16 +845,7 @@
                   ;; Nat and `(= Int (+ 2 2) 4)` built `Eq Int (Nat.add 2 2) (4 : Int)`.
                   ;; With an Int parameter a Nat leaf is coerced, as binop% does with the
                   ;; expected type (`f (n - 1)` for `f : Int → …` is `f (↑n - 1)`).
-                  at-expected (when (and (seq? arg-sexpr) (<= 3 (count arg-sexpr))
-                                         (symbol? (first arg-sexpr))
-                                         (contains? #{"+" "-" "*"} (str (first arg-sexpr))))
-                                (let [d (zonk est dom-type)]
-                                  (when (not (e/mvar? d))
-                                    (let [[T tn mixed?] (arith-type est arg-sexpr d)]
-                                      (cond
-                                        (nil? T) (elab-arith-operand est d (type-head-name est d) arg-sexpr)
-                                        mixed? (elab-arith-operand est T tn arg-sexpr)
-                                        :else nil)))))
+                  at-expected (arith-at-expected est dom-type arg-sexpr)
                   ;; Lean propagates the expected type into the argument; here only the part a
                   ;; comparison needs: a parameter of type Prop (or a predicate α → Prop, as
                   ;; for Exists) takes a proposition, any other parameter takes a value.
@@ -1870,9 +1880,14 @@
                                 u   (type-sort-level est T')
                           ;; A bare numeral compared AT T is a T-numeral: `(<= Real 0 x)` wants
                           ;; `OfNat.ofNat Real 0`, not a Nat literal (Lean's OfNat elaboration).
+                          ;; An operator over numerals alone takes T the same way (binop% with
+                          ;; the expected type): `(lt Int (+ 1 2) 4)` is not a Nat sum.
                                 tn  (type-head-name est T')
-                                a'  (num-lit-at-type est T' tn (elab-term est a))
-                                b'  (num-lit-at-type est T' tn (elab-term est b))
+                                at-T (fn [x] (num-lit-at-type est T' tn
+                                                              (or (arith-at-expected est T' x)
+                                                                  (elab-term est x))))
+                                a'  (at-T a)
+                                b'  (at-T b)
                                 inst (inst-mvar! est (e/app (e/const' (name/from-string icn) [u]) T'))]
                             (e/app* (e/const' (name/from-string cn) [u]) T' inst a' b'))
 
