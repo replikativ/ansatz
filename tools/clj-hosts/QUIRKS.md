@@ -102,3 +102,21 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 |---|---|---|---|
 | bb has no `println-str` | bb | — | Host (library table) |
 | `bound-fn`, `future`, `format`, `bigdec` are undeclared on cljs | cljs | `:dyn/bound-fn`, `:state/future`, `:str/format`, `:big/bigdec` | Host (library table) |
+
+## Found by the review (corpus/16-review.cljc, 17-review-resource.cljc)
+
+See `doc/clj-core-design.md` §10 for the treatments proposed; host claims in
+`results/review-hosts.md`.
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| A `^long`/`^double` tag on a parameter, argument vector or `defn` name coerces (`1` → `1.0`, `1.5` → `1`) or throws (`\a`, `"a"`) on the compiling JVM; SCI and cljs ignore it | clj vs bb, JS | `:rev/hint-*` | No claim on the compiling JVM profile (R1) |
+| `^:const` is inlined: a later redefinition is not seen (clj, bb, nbb); cljs rejects the redefinition | all; cljs | `:rev/const-redef` | No claim (R5) |
+| Metadata on literals and `fn` forms is evaluated everywhere; `def` metadata on the JVM hosts and nbb, not on cljs | all; cljs | `:rev/*-meta-throws` | No claim when non-constant (R6) |
+| `(throw nil)` throws a `NullPointerException` on the JVM hosts (not a `ClassCastException`); cljs throws `nil` | JVM vs JS | `:rev/throw-nil-*` | Model (R3) |
+| Vector `get`/`invoke`/`assoc` wrap an index outside the int range (`intValue()`); `nth` throws there; cljs answers by the full number | JVM vs JS | `:rev/*-2p32`, `:rev/get-vec-neg` | No claim outside the int range (R4) |
+| A rest parameter filled by `apply` from a list is that list (`list?` true) | all | `:rev/apply-rest-*` | Model (R2) |
+| `keys`/`vals` of a non-map seqable throw unless its elements are map entries | all | `:rev/keys-of-*`, `:rev/vals-of-pairs`, `:rev/key-of-vector` | Model; no claim without map entries (R8, R9) |
+| A var repeated in one `binding` vector: the last value wins | all | `:rev/binding-duplicate-var` | Model (R7) |
+| A `def` without `^:dynamic` clears the flag on clj and nbb, not on bb and cljs | clj, nbb vs bb, cljs | `:rev/redef-clears-dynamic` | No claim (S3) |
+| A caught `StackOverflowError` (`catch Throwable` / `:default`) | all | `:rev/catch-stack-overflow` | Out of scope: resource errors are outside the claim (R10) |

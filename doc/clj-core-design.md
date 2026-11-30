@@ -157,7 +157,11 @@ probes) (§9.2). The Klara questions block only the bridge (M2), not M1a or M1b.
   - `binding`: the JVM expands it to `push-thread-bindings` plus `try`/`finally`; cljs expands it to
     `set!` plus a restore.
   - `doseq` and `for`: their chunked-seq expansions call `.nth` on chunks **(recalled)**.
-  - `defn`/`def` metadata: dropped, except `:dynamic`.
+  - `defn`/`def` metadata: dropped, except `:dynamic`. **Review correction (§10, R1, R5, R6):**
+    metadata is not inert. A primitive tag (`^long`, `^double`) on a parameter, an argument
+    vector or a `defn` name coerces or throws on the compiling JVM host; `^:const` inlines the
+    value (JVM, bb, nbb) or forbids redefinition (cljs); non-constant metadata on a literal, a
+    `fn` or a `def` name is evaluated. Each of these must be no claim, not dropped.
 
   Any interop left after expansion is rejected by the model (no claim). It is never guessed.
 - **M3: macroexpansion as evaluation.** clojure.core's macros run in the model over forms as data,
@@ -172,16 +176,16 @@ probes) (§9.2). The Klara questions block only the bridge (M2), not M1a or M1b.
 | `if` | Clojure truthiness: `nil` and `false` are false (λK `truthy`, `lk/term.clj:168-171`). The JVM tests identity against `Boolean.FALSE`, which differs only for interop booleans |
 | `do` | a `let_` with an unused binder. λK's expander also treats `do` as surface (`runtime/expand.clj` ns doc); that it uses `let` is **unverified** |
 | `let*` | nested single-binding `let_`, left to right |
-| `fn*` | multi-arity, at most one variadic arity, optional self name. A variadic rest arrives as a seq, or `nil` when empty (M0 `:eval/fn-variadic-rest-seq`, `:eval/fn-variadic-empty-rest`) |
+| `fn*` | multi-arity, at most one variadic arity, optional self name. A variadic rest arrives as a seq, or `nil` when empty (M0 `:eval/fn-variadic-rest-seq`, `:eval/fn-variadic-empty-rest`). **Review correction (§10, R2):** through `apply` the rest is the tail of the spread seq itself, so it is a list when the spread argument is a list (`(apply (fn [& r] (list? r)) '(1 2))` is true on all five hosts) |
 | `loop*` / `recur` | desugared to a self-recursive fn. A `recur` becomes a direct call of the enclosing loop's or arity's own function, passing a variadic rest as one argument (M0 `:eval/fn-recur-variadic`). Tail position and arity are checked statically; otherwise the form is *rejected* |
 | `letfn*` | a mutually recursive group (`letfn_`) |
-| `throw` | throws a value. With `Host.throwAny` false (JVM), a non-exception value throws a type error instead (M0 `:ex/throw-non-throwable`) |
+| `throw` | throws a value. With `Host.throwAny` false (JVM), a non-exception value throws a type error instead (M0 `:ex/throw-non-throwable`). **Review correction (§10, R3):** `(throw nil)` throws a `NullPointerException` on the JVM hosts (the `checkcast` passes `null`, `athrow` fails), not a `ClassCastException` |
 | `try` / `catch` / `finally` | catch clauses in order, by selector (§3.2). `finally` runs after the body or the handler and keeps their outcome; a throw in `finally` replaces it |
 | `def` | interned at analysis, as the compiler does; the root is published with a fresh stamp when the form runs. Its value is `#'g` (JVM, bb, nbb) or the value (cljs), per `Host.defValue` (M0 `:eval/def-returns-var`) |
 | `var` | `#'g`, a var value. Calling it calls the var's current value (M0 `:eval/var-call`) |
 | `set!` | on dynamic vars only: sets the innermost thread binding. Outside a binding it throws (JVM) or sets the root (cljs), per `Host.setRoot` (M0 `:dyn/set-bang-root`) |
 | `binding` (intercepted macro) | installs a thread-binding frame. On a non-dynamic var it throws (JVM) or binds (cljs), per `Host` (M0 `:dyn/binding-non-dynamic`) |
-| `case*` (via `case`) | hashed-key equality on constant tests. No match throws `IllegalArgument` |
+| `case*` (via `case`) | hashed-key equality on constant tests. No match throws `IllegalArgument`. *As built (S2), `case` is in the front end's unmodelled list: every use is no claim* |
 
 Not in scope:
 
@@ -195,12 +199,12 @@ Not in scope:
 |---|---|
 | `nil`, booleans | |
 | longs | JVM tower: 64-bit, `+ - * inc dec` throw on overflow. JS tower: exact only below 2^53 |
-| BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1 |
+| BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1. *As built, a BigInt literal in long range is no claim (`front.clj:167-171`, CljM folds it into a long), so `big` only holds values outside the long range* |
 | doubles | IEEE binary64 **as bit patterns** (§3.2). `=`, `<`, `zero?`, `NaN?` and exact conversions are specified on the bits. Rounding arithmetic (`+ - * /`) and printing are no claim until an IEEE model lands, which needs no change to `Tm`. Mixed long/double operations and division by zero stay no claim: the JVM result depends on the compiler path (M0 `:div0/*`) |
 | chars | JVM. On cljs `Host.charIsStr` holds (`\a` is `"a"`) |
 | strings | UTF-16 code units. `count` and `subs` agree on all five hosts (M0 `:str/count-non-bmp`) |
 | keywords, symbols | namespace and name kept apart (`name`/`namespace`, M0 `:name/basic`) |
-| lists, vectors, realized seqs, maps, sets, map entries | Maps are array maps (insertion order) or hashed (oracle order), per `Host.arrayMap`. Sets are always hashed |
+| lists, vectors, realized seqs, maps, sets, map entries | Maps are array maps (insertion order) or hashed (oracle order), per `Host.arrayMap`. Sets are always hashed on the JVM; cljs and nbb back sets of at most 8 elements by array maps (QUIRKS) |
 | closures | with identity (§3.3) |
 | vars `#'g` | by qualified name |
 | atoms, volatiles | heap cells with identity (L5, single-threaded) |
@@ -928,7 +932,7 @@ Four normalizations connect them:
 |---|---|---|---|---|---|---|
 | `tower` | jvm | jvm | jvm | js | js | jvm (checked; primitives refuse doubles and BigInt) |
 | `charIsStr` | false | false | false | true | true | — (no chars) |
-| `arrayMap n kw` | n ≤ 8 | n ≤ 8 ∨ (kw ∧ n ≤ 64) (M0) | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
+| `arrayMap n kw` | n ≤ 8 | n ≤ 8 ∨ (kw ∧ n ≤ 64) (M0); **not a function of the final map, see §10 R11** | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
 | `hashOrd` | any | any | any | any | any | fixed: canonical (λK `cmp`) |
 | `prims` | CljM ops through the embedding, plus throw refinements | as jvm112, but `merge`/`select-keys` on non-maps are no claim (M0's 1.13 rows) | = jvm112 (0 of 3066 contract instances differ, M0) | js column (numbers, equality) | = cljs | λK `primApply` through `ιK` (`lk/prim.clj:225-252`) |
 | `throwAny` | false | false | false | true | true | true |
@@ -1519,3 +1523,247 @@ the bridge** (S6, S7 in M2), not M1a or M1b.
   - `(keyword nil)` (Δ21);
   - cljs and nbb function-object reuse for closure-free `fn*` (§3.3, D10);
   - the hash-order consistency probes (§7.3 item 16).
+
+---
+
+## 10. Review findings (2026-11-29)
+
+A review of the M1 design and of S1b/S2 as built (`origin/main` @ `3d78a71e`) against the
+implementations, with S3's design read from `clj-core/s3-state` @ `241e4115` (WIP). **For
+discussion; nothing here is merged model code.**
+
+Sources:
+
+- **Clojure:** `~/Development/clojure` @ `2cea6925` (1.13 master snapshot; the harness runs
+  1.12.0 and 1.13.0-alpha11).
+- **SCI** `~/Development/sci`, **babashka** `~/Development/babashka`.
+- **ClojureScript:** the 2016 checkout only for structure; current behaviour from the harness
+  (cljs 1.12.145).
+- **Probes:** `tools/clj-hosts/corpus/16-review.cljc` (33 probes, model and hosts) and
+  `17-review-resource.cljc` (1 probe, hosts only). Host claims are in
+  `tools/clj-hosts/results/review-hosts.md`; the model comparison (`bb cljcore-compare
+  corpus/16-review.cljc`) is in `tools/clj-hosts/results/cljcore-review.md`.
+
+Partial coverage is by design, so a finding counts only if the model can make a **wrong claim**,
+drops a **common** behaviour without saying so, or rests on an assumption the implementations
+contradict.
+
+### 10.1 Summary
+
+The S2 model makes **47 wrong claims** on 20 of the 33 review probes (`model-bug` in
+`results/cljcore-review.md`): 20 on model-jvm112, 14 on model-bb, 6 on model-js, 7 on
+model-nbb (most probes fail on several profiles). They come from six causes, R1–R6. None of
+them is in the M0 corpus, which is why S2's gated sections show no `model-bug`.
+
+| # | Finding | Severity | Evidence | Fix belongs in |
+|---|---|---|---|---|
+| R1 | Primitive tags (`^long`, `^double`) on parameters, argument vectors and `defn` names coerce or throw on the compiling JVM; the front end drops them | wrong claim; common in numeric code | 6 `model-bug` (jvm112) | front end (S3's `front.clj`) |
+| R2 | A rest parameter filled by `apply` from a list is that list, not a seq | wrong claim (kind, `list?`) on all profiles | 3 probes × 4 profiles | `eval.edn` `applyPrim`, prelude `apply` |
+| R3 | `(throw nil)` is a `NullPointerException` on the JVM, which no `ErrKind` stands for | wrong claim under `catch ClassCastException` | 1 probe × 2 profiles | `eval.edn` `throwOut`, `types.edn` `ErrKind` |
+| R4 | The term-level fast paths for vectors (`itemAt`, `getVec`, `assocVec`, `nthTm`) drop CljM's int-range guard; the JVM truncates with `intValue()` | wrong claim, rare inputs | 6 probes × 2 profiles | `prims.edn` |
+| R5 | `^:const` inlines the value (JVM, bb, nbb) or rejects redefinition (cljs); the model late-binds | wrong claim after a redefinition | 1 probe × 4 profiles | front end |
+| R6 | Metadata maps on literals, `fn` forms and `def` names are evaluated | wrong claim with effectful metadata (rare) | 3 probes × 4 profiles, 11 `model-bug` | front end |
+| R7 | S3: a var repeated in one `binding` vector: the last value wins on every host; S3's frame finds the first | wrong claim (S3) | `:rev/binding-duplicate-var` (hosts) | S3 `front.clj` `tr-binding` |
+| R8 | S3: `keys`/`vals` of a non-map seqable throw on every host; S3's prelude reads `(nth e 0)` | wrong claim (S3) | `:rev/keys-of-pairs`, `:rev/vals-of-pairs` | S3 prelude |
+| R9 | The embedding forgets map entries: `πM (ent e)` is a vector and `ιM` never yields `ent` | latent wrong claim for `key`/`val`/`map-entry?`/`find` (S4) | `:rev/keys-of-entries` vs `:rev/keys-of-pairs`, `:rev/key-of-vector` | `embed.edn`, CljM, before S4 |
+| R10 | A caught resource error (`StackOverflowError` under `catch Throwable`/`:default`) changes control flow on every host; the model has no resource bound | design assumption; wrong claim in the relational reading | `:rev/catch-stack-overflow` (5 hosts) | spec §3.7, §7.2, theorem hypotheses |
+| R11 | Clojure 1.13's array-map rule is per operation, not a function of the final map; the threshold 8 is hard-coded in four places, `Host.arrayMap` is unused | spec mismatch; blocks a jvm113 profile | source reading | spec §3.6; `embed.edn`, `prims.edn`, `front.clj`, CljM |
+
+Confirmed by the hosts, and right in S3's design: redefinition without `^:dynamic` clears the flag
+on clj and nbb but not on bb and cljs (`:rev/redef-clears-dynamic`), so S3's no claim is
+correct; `binding` evaluates its values before any is installed (`:rev/binding-parallel`); a lazy
+seq's realization sees a later redefinition (`:rev/lazy-sees-redefinition` gives `[10 20]` on
+every host with `alter-var-root`), which is what S3's rule "a var read inside `quiet` is no claim"
+protects against.
+
+### 10.2 The findings
+
+**R1. Primitive type hints.**
+
+- JVM: `FnMethod.parse` (`Compiler.java:5936-5953`) builds a primitive interface from `^long` and
+  `^double` parameter tags and takes the return class from the argument vector's tag or the fn's
+  `:rettag`. `defn` puts the name's `:tag` there (`core.clj:336`). A call through `invoke`
+  converts with `RT.longCast`/`doubleCast`. A primitive tag on a `let` local whose init is
+  primitive is a compile error (`Compiler.java:6543`, not probed).
+- Probes, clj-1.12 and 1.13: `((fn [^double x] x) 1)` is `1.0`; `((fn [^long x] x) 1.5)` is `1`;
+  `((fn ^long [x] x) 1.5)` is `1`; `^long` with `\a` or `"a"` throws; `(defn f [^double x] x)`
+  makes `(f 2)` `2.0`. bb, cljs and nbb ignore the tags, so they agree with the model.
+- Fix (front end): on the compiling JVM profile (jvm112, later jvm113), a `long`/`double` tag on
+  a parameter, on an argument vector, or on a `fn`/`defn` name (`:rettag`), and any primitive tag
+  on a `let`/`loop` local, makes the form no claim. Check in `desugar-fn` **before** it rebuilds
+  the argument vector with `mapv` (that drops the vector's metadata), in `parse-params`, and in
+  `tr-let`/`tr-loop`. Other tags (`^String`) are hints only (`:rev/hint-object-tag` agrees).
+
+**R2. The rest parameter under `apply`.**
+
+- JVM: `apply` calls `applyTo` on `(seq args)` or `(list* x … args)`; `RestFn.applyTo` passes
+  `args.next()` (after the required parameters) as the rest. For a list that is the list's own
+  tail, a `PersistentList`. All five hosts agree (`:rev/apply-rest-list`: a `:list` claim;
+  `list?` true).
+- The model spreads the items (`eval.edn:254-272`) and rebuilds the rest as
+  `coll (seq ins) …` (`restVal`, `eval.edn:130-133`), so it claims `[:seq …]` and `list?` false.
+- Fix: the prelude's `apply` passes the spread prefix and the final `args` separately
+  (`(prim* :apply f prefix args)`); `applyPrim` computes the rest as `RestFn.applyTo` does: the
+  rest of the prefix as `Cons` cells (a seq) when the required count ends inside the prefix,
+  otherwise the tail of `args` with `args`' own kind (a list stays a list; a vector becomes a
+  seq; nothing left is `nil`). A smaller, sound fix: no claim when a variadic arity is entered by
+  `apply` with a list in the spread argument. Spec §1.2 is corrected in place.
+
+**R3. `(throw nil)` and `NullPointerException`.**
+
+- JVM: `ThrowExpr` emits `checkcast Throwable`, which passes `null`; `athrow` then throws a
+  `NullPointerException`. bb (SCI) throws the same. cljs throws `nil`.
+- The model maps every non-exception thrown value to `ErrKind.type` (`throwOut`,
+  `eval.edn:307-310`), so `(try (throw nil) (catch ClassCastException e :caught))` is `:caught`
+  in the model and an uncaught throw on the JVM hosts.
+- More generally `ErrKind` has no kind for the most common Clojure runtime error. The model
+  answers no claim for most NPEs (CljM's `none`, `atomCall` on `nil`), which is sound, but
+  `catch NullPointerException` is always no claim.
+- Fix: add `ErrKind.npe` (appended), caught by `Throwable`, `Exception` and `RuntimeException`
+  and by its own selector; `throwOut` on a `nil` value gives `npe` when `throwAny` is false;
+  calling a `nil` local (`atomCall`) can give `npe` on the JVM too. Minimal fix: `throwOut` on
+  `nil` with `throwAny` false is `noClaim`.
+
+**R4. Indices outside the int range.**
+
+- JVM: `APersistentVector.invoke`, `valAt`, `containsKey`, `entryAt` and `assoc` read an
+  integer key with `((Number) key).intValue()`, which wraps (`APersistentVector.java:354-420`);
+  `nth` goes through `RT.intCast`, which throws (`RT.java:1207-1242`). So `(get [1 2] 4294967296)`
+  is `1`, `([1 2] 4294967296)` is `1`, `(assoc [1 2] 4294967296 :x)` is `[:x 2]`, and
+  `(nth [1 2] 4294967296 :d)` throws, on clj-1.12, 1.13 and bb. cljs answers `nil`, throws,
+  throws and `:d`, as the model does on the js profiles.
+- CljM gets this right: `CljM.vecGet`, `vecHas` and `nthAt` answer no claim outside the int
+  range (`clj_model.clj:279-290`, `colls.clj:178-182`). The term-level copies in `prims.edn`
+  (`itemAt` :395, `nthTm` :398, `getVec` :445, `assocVec` :465) do not check it.
+- Fix (`prims.edn`): `itemAt` and the index checks of `getVec`/`assocVec` answer no claim when
+  `CljM.inInt i` is false. Lesson for S4: every operation `prims.edn` re-implements on terms needs
+  a differential test against its CljM original on closure-free inputs, since the copies can drop
+  CljM's guards.
+
+**R5. `^:const`.**
+
+- The JVM compiler replaces a reference to a `^:const` var by its value at analysis; bb and nbb do
+  the same; cljs refuses a later `def` ("Can't redefine a constant", rejected). After
+  `(def ^:const k 1) (defn kf [] k) (def k 2)`, `(kf)` is `1` on clj, bb and nbb.
+- Fix (front end, `tr-def` at `front.clj:543-561`): a `^:const` def, and every later def of that
+  var, is no claim. A faithful treatment (inline the value at analysis; reject the redefinition on
+  cljs) can come later.
+
+**R6. Evaluated metadata.**
+
+- The JVM compiler wraps a literal or `fn` with non-empty metadata in a `MetaExpr`, which
+  evaluates the map; `DefExpr` evaluates the name's metadata when the def runs
+  (`Compiler.java:458-474`, `:589`). SCI evaluates both too (`sci/impl/analyzer.cljc:883-925`).
+  cljs evaluates literal and `fn` metadata but not `def` metadata.
+- The front end ignores metadata (`tr-vector`, `tr-map`, `tr-set`, `tr-fn`, `tr-def`), so a
+  throwing metadata expression gives a value in the model.
+- Fix (front end): a form whose user metadata has a non-constant value is no claim; the reader's
+  `:line`/`:column` and symbol tags are ignored as now. Rare in practice, but cheap to close.
+
+**R7. S3: a var repeated in one `binding`.**
+
+- JVM: `binding` expands to `(push-thread-bindings (hash-map (var x) v1 (var x) v2))`; `hash-map`
+  keeps the last value. cljs expands to successive `set!`s, so the last wins too. All five hosts:
+  `[(binding [x 1 x 2] x) x]` is `[2 0]`.
+- S3's `tr-binding` builds the frame `[(x, 1) (x, 2)]` in source order, and `lookupDyn` (and
+  `frSet` for `set!`) take the first entry, so the model would answer `1`.
+- Fix (S3 `front.clj` `tr-binding`): evaluate every value in order, as now, but install only the
+  last occurrence of each var; or make a repeated var no claim. (`with-redefs` with a repeated var
+  is similar: `zipmap` at expansion keeps only the last value form, so the first is not even
+  evaluated on the JVM; no claim is the simplest treatment.)
+
+**R8. S3: `keys` and `vals` of a non-map.**
+
+- JVM: `RT.keys` wraps `(seq coll)` of a non-map in a `KeySeq`, whose `first` casts each element
+  to `Map.Entry` (`RT.java:616-628`, `APersistentMap.java:170-171`). A vector is not a
+  `Map.Entry`, so `(vec (keys [[1 2]]))` throws on all five hosts; `(keys [(first {:a 1})])`
+  answers, because a map entry is one.
+- S3's prelude takes `(prim* :nth (prim* :first s) 0)` of any seqable, so it would claim `[1]`.
+- Fix (S3 prelude): `keys`/`vals` claim only for a map (`hmap`) or an empty seqable (`nil`);
+  a non-empty non-map is no claim, as `CljM.keys` already does (`colls.clj:197-200`).
+
+**R9. Map entries in the embedding.**
+
+- `πM (ent e)` is a two-element `vvec` and `ιM` produces no `ent` (`embed.edn:115-135`, `:220`),
+  so every primitive that goes through CljM turns a map entry into a vector: `(first {:a 1})` is
+  `coll vec […]` in the model.
+- Today nothing observes the difference: `=`, `vector?`, `nth`, `count`, `conj` and the claim's
+  normal form treat both alike. But `key`, `val`, `map-entry?`, `find`, and `keys`/`vals` over a
+  seq of entries distinguish them on every host (`:rev/keys-of-entries` answers,
+  `:rev/keys-of-pairs` and `:rev/key-of-vector` throw, `:rev/map-entry?-of-first` is
+  `[true false]`).
+- Fix, before S4 adds these functions: CljM needs a map-entry value (or a flag on the 2-vector),
+  and `ιM` must give `ent` for it; until then, the ones S4 adds must answer no claim on vectors of
+  two elements.
+
+**R10. Resource limits that a program catches.**
+
+- Every host turns deep recursion into a catchable error: `(try (deep 1000000) (catch Throwable _
+  :overflow))` is `:overflow` on all five (`17-review-resource.cljc`). The model has no stack
+  bound: given enough moves it computes the value, so `Allowed` (§3.5, `∃ k`) contains an outcome
+  no host produces.
+- In the executable harness this shows only as `exhausted` (no claim). In the relational reading
+  and in Theorem B it is a wrong claim unless resource errors are excluded.
+- Fix (spec): state the standard assumption explicitly. A host run that hits a resource limit
+  (stack, heap), **even if the program catches the error**, is outside the claim; the theorems
+  carry that as a hypothesis on the host run. Note that the harness cannot see a caught resource
+  error, so a probe that catches `Throwable` (`Error`, `:default`) around unbounded recursion is a
+  blind spot, and `catch Throwable` is common in real code.
+
+**R11. Clojure 1.13's array maps.**
+
+- 1.13 master decides per operation: `PersistentArrayMap.assoc` stays an array map while the
+  **added key** is a keyword and the array holds fewer than 64 entries; `canBePAM` (creation)
+  requires the keys **after the 8th** to be keywords; transients still promote at 8 in
+  `2cea6925` (`PersistentArrayMap.java:35-36`, `:70-80`, `:251`, `:276`, `:525-535`), while
+  alpha11 keeps a 64-keyword `into` an array map (M0 `:order/kw-map-into-64`). So
+  `(assoc (zipmap (range 8) (range 8)) :k 8)` is a 9-entry array map with mixed keys, which no
+  function of `(entries, all keys keywords)` describes.
+- The threshold 8 is hard-coded in `embed.edn` (`CljCore.mapOrd`), `prims.edn` (`arrayMapOf`,
+  `mapLitTm`), `front.clj` (`map-ord`) and CljM (`colls.clj` ns doc and `<= 8` tests);
+  `Host.arrayMap` is never consulted.
+- Fix: for a jvm113 profile, treat maps of 9–64 entries as hashed (sound, since S3's oracle can
+  produce insertion order) until the array-map decision is a per-operation `Host` field.
+
+### 10.3 Checked and found right
+
+- **Special forms and resolution:** a local does not shadow a special form in operator position
+  but does shadow a macro (`Compiler.analyzeSeq`, `macroexpand1`); `try` in a non-return position
+  is a `fn` call, its body is `NO_RECUR`, a `catch` body is an expression and `finally` a statement
+  (`Compiler.java:2788-2891`), so `recur` is rejected in all three, as the front end does.
+- **Catch selection:** `ArityException` is an `IllegalArgumentException`; on the modelled kinds
+  `RuntimeException` selects exactly what `Exception` selects; only `AssertionError` is an
+  `Error`.
+- **`def`:** interned at analysis, the `^:dynamic` flag set at analysis and reset by every run
+  (`var.setDynamic(isDynamic)`, `Compiler.java:474`, `:556-559`); `(def x)` leaves the root;
+  the value is the var.
+- **Doubles:** CljM's `=` answers no claim on NaN (`clj_model.clj:225-228`), so boxed-identity
+  `=` (`(let [v [##NaN]] (= v v))` is true on every host) cannot be contradicted.
+- **Strings:** CljM claims only on BMP strings, and `count` of a string is taken from its UTF-16
+  units on terms.
+- **Destructuring:** `translate.clj`'s port follows 1.12's `destructure` (`nth` with `nil`,
+  `seq`/`first`/`next` with `&`, `:as` after the keyword-argument conversion, `:or` through `get`
+  with a default); the keyword-argument conversion is no claim.
+- **Hash order (S3):** a stable sort by per-key positions is sound for `PersistentHashMap`: the
+  `nil` key is iterated first (an oracle can place it first), and collision nodes keep insertion
+  order.
+- **Interop residue:** constructor and method symbols, static members, `.`/`new`, and macros that
+  expand into them (`..`, `condp` without a default, `assert`, `doto` with methods) all end as no
+  claim.
+
+### 10.4 Lossiness of the spec: behaviour neither modelled nor excluded
+
+What a reader of "Clojure core semantics" would expect, in order of how often programs hit it:
+
+1. **Metadata with meaning:** primitive hints, `^:const`, evaluated metadata (R1, R5, R6). §1.1
+   said "dropped"; the correction in place says no claim.
+2. **`nil` as an error source:** `NullPointerException` has no `ErrKind` (R3). Most Clojure
+   runtime errors are NPEs; the model is sound on them only because CljM answers `none`.
+3. **The type of a seq:** what `rest`/`next`/`apply`/`cons` return is observable through
+   `list?`, printing and the harness normal form. S2 models most cases on terms; `apply` is wrong
+   (R2), and map entries are lost in the embedding (R9).
+4. **Resource errors** (R10): unbounded stack and heap is an assumption to state, not a gap to
+   fill.
+5. **int vs long:** Clojure collections index with `int`, wrapping or throwing outside its range
+   (R4).
+6. **`case`:** listed as in scope (§1.2) but no claim as built; the table now says so.
