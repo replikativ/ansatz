@@ -1,0 +1,779 @@
+;; CljCore S1b: syntax operations and their lemmas (doc/clj-core-design.md §3.3).
+;; Read and evaluated in order by ansatz.clj-core/install! after types.edn (see there).
+;; `at!X` spells Lean's `@X` (gap G6).
+;;
+;; Every traversal is one a/mutual block with a function per container type (Tm, Arity,
+;; Entry, Catch, List Tm, List Entry, List Arity, List (List Arity), List Catch, Option Tm,
+;; List (Prod (List Nat) Tm), Prod (List Nat) Tm), or the part of them it visits: recursion
+;; "through List.map/List.all" is not structural (gap G8). Binder offsets are added on the
+;; LEFT, (+ k j), so k + (j + 1) and (k + j) + 1 meet under Nat.add_assoc.
+
+;; ---------------------------------------------------------------------------
+;; Substitution of a closed value v for index j (indices above j drop by one).
+;; An arity body binds `s` (self: 0/1; a group: k) + n + rest? variables.
+
+(a/defn CljCore.substVar [v :- CljCore.Tm, i :- Nat, j :- Nat] CljCore.Tm
+  (match (Nat.beq i j)
+    true v
+    false (match (Nat.blt j i) true (CljCore.Tm.var (Nat.sub i 1)) false (CljCore.Tm.var i))))
+
+(a/defn CljCore.restN [r :- Bool] Nat (match r true 1 false 0))
+
+(a/mutual
+ (a/defn CljCore.subst [j :- Nat, v :- CljCore.Tm, t :- CljCore.Tm] CljCore.Tm
+   (match t
+     (CljCore.Tm.lit a) (CljCore.Tm.lit a)
+     (CljCore.Tm.coll k xs) (CljCore.Tm.coll k (CljCore.substL j v xs))
+     (CljCore.Tm.hmap o es) (CljCore.Tm.hmap o (CljCore.substEs j v es))
+     (CljCore.Tm.ent e) (CljCore.Tm.ent (CljCore.substE j v e))
+     (CljCore.Tm.fnv id self ars) (CljCore.Tm.fnv id self (CljCore.substArs j v (CljCore.restN self) ars))
+     (CljCore.Tm.grp id fs i) (CljCore.Tm.grp id (CljCore.substGrp j v (List.length (List CljCore.Arity) fs) fs) i)
+     (CljCore.Tm.vref g) (CljCore.Tm.vref g)
+     (CljCore.Tm.cell id) (CljCore.Tm.cell id)
+     (CljCore.Tm.exn k m d c) (CljCore.Tm.exn k (CljCore.subst j v m) (CljCore.subst j v d) (CljCore.subst j v c))
+     (CljCore.Tm.var i) (CljCore.substVar v i j)
+     (CljCore.Tm.app f xs) (CljCore.Tm.app (CljCore.subst j v f) (CljCore.substL j v xs))
+     (CljCore.Tm.let_ e b) (CljCore.Tm.let_ (CljCore.subst j v e) (CljCore.subst (+ j 1) v b))
+     (CljCore.Tm.if_ c u e) (CljCore.Tm.if_ (CljCore.subst j v c) (CljCore.subst j v u) (CljCore.subst j v e))
+     (CljCore.Tm.letfn_ fs b) (CljCore.Tm.letfn_ (CljCore.substGrp j v (List.length (List CljCore.Arity) fs) fs)
+                                         (CljCore.subst (+ (List.length (List CljCore.Arity) fs) j) v b))
+     (CljCore.Tm.glob g) (CljCore.Tm.glob g)
+     (CljCore.Tm.prim op xs) (CljCore.Tm.prim op (CljCore.substL j v xs))
+     (CljCore.Tm.throw_ e) (CljCore.Tm.throw_ (CljCore.subst j v e))
+     (CljCore.Tm.try_ b cs fin) (CljCore.Tm.try_ (CljCore.subst j v b) (CljCore.substCs j v cs) (CljCore.substO j v fin))
+     (CljCore.Tm.def_ g e) (CljCore.Tm.def_ g (CljCore.substO j v e))
+     (CljCore.Tm.setv g e) (CljCore.Tm.setv g (CljCore.subst j v e))
+     (CljCore.Tm.binding_ ps b) (CljCore.Tm.binding_ (CljCore.substPs j v ps) (CljCore.subst j v b))
+     (CljCore.Tm.bound fr b) (CljCore.Tm.bound (CljCore.substPs j v fr) (CljCore.subst j v b))
+     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.subst j v b))))
+ (a/defn CljCore.substAr [j :- Nat, v :- CljCore.Tm, s :- Nat, ar :- CljCore.Arity] CljCore.Arity
+   (match ar
+     (CljCore.Arity.mk n r b) (CljCore.Arity.mk n r (CljCore.subst (+ (+ s (+ n (CljCore.restN r))) j) v b))))
+ (a/defn CljCore.substE [j :- Nat, v :- CljCore.Tm, e :- CljCore.Entry] CljCore.Entry
+   (match e (CljCore.Entry.mk k x) (CljCore.Entry.mk (CljCore.subst j v k) (CljCore.subst j v x))))
+ (a/defn CljCore.substC [j :- Nat, v :- CljCore.Tm, c :- CljCore.Catch] CljCore.Catch
+   (match c (CljCore.Catch.mk sel h) (CljCore.Catch.mk sel (CljCore.subst (+ j 1) v h))))
+ (a/defn CljCore.substL [j :- Nat, v :- CljCore.Tm, xs :- (List CljCore.Tm)] (List CljCore.Tm)
+   (match xs
+     (List.nil) (List.nil CljCore.Tm)
+     (List.cons x r) (List.cons CljCore.Tm (CljCore.subst j v x) (CljCore.substL j v r))))
+ (a/defn CljCore.substArs [j :- Nat, v :- CljCore.Tm, s :- Nat, ars :- (List CljCore.Arity)] (List CljCore.Arity)
+   (match ars
+     (List.nil) (List.nil CljCore.Arity)
+     (List.cons x r) (List.cons CljCore.Arity (CljCore.substAr j v s x) (CljCore.substArs j v s r))))
+ (a/defn CljCore.substGrp [j :- Nat, v :- CljCore.Tm, k :- Nat, fs :- (List (List CljCore.Arity))] (List (List CljCore.Arity))
+   (match fs
+     (List.nil) (List.nil (List CljCore.Arity))
+     (List.cons x r) (List.cons (List CljCore.Arity) (CljCore.substArs j v k x) (CljCore.substGrp j v k r))))
+ (a/defn CljCore.substEs [j :- Nat, v :- CljCore.Tm, es :- (List CljCore.Entry)] (List CljCore.Entry)
+   (match es
+     (List.nil) (List.nil CljCore.Entry)
+     (List.cons x r) (List.cons CljCore.Entry (CljCore.substE j v x) (CljCore.substEs j v r))))
+ (a/defn CljCore.substCs [j :- Nat, v :- CljCore.Tm, cs :- (List CljCore.Catch)] (List CljCore.Catch)
+   (match cs
+     (List.nil) (List.nil CljCore.Catch)
+     (List.cons x r) (List.cons CljCore.Catch (CljCore.substC j v x) (CljCore.substCs j v r))))
+ (a/defn CljCore.substO [j :- Nat, v :- CljCore.Tm, o :- (Option CljCore.Tm)] (Option CljCore.Tm)
+   (match o
+     (Option.none) (Option.none CljCore.Tm)
+     (Option.some x) (Option.some CljCore.Tm (CljCore.subst j v x))))
+ (a/defn CljCore.substPs [j :- Nat, v :- CljCore.Tm, ps :- (List (Prod (List Nat) CljCore.Tm))] (List (Prod (List Nat) CljCore.Tm))
+   (match ps
+     (List.nil) (List.nil (Prod (List Nat) CljCore.Tm))
+     (List.cons x r) (List.cons (Prod (List Nat) CljCore.Tm) (CljCore.substP j v x) (CljCore.substPs j v r))))
+ (a/defn CljCore.substP [j :- Nat, v :- CljCore.Tm, p :- (Prod (List Nat) CljCore.Tm)] (Prod (List Nat) CljCore.Tm)
+   (match p (Prod.mk g x) (Prod.mk (List Nat) CljCore.Tm g (CljCore.subst j v x)))))
+
+;; ---------------------------------------------------------------------------
+;; Lifting: indices at or above the cutoff c move up by one.
+
+(a/defn CljCore.liftVar [c :- Nat, i :- Nat] CljCore.Tm
+  (match (Nat.blt i c) true (CljCore.Tm.var i) false (CljCore.Tm.var (+ i 1))))
+
+(a/mutual
+ (a/defn CljCore.lift [c :- Nat, t :- CljCore.Tm] CljCore.Tm
+   (match t
+     (CljCore.Tm.lit a) (CljCore.Tm.lit a)
+     (CljCore.Tm.coll k xs) (CljCore.Tm.coll k (CljCore.liftL c xs))
+     (CljCore.Tm.hmap o es) (CljCore.Tm.hmap o (CljCore.liftEs c es))
+     (CljCore.Tm.ent e) (CljCore.Tm.ent (CljCore.liftE c e))
+     (CljCore.Tm.fnv id self ars) (CljCore.Tm.fnv id self (CljCore.liftArs c (CljCore.restN self) ars))
+     (CljCore.Tm.grp id fs i) (CljCore.Tm.grp id (CljCore.liftGrp c (List.length (List CljCore.Arity) fs) fs) i)
+     (CljCore.Tm.vref g) (CljCore.Tm.vref g)
+     (CljCore.Tm.cell id) (CljCore.Tm.cell id)
+     (CljCore.Tm.exn k m d x) (CljCore.Tm.exn k (CljCore.lift c m) (CljCore.lift c d) (CljCore.lift c x))
+     (CljCore.Tm.var i) (CljCore.liftVar c i)
+     (CljCore.Tm.app f xs) (CljCore.Tm.app (CljCore.lift c f) (CljCore.liftL c xs))
+     (CljCore.Tm.let_ e b) (CljCore.Tm.let_ (CljCore.lift c e) (CljCore.lift (+ c 1) b))
+     (CljCore.Tm.if_ x u e) (CljCore.Tm.if_ (CljCore.lift c x) (CljCore.lift c u) (CljCore.lift c e))
+     (CljCore.Tm.letfn_ fs b) (CljCore.Tm.letfn_ (CljCore.liftGrp c (List.length (List CljCore.Arity) fs) fs)
+                                         (CljCore.lift (+ (List.length (List CljCore.Arity) fs) c) b))
+     (CljCore.Tm.glob g) (CljCore.Tm.glob g)
+     (CljCore.Tm.prim op xs) (CljCore.Tm.prim op (CljCore.liftL c xs))
+     (CljCore.Tm.throw_ e) (CljCore.Tm.throw_ (CljCore.lift c e))
+     (CljCore.Tm.try_ b cs fin) (CljCore.Tm.try_ (CljCore.lift c b) (CljCore.liftCs c cs) (CljCore.liftO c fin))
+     (CljCore.Tm.def_ g e) (CljCore.Tm.def_ g (CljCore.liftO c e))
+     (CljCore.Tm.setv g e) (CljCore.Tm.setv g (CljCore.lift c e))
+     (CljCore.Tm.binding_ ps b) (CljCore.Tm.binding_ (CljCore.liftPs c ps) (CljCore.lift c b))
+     (CljCore.Tm.bound fr b) (CljCore.Tm.bound (CljCore.liftPs c fr) (CljCore.lift c b))
+     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.lift c b))))
+ (a/defn CljCore.liftAr [c :- Nat, s :- Nat, ar :- CljCore.Arity] CljCore.Arity
+   (match ar (CljCore.Arity.mk n r b) (CljCore.Arity.mk n r (CljCore.lift (+ (+ s (+ n (CljCore.restN r))) c) b))))
+ (a/defn CljCore.liftE [c :- Nat, e :- CljCore.Entry] CljCore.Entry
+   (match e (CljCore.Entry.mk k x) (CljCore.Entry.mk (CljCore.lift c k) (CljCore.lift c x))))
+ (a/defn CljCore.liftC [c :- Nat, x :- CljCore.Catch] CljCore.Catch
+   (match x (CljCore.Catch.mk sel h) (CljCore.Catch.mk sel (CljCore.lift (+ c 1) h))))
+ (a/defn CljCore.liftL [c :- Nat, xs :- (List CljCore.Tm)] (List CljCore.Tm)
+   (match xs
+     (List.nil) (List.nil CljCore.Tm)
+     (List.cons x r) (List.cons CljCore.Tm (CljCore.lift c x) (CljCore.liftL c r))))
+ (a/defn CljCore.liftArs [c :- Nat, s :- Nat, ars :- (List CljCore.Arity)] (List CljCore.Arity)
+   (match ars
+     (List.nil) (List.nil CljCore.Arity)
+     (List.cons x r) (List.cons CljCore.Arity (CljCore.liftAr c s x) (CljCore.liftArs c s r))))
+ (a/defn CljCore.liftGrp [c :- Nat, k :- Nat, fs :- (List (List CljCore.Arity))] (List (List CljCore.Arity))
+   (match fs
+     (List.nil) (List.nil (List CljCore.Arity))
+     (List.cons x r) (List.cons (List CljCore.Arity) (CljCore.liftArs c k x) (CljCore.liftGrp c k r))))
+ (a/defn CljCore.liftEs [c :- Nat, es :- (List CljCore.Entry)] (List CljCore.Entry)
+   (match es
+     (List.nil) (List.nil CljCore.Entry)
+     (List.cons x r) (List.cons CljCore.Entry (CljCore.liftE c x) (CljCore.liftEs c r))))
+ (a/defn CljCore.liftCs [c :- Nat, cs :- (List CljCore.Catch)] (List CljCore.Catch)
+   (match cs
+     (List.nil) (List.nil CljCore.Catch)
+     (List.cons x r) (List.cons CljCore.Catch (CljCore.liftC c x) (CljCore.liftCs c r))))
+ (a/defn CljCore.liftO [c :- Nat, o :- (Option CljCore.Tm)] (Option CljCore.Tm)
+   (match o
+     (Option.none) (Option.none CljCore.Tm)
+     (Option.some x) (Option.some CljCore.Tm (CljCore.lift c x))))
+ (a/defn CljCore.liftPs [c :- Nat, ps :- (List (Prod (List Nat) CljCore.Tm))] (List (Prod (List Nat) CljCore.Tm))
+   (match ps
+     (List.nil) (List.nil (Prod (List Nat) CljCore.Tm))
+     (List.cons x r) (List.cons (Prod (List Nat) CljCore.Tm) (CljCore.liftP c x) (CljCore.liftPs c r))))
+ (a/defn CljCore.liftP [c :- Nat, p :- (Prod (List Nat) CljCore.Tm)] (Prod (List Nat) CljCore.Tm)
+   (match p (Prod.mk g x) (Prod.mk (List Nat) CljCore.Tm g (CljCore.lift c x)))))
+
+;; ---------------------------------------------------------------------------
+;; Values (§3.3): lit fnv grp vref cell; coll hmap ent exn when every part is a value.
+;; The block covers only Tm, Entry, List Tm, List Entry of the inductive group.
+
+(a/mutual
+ (a/defn CljCore.isVal [t :- CljCore.Tm] Bool
+   (match t
+     (CljCore.Tm.lit a) true
+     (CljCore.Tm.coll k xs) (CljCore.isValL xs)
+     (CljCore.Tm.hmap o es) (CljCore.isValEs es)
+     (CljCore.Tm.ent e) (CljCore.isValE e)
+     (CljCore.Tm.fnv id self ars) true
+     (CljCore.Tm.grp id fs i) true
+     (CljCore.Tm.vref g) true
+     (CljCore.Tm.cell id) true
+     (CljCore.Tm.exn k m d c) (Bool.and (CljCore.isVal m) (Bool.and (CljCore.isVal d) (CljCore.isVal c)))
+     _ false))
+ (a/defn CljCore.isValE [e :- CljCore.Entry] Bool
+   (match e (CljCore.Entry.mk k v) (Bool.and (CljCore.isVal k) (CljCore.isVal v))))
+ (a/defn CljCore.isValL [xs :- (List CljCore.Tm)] Bool
+   (match xs (List.nil) true (List.cons x r) (Bool.and (CljCore.isVal x) (CljCore.isValL r))))
+ (a/defn CljCore.isValEs [es :- (List CljCore.Entry)] Bool
+   (match es (List.nil) true (List.cons x r) (Bool.and (CljCore.isValE x) (CljCore.isValEs r)))))
+
+;; ---------------------------------------------------------------------------
+;; Well-scopedness: every free index is below m. WS m t := wsb m t = true.
+
+(a/mutual
+ (a/defn CljCore.wsb [m :- Nat, t :- CljCore.Tm] Bool
+   (match t
+     (CljCore.Tm.lit a) true
+     (CljCore.Tm.coll k xs) (CljCore.wsbL m xs)
+     (CljCore.Tm.hmap o es) (CljCore.wsbEs m es)
+     (CljCore.Tm.ent e) (CljCore.wsbE m e)
+     (CljCore.Tm.fnv id self ars) (CljCore.wsbArs m (CljCore.restN self) ars)
+     (CljCore.Tm.grp id fs i) (CljCore.wsbGrp m (List.length (List CljCore.Arity) fs) fs)
+     (CljCore.Tm.vref g) true
+     (CljCore.Tm.cell id) true
+     (CljCore.Tm.exn k x d c) (Bool.and (CljCore.wsb m x) (Bool.and (CljCore.wsb m d) (CljCore.wsb m c)))
+     (CljCore.Tm.var i) (Nat.blt i m)
+     (CljCore.Tm.app f xs) (Bool.and (CljCore.wsb m f) (CljCore.wsbL m xs))
+     (CljCore.Tm.let_ e b) (Bool.and (CljCore.wsb m e) (CljCore.wsb (+ m 1) b))
+     (CljCore.Tm.if_ c u e) (Bool.and (CljCore.wsb m c) (Bool.and (CljCore.wsb m u) (CljCore.wsb m e)))
+     (CljCore.Tm.letfn_ fs b) (Bool.and (CljCore.wsbGrp m (List.length (List CljCore.Arity) fs) fs)
+                                    (CljCore.wsb (+ (List.length (List CljCore.Arity) fs) m) b))
+     (CljCore.Tm.glob g) true
+     (CljCore.Tm.prim op xs) (CljCore.wsbL m xs)
+     (CljCore.Tm.throw_ e) (CljCore.wsb m e)
+     (CljCore.Tm.try_ b cs fin) (Bool.and (CljCore.wsb m b) (Bool.and (CljCore.wsbCs m cs) (CljCore.wsbO m fin)))
+     (CljCore.Tm.def_ g e) (CljCore.wsbO m e)
+     (CljCore.Tm.setv g e) (CljCore.wsb m e)
+     (CljCore.Tm.binding_ ps b) (Bool.and (CljCore.wsbPs m ps) (CljCore.wsb m b))
+     (CljCore.Tm.bound fr b) (Bool.and (CljCore.wsbPs m fr) (CljCore.wsb m b))
+     (CljCore.Tm.quiet b) (CljCore.wsb m b)))
+ (a/defn CljCore.wsbAr [m :- Nat, s :- Nat, ar :- CljCore.Arity] Bool
+   (match ar (CljCore.Arity.mk n r b) (CljCore.wsb (+ (+ s (+ n (CljCore.restN r))) m) b)))
+ (a/defn CljCore.wsbE [m :- Nat, e :- CljCore.Entry] Bool
+   (match e (CljCore.Entry.mk k x) (Bool.and (CljCore.wsb m k) (CljCore.wsb m x))))
+ (a/defn CljCore.wsbC [m :- Nat, c :- CljCore.Catch] Bool
+   (match c (CljCore.Catch.mk sel h) (CljCore.wsb (+ m 1) h)))
+ (a/defn CljCore.wsbL [m :- Nat, xs :- (List CljCore.Tm)] Bool
+   (match xs (List.nil) true (List.cons x r) (Bool.and (CljCore.wsb m x) (CljCore.wsbL m r))))
+ (a/defn CljCore.wsbArs [m :- Nat, s :- Nat, ars :- (List CljCore.Arity)] Bool
+   (match ars (List.nil) true (List.cons x r) (Bool.and (CljCore.wsbAr m s x) (CljCore.wsbArs m s r))))
+ (a/defn CljCore.wsbGrp [m :- Nat, k :- Nat, fs :- (List (List CljCore.Arity))] Bool
+   (match fs (List.nil) true (List.cons x r) (Bool.and (CljCore.wsbArs m k x) (CljCore.wsbGrp m k r))))
+ (a/defn CljCore.wsbEs [m :- Nat, es :- (List CljCore.Entry)] Bool
+   (match es (List.nil) true (List.cons x r) (Bool.and (CljCore.wsbE m x) (CljCore.wsbEs m r))))
+ (a/defn CljCore.wsbCs [m :- Nat, cs :- (List CljCore.Catch)] Bool
+   (match cs (List.nil) true (List.cons x r) (Bool.and (CljCore.wsbC m x) (CljCore.wsbCs m r))))
+ (a/defn CljCore.wsbO [m :- Nat, o :- (Option CljCore.Tm)] Bool
+   (match o (Option.none) true (Option.some x) (CljCore.wsb m x)))
+ (a/defn CljCore.wsbPs [m :- Nat, ps :- (List (Prod (List Nat) CljCore.Tm))] Bool
+   (match ps (List.nil) true (List.cons x r) (Bool.and (CljCore.wsbP m x) (CljCore.wsbPs m r))))
+ (a/defn CljCore.wsbP [m :- Nat, p :- (Prod (List Nat) CljCore.Tm)] Bool
+   (match p (Prod.mk g x) (CljCore.wsb m x))))
+
+;; ---------------------------------------------------------------------------
+
+;; WS m t: every free index of t is below m.
+(a/defn CljCore.WS [m :- Nat, t :- CljCore.Tm] Prop (= Bool (CljCore.wsb m t) true))
+
+;; ---------------------------------------------------------------------------
+;; Data (§3.3): values built only from lit, coll, hmap, ent and vref.
+
+(a/mutual
+ (a/defn CljCore.isData [t :- CljCore.Tm] Bool
+   (match t
+     (CljCore.Tm.lit a) true
+     (CljCore.Tm.coll k xs) (CljCore.isDataL xs)
+     (CljCore.Tm.hmap o es) (CljCore.isDataEs es)
+     (CljCore.Tm.ent e) (CljCore.isDataE e)
+     (CljCore.Tm.vref g) true
+     _ false))
+ (a/defn CljCore.isDataE [e :- CljCore.Entry] Bool
+   (match e (CljCore.Entry.mk k v) (Bool.and (CljCore.isData k) (CljCore.isData v))))
+ (a/defn CljCore.isDataL [xs :- (List CljCore.Tm)] Bool
+   (match xs (List.nil) true (List.cons x r) (Bool.and (CljCore.isData x) (CljCore.isDataL r))))
+ (a/defn CljCore.isDataEs [es :- (List CljCore.Entry)] Bool
+   (match es (List.nil) true (List.cons x r) (Bool.and (CljCore.isDataE x) (CljCore.isDataEs r)))))
+
+;; ---------------------------------------------------------------------------
+;; Erasure: every closure identity stamp (fnv/grp id) reset to 0, everywhere (arity bodies
+;; included). Theorem A compares terms up to erase (§3.3). Cell ids are heap references, not
+;; stamps, and are kept.
+
+(a/mutual
+ (a/defn CljCore.erase [t :- CljCore.Tm] CljCore.Tm
+   (match t
+     (CljCore.Tm.lit a) (CljCore.Tm.lit a)
+     (CljCore.Tm.coll k xs) (CljCore.Tm.coll k (CljCore.eraseL xs))
+     (CljCore.Tm.hmap o es) (CljCore.Tm.hmap o (CljCore.eraseEs es))
+     (CljCore.Tm.ent e) (CljCore.Tm.ent (CljCore.eraseE e))
+     (CljCore.Tm.fnv id self ars) (CljCore.Tm.fnv 0 self (CljCore.eraseArs ars))
+     (CljCore.Tm.grp id fs i) (CljCore.Tm.grp 0 (CljCore.eraseGrp fs) i)
+     (CljCore.Tm.vref g) (CljCore.Tm.vref g)
+     (CljCore.Tm.cell id) (CljCore.Tm.cell id)
+     (CljCore.Tm.exn k m d c) (CljCore.Tm.exn k (CljCore.erase m) (CljCore.erase d) (CljCore.erase c))
+     (CljCore.Tm.var i) (CljCore.Tm.var i)
+     (CljCore.Tm.app f xs) (CljCore.Tm.app (CljCore.erase f) (CljCore.eraseL xs))
+     (CljCore.Tm.let_ e b) (CljCore.Tm.let_ (CljCore.erase e) (CljCore.erase b))
+     (CljCore.Tm.if_ c u e) (CljCore.Tm.if_ (CljCore.erase c) (CljCore.erase u) (CljCore.erase e))
+     (CljCore.Tm.letfn_ fs b) (CljCore.Tm.letfn_ (CljCore.eraseGrp fs) (CljCore.erase b))
+     (CljCore.Tm.glob g) (CljCore.Tm.glob g)
+     (CljCore.Tm.prim op xs) (CljCore.Tm.prim op (CljCore.eraseL xs))
+     (CljCore.Tm.throw_ e) (CljCore.Tm.throw_ (CljCore.erase e))
+     (CljCore.Tm.try_ b cs fin) (CljCore.Tm.try_ (CljCore.erase b) (CljCore.eraseCs cs) (CljCore.eraseO fin))
+     (CljCore.Tm.def_ g e) (CljCore.Tm.def_ g (CljCore.eraseO e))
+     (CljCore.Tm.setv g e) (CljCore.Tm.setv g (CljCore.erase e))
+     (CljCore.Tm.binding_ ps b) (CljCore.Tm.binding_ (CljCore.erasePs ps) (CljCore.erase b))
+     (CljCore.Tm.bound fr b) (CljCore.Tm.bound (CljCore.erasePs fr) (CljCore.erase b))
+     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.erase b))))
+ (a/defn CljCore.eraseAr [ar :- CljCore.Arity] CljCore.Arity
+   (match ar (CljCore.Arity.mk n r b) (CljCore.Arity.mk n r (CljCore.erase b))))
+ (a/defn CljCore.eraseE [e :- CljCore.Entry] CljCore.Entry
+   (match e (CljCore.Entry.mk k x) (CljCore.Entry.mk (CljCore.erase k) (CljCore.erase x))))
+ (a/defn CljCore.eraseC [c :- CljCore.Catch] CljCore.Catch
+   (match c (CljCore.Catch.mk sel h) (CljCore.Catch.mk sel (CljCore.erase h))))
+ (a/defn CljCore.eraseL [xs :- (List CljCore.Tm)] (List CljCore.Tm)
+   (match xs
+     (List.nil) (List.nil CljCore.Tm)
+     (List.cons x r) (List.cons CljCore.Tm (CljCore.erase x) (CljCore.eraseL r))))
+ (a/defn CljCore.eraseArs [ars :- (List CljCore.Arity)] (List CljCore.Arity)
+   (match ars
+     (List.nil) (List.nil CljCore.Arity)
+     (List.cons x r) (List.cons CljCore.Arity (CljCore.eraseAr x) (CljCore.eraseArs r))))
+ (a/defn CljCore.eraseGrp [fs :- (List (List CljCore.Arity))] (List (List CljCore.Arity))
+   (match fs
+     (List.nil) (List.nil (List CljCore.Arity))
+     (List.cons x r) (List.cons (List CljCore.Arity) (CljCore.eraseArs x) (CljCore.eraseGrp r))))
+ (a/defn CljCore.eraseEs [es :- (List CljCore.Entry)] (List CljCore.Entry)
+   (match es
+     (List.nil) (List.nil CljCore.Entry)
+     (List.cons x r) (List.cons CljCore.Entry (CljCore.eraseE x) (CljCore.eraseEs r))))
+ (a/defn CljCore.eraseCs [cs :- (List CljCore.Catch)] (List CljCore.Catch)
+   (match cs
+     (List.nil) (List.nil CljCore.Catch)
+     (List.cons x r) (List.cons CljCore.Catch (CljCore.eraseC x) (CljCore.eraseCs r))))
+ (a/defn CljCore.eraseO [o :- (Option CljCore.Tm)] (Option CljCore.Tm)
+   (match o
+     (Option.none) (Option.none CljCore.Tm)
+     (Option.some x) (Option.some CljCore.Tm (CljCore.erase x))))
+ (a/defn CljCore.erasePs [ps :- (List (Prod (List Nat) CljCore.Tm))] (List (Prod (List Nat) CljCore.Tm))
+   (match ps
+     (List.nil) (List.nil (Prod (List Nat) CljCore.Tm))
+     (List.cons x r) (List.cons (Prod (List Nat) CljCore.Tm) (CljCore.eraseP x) (CljCore.erasePs r))))
+ (a/defn CljCore.eraseP [p :- (Prod (List Nat) CljCore.Tm)] (Prod (List Nat) CljCore.Tm)
+   (match p (Prod.mk g x) (Prod.mk (List Nat) CljCore.Tm g (CljCore.erase x)))))
+
+;; ---------------------------------------------------------------------------
+;; Activation stamping (§3.3, D10). `stamp a t` gives every `fnv 0`/`grp 0` node of t a fresh
+;; id, a+1, a+2, … (a = the last id issued), and returns the last id issued with the stamped
+;; term. It does not enter arity bodies (fnv/grp arities, letfn_ groups): nodes in a nested fn
+;; body are stamped when that body is instantiated. Stamped nodes are left alone.
+
+(a/defn CljCore.stampFn [a :- Nat, id :- Nat, self :- Bool, ars :- (List CljCore.Arity)] (Prod Nat CljCore.Tm)
+  (match (Nat.beq id 0)
+    true (Prod.mk Nat CljCore.Tm (+ a 1) (CljCore.Tm.fnv (+ a 1) self ars))
+    false (Prod.mk Nat CljCore.Tm a (CljCore.Tm.fnv id self ars))))
+
+(a/defn CljCore.stampGrp [a :- Nat, id :- Nat, fs :- (List (List CljCore.Arity)), i :- Nat] (Prod Nat CljCore.Tm)
+  (match (Nat.beq id 0)
+    true (Prod.mk Nat CljCore.Tm (+ a 1) (CljCore.Tm.grp (+ a 1) fs i))
+    false (Prod.mk Nat CljCore.Tm a (CljCore.Tm.grp id fs i))))
+
+(a/mutual
+ (a/defn CljCore.stamp [a :- Nat, t :- CljCore.Tm] (Prod Nat CljCore.Tm)
+   (match t
+     (CljCore.Tm.lit x) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.lit x))
+     (CljCore.Tm.coll k xs) (let [p (CljCore.stampL a xs)]
+                              (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.coll k (Prod.snd p))))
+     (CljCore.Tm.hmap o es) (let [p (CljCore.stampEs a es)]
+                              (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.hmap o (Prod.snd p))))
+     (CljCore.Tm.ent e) (let [p (CljCore.stampE a e)]
+                          (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.ent (Prod.snd p))))
+     (CljCore.Tm.fnv id self ars) (CljCore.stampFn a id self ars)
+     (CljCore.Tm.grp id fs i) (CljCore.stampGrp a id fs i)
+     (CljCore.Tm.vref g) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.vref g))
+     (CljCore.Tm.cell id) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.cell id))
+     (CljCore.Tm.exn k m d c) (let [p (CljCore.stamp a m)
+                                    q (CljCore.stamp (Prod.fst p) d)
+                                    r (CljCore.stamp (Prod.fst q) c)]
+                                (Prod.mk Nat CljCore.Tm (Prod.fst r) (CljCore.Tm.exn k (Prod.snd p) (Prod.snd q) (Prod.snd r))))
+     (CljCore.Tm.var i) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.var i))
+     (CljCore.Tm.app f xs) (let [p (CljCore.stamp a f)
+                                 q (CljCore.stampL (Prod.fst p) xs)]
+                             (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.app (Prod.snd p) (Prod.snd q))))
+     (CljCore.Tm.let_ e b) (let [p (CljCore.stamp a e)
+                                 q (CljCore.stamp (Prod.fst p) b)]
+                             (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.let_ (Prod.snd p) (Prod.snd q))))
+     (CljCore.Tm.if_ c u e) (let [p (CljCore.stamp a c)
+                                  q (CljCore.stamp (Prod.fst p) u)
+                                  r (CljCore.stamp (Prod.fst q) e)]
+                              (Prod.mk Nat CljCore.Tm (Prod.fst r) (CljCore.Tm.if_ (Prod.snd p) (Prod.snd q) (Prod.snd r))))
+     (CljCore.Tm.letfn_ fs b) (let [p (CljCore.stamp a b)]
+                                (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.letfn_ fs (Prod.snd p))))
+     (CljCore.Tm.glob g) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.glob g))
+     (CljCore.Tm.prim op xs) (let [p (CljCore.stampL a xs)]
+                               (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.prim op (Prod.snd p))))
+     (CljCore.Tm.throw_ e) (let [p (CljCore.stamp a e)]
+                             (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.throw_ (Prod.snd p))))
+     (CljCore.Tm.try_ b cs fin) (let [p (CljCore.stamp a b)
+                                      q (CljCore.stampCs (Prod.fst p) cs)
+                                      r (CljCore.stampO (Prod.fst q) fin)]
+                                  (Prod.mk Nat CljCore.Tm (Prod.fst r) (CljCore.Tm.try_ (Prod.snd p) (Prod.snd q) (Prod.snd r))))
+     (CljCore.Tm.def_ g e) (let [p (CljCore.stampO a e)]
+                             (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.def_ g (Prod.snd p))))
+     (CljCore.Tm.setv g e) (let [p (CljCore.stamp a e)]
+                             (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.setv g (Prod.snd p))))
+     (CljCore.Tm.binding_ ps b) (let [p (CljCore.stampPs a ps)
+                                      q (CljCore.stamp (Prod.fst p) b)]
+                                  (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.binding_ (Prod.snd p) (Prod.snd q))))
+     (CljCore.Tm.bound fr b) (let [p (CljCore.stampPs a fr)
+                                   q (CljCore.stamp (Prod.fst p) b)]
+                               (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.bound (Prod.snd p) (Prod.snd q))))
+     (CljCore.Tm.quiet b) (let [p (CljCore.stamp a b)]
+                            (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.quiet (Prod.snd p))))))
+ (a/defn CljCore.stampE [a :- Nat, e :- CljCore.Entry] (Prod Nat CljCore.Entry)
+   (match e (CljCore.Entry.mk k x)
+          (let [p (CljCore.stamp a k)
+                q (CljCore.stamp (Prod.fst p) x)]
+            (Prod.mk Nat CljCore.Entry (Prod.fst q) (CljCore.Entry.mk (Prod.snd p) (Prod.snd q))))))
+ (a/defn CljCore.stampC [a :- Nat, c :- CljCore.Catch] (Prod Nat CljCore.Catch)
+   (match c (CljCore.Catch.mk sel h)
+          (let [p (CljCore.stamp a h)]
+            (Prod.mk Nat CljCore.Catch (Prod.fst p) (CljCore.Catch.mk sel (Prod.snd p))))))
+ (a/defn CljCore.stampL [a :- Nat, xs :- (List CljCore.Tm)] (Prod Nat (List CljCore.Tm))
+   (match xs
+     (List.nil) (Prod.mk Nat (List CljCore.Tm) a (List.nil CljCore.Tm))
+     (List.cons x r) (let [p (CljCore.stamp a x)
+                           q (CljCore.stampL (Prod.fst p) r)]
+                       (Prod.mk Nat (List CljCore.Tm) (Prod.fst q) (List.cons CljCore.Tm (Prod.snd p) (Prod.snd q))))))
+ (a/defn CljCore.stampEs [a :- Nat, es :- (List CljCore.Entry)] (Prod Nat (List CljCore.Entry))
+   (match es
+     (List.nil) (Prod.mk Nat (List CljCore.Entry) a (List.nil CljCore.Entry))
+     (List.cons x r) (let [p (CljCore.stampE a x)
+                           q (CljCore.stampEs (Prod.fst p) r)]
+                       (Prod.mk Nat (List CljCore.Entry) (Prod.fst q) (List.cons CljCore.Entry (Prod.snd p) (Prod.snd q))))))
+ (a/defn CljCore.stampCs [a :- Nat, cs :- (List CljCore.Catch)] (Prod Nat (List CljCore.Catch))
+   (match cs
+     (List.nil) (Prod.mk Nat (List CljCore.Catch) a (List.nil CljCore.Catch))
+     (List.cons x r) (let [p (CljCore.stampC a x)
+                           q (CljCore.stampCs (Prod.fst p) r)]
+                       (Prod.mk Nat (List CljCore.Catch) (Prod.fst q) (List.cons CljCore.Catch (Prod.snd p) (Prod.snd q))))))
+ (a/defn CljCore.stampO [a :- Nat, o :- (Option CljCore.Tm)] (Prod Nat (Option CljCore.Tm))
+   (match o
+     (Option.none) (Prod.mk Nat (Option CljCore.Tm) a (Option.none CljCore.Tm))
+     (Option.some x) (let [p (CljCore.stamp a x)]
+                       (Prod.mk Nat (Option CljCore.Tm) (Prod.fst p) (Option.some CljCore.Tm (Prod.snd p))))))
+ (a/defn CljCore.stampPs [a :- Nat, ps :- (List (Prod (List Nat) CljCore.Tm))] (Prod Nat (List (Prod (List Nat) CljCore.Tm)))
+   (match ps
+     (List.nil) (Prod.mk Nat (List (Prod (List Nat) CljCore.Tm)) a (List.nil (Prod (List Nat) CljCore.Tm)))
+     (List.cons x r) (let [p (CljCore.stampP a x)
+                           q (CljCore.stampPs (Prod.fst p) r)]
+                       (Prod.mk Nat (List (Prod (List Nat) CljCore.Tm)) (Prod.fst q)
+                                (List.cons (Prod (List Nat) CljCore.Tm) (Prod.snd p) (Prod.snd q))))))
+ (a/defn CljCore.stampP [a :- Nat, p :- (Prod (List Nat) CljCore.Tm)] (Prod Nat (Prod (List Nat) CljCore.Tm))
+   (match p (Prod.mk g x)
+          (let [q (CljCore.stamp a x)]
+            (Prod.mk Nat (Prod (List Nat) CljCore.Tm) (Prod.fst q) (Prod.mk (List Nat) CljCore.Tm g (Prod.snd q)))))))
+
+;; ---------------------------------------------------------------------------
+;; Instantiation of a body (§3.3): substitute the closed values vs for the indices 0, 1, …
+;; (the head of vs is index 0, the last parameter), after stamping the body's own fnv/grp
+;; nodes. Takes and returns the allocation counter (the last id issued).
+
+(a/defn CljCore.substAll [vs :- (List CljCore.Tm), t :- CljCore.Tm] CljCore.Tm
+  (match vs
+    (List.nil) t
+    (List.cons v r) (CljCore.substAll r (CljCore.subst 0 v t))))
+
+(a/defn CljCore.inst [a :- Nat, vs :- (List CljCore.Tm), b :- CljCore.Tm] (Prod Nat CljCore.Tm)
+  (let [p (CljCore.stamp a b)]
+    (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.substAll vs (Prod.snd p)))))
+
+;; ---------------------------------------------------------------------------
+;; Lemmas. Ansatz's `induction` refuses nested/mutual types (as Lean's does) and has no
+;; `induction … using r (motive_2 := …)` (gap G3): a lemma over the block applies its recursor
+;; `@CljCore.Tm.rec` with 12 motives (Tm, Arity, Entry, Catch, List Tm, List Entry,
+;; List Arity, List (List Arity), List Catch, Option Tm, List (Prod (List Nat) Tm),
+;; Prod (List Nat) Tm) and closes the 41 minor premises. `True` motives stand for the types a
+;; function does not visit.
+
+(a/theorem CljCore.substVar_lt [v :- CljCore.Tm, i :- Nat, j :- Nat, h :- (< i j)]
+  (= CljCore.Tm (CljCore.substVar v i j) (CljCore.Tm.var i))
+  (simp [CljCore.substVar])
+  (split_ifs)
+  (all_goals (simp_all [Nat.beq_eq, Nat.blt_eq]))
+  (all_goals (omega)))
+
+;; A substitution at an index the term does not reach is the identity; so a closed term
+;; (WS 0) is unchanged by every substitution.
+(a/theorem CljCore.subst_id [v :- CljCore.Tm, t :- CljCore.Tm]
+  (forall [j :- Nat] (=> (= Bool (CljCore.wsb j t) true) (= CljCore.Tm (CljCore.subst j v t) t)))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [j :- Nat] (=> (= Bool (CljCore.wsb j t) true) (= CljCore.Tm (CljCore.subst j v t) t))))
+          (fn [x :- CljCore.Arity] (forall [j :- Nat] (forall [s :- Nat] (=> (= Bool (CljCore.wsbAr j s x) true) (= CljCore.Arity (CljCore.substAr j v s x) x)))))
+          (fn [x :- CljCore.Entry] (forall [j :- Nat] (=> (= Bool (CljCore.wsbE j x) true) (= CljCore.Entry (CljCore.substE j v x) x))))
+          (fn [x :- CljCore.Catch] (forall [j :- Nat] (=> (= Bool (CljCore.wsbC j x) true) (= CljCore.Catch (CljCore.substC j v x) x))))
+          (fn [x :- (List CljCore.Tm)] (forall [j :- Nat] (=> (= Bool (CljCore.wsbL j x) true) (= (List CljCore.Tm) (CljCore.substL j v x) x))))
+          (fn [x :- (List CljCore.Entry)] (forall [j :- Nat] (=> (= Bool (CljCore.wsbEs j x) true) (= (List CljCore.Entry) (CljCore.substEs j v x) x))))
+          (fn [x :- (List CljCore.Arity)] (forall [j :- Nat] (forall [s :- Nat] (=> (= Bool (CljCore.wsbArs j s x) true) (= (List CljCore.Arity) (CljCore.substArs j v s x) x)))))
+          (fn [x :- (List (List CljCore.Arity))] (forall [j :- Nat] (forall [k :- Nat] (=> (= Bool (CljCore.wsbGrp j k x) true) (= (List (List CljCore.Arity)) (CljCore.substGrp j v k x) x)))))
+          (fn [x :- (List CljCore.Catch)] (forall [j :- Nat] (=> (= Bool (CljCore.wsbCs j x) true) (= (List CljCore.Catch) (CljCore.substCs j v x) x))))
+          (fn [x :- (Option CljCore.Tm)] (forall [j :- Nat] (=> (= Bool (CljCore.wsbO j x) true) (= (Option CljCore.Tm) (CljCore.substO j v x) x))))
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] (forall [j :- Nat] (=> (= Bool (CljCore.wsbPs j x) true) (= (List (Prod (List Nat) CljCore.Tm)) (CljCore.substPs j v x) x))))
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] (forall [j :- Nat] (=> (= Bool (CljCore.wsbP j x) true) (= (Prod (List Nat) CljCore.Tm) (CljCore.substP j v x) x))))))
+  (all_goals (intro))
+  (all_goals (simp_all [CljCore.subst CljCore.substAr CljCore.substE CljCore.substC CljCore.substL CljCore.substEs CljCore.substArs CljCore.substGrp CljCore.substCs CljCore.substO CljCore.substPs CljCore.substP
+                        CljCore.wsb CljCore.wsbAr CljCore.wsbE CljCore.wsbC CljCore.wsbL CljCore.wsbEs CljCore.wsbArs CljCore.wsbGrp CljCore.wsbCs CljCore.wsbO CljCore.wsbPs CljCore.wsbP CljCore.substVar_lt])))
+
+;; Weakening by one binder.
+(a/theorem CljCore.ws_weaken [t :- CljCore.Tm]
+  (forall [m :- Nat] (=> (= Bool (CljCore.wsb m t) true) (= Bool (CljCore.wsb (+ m 1) t) true)))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [m :- Nat] (=> (= Bool (CljCore.wsb m t) true) (= Bool (CljCore.wsb (+ m 1) t) true))))
+          (fn [x :- CljCore.Arity] (forall [m :- Nat] (forall [s :- Nat] (=> (= Bool (CljCore.wsbAr m s x) true) (= Bool (CljCore.wsbAr (+ m 1) s x) true)))))
+          (fn [x :- CljCore.Entry] (forall [m :- Nat] (=> (= Bool (CljCore.wsbE m x) true) (= Bool (CljCore.wsbE (+ m 1) x) true))))
+          (fn [x :- CljCore.Catch] (forall [m :- Nat] (=> (= Bool (CljCore.wsbC m x) true) (= Bool (CljCore.wsbC (+ m 1) x) true))))
+          (fn [x :- (List CljCore.Tm)] (forall [m :- Nat] (=> (= Bool (CljCore.wsbL m x) true) (= Bool (CljCore.wsbL (+ m 1) x) true))))
+          (fn [x :- (List CljCore.Entry)] (forall [m :- Nat] (=> (= Bool (CljCore.wsbEs m x) true) (= Bool (CljCore.wsbEs (+ m 1) x) true))))
+          (fn [x :- (List CljCore.Arity)] (forall [m :- Nat] (forall [s :- Nat] (=> (= Bool (CljCore.wsbArs m s x) true) (= Bool (CljCore.wsbArs (+ m 1) s x) true)))))
+          (fn [x :- (List (List CljCore.Arity))] (forall [m :- Nat] (forall [k :- Nat] (=> (= Bool (CljCore.wsbGrp m k x) true) (= Bool (CljCore.wsbGrp (+ m 1) k x) true)))))
+          (fn [x :- (List CljCore.Catch)] (forall [m :- Nat] (=> (= Bool (CljCore.wsbCs m x) true) (= Bool (CljCore.wsbCs (+ m 1) x) true))))
+          (fn [x :- (Option CljCore.Tm)] (forall [m :- Nat] (=> (= Bool (CljCore.wsbO m x) true) (= Bool (CljCore.wsbO (+ m 1) x) true))))
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] (forall [m :- Nat] (=> (= Bool (CljCore.wsbPs m x) true) (= Bool (CljCore.wsbPs (+ m 1) x) true))))
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] (forall [m :- Nat] (=> (= Bool (CljCore.wsbP m x) true) (= Bool (CljCore.wsbP (+ m 1) x) true))))))
+  (all_goals (intro))
+  (all_goals (simp_all [CljCore.wsb CljCore.wsbAr CljCore.wsbE CljCore.wsbC CljCore.wsbL CljCore.wsbEs CljCore.wsbArs CljCore.wsbGrp CljCore.wsbCs CljCore.wsbO CljCore.wsbPs CljCore.wsbP <- Nat.add_assoc]))
+  (all_goals (omega)))
+
+;; A closed term is well-scoped at every depth.
+(a/theorem CljCore.ws_closed [v :- CljCore.Tm, h :- (= Bool (CljCore.wsb 0 v) true), k :- Nat]
+  (= Bool (CljCore.wsb k v) true)
+  (induction k)
+  (all_goals (first (exact h) (apply (CljCore.ws_weaken v))))
+  (all_goals (assumption)))
+
+(a/theorem CljCore.substGrp_length [j :- Nat, v :- CljCore.Tm, k :- Nat, fs :- (List (List CljCore.Arity))]
+  (= Nat (List.length (List CljCore.Arity) (CljCore.substGrp j v k fs)) (List.length (List CljCore.Arity) fs))
+  (induction fs)
+  (all_goals (simp_all [CljCore.substGrp])))
+
+(a/theorem CljCore.beq_false_ne [a :- Nat, b :- Nat, h :- (= Bool (Nat.beq a b) false)] (Not (= Nat a b))
+  (grind))
+
+(a/theorem CljCore.ws_substVar [v :- CljCore.Tm, hv :- (forall [k :- Nat] (= Bool (CljCore.wsb k v) true)),
+                                i :- Nat, j :- Nat, m :- Nat, hj :- (<= j m), h :- (< i (+ m 1))]
+  (= Bool (CljCore.wsb m (CljCore.substVar v i j)) true)
+  (simp [CljCore.substVar])
+  (split_ifs)
+  (all_goals (simp_all [Nat.beq_eq Nat.blt_eq CljCore.wsb]))
+  (all_goals (have hne (Not (= Nat i j))))
+  (all_goals (try (apply CljCore.beq_false_ne) (assumption)))
+  (all_goals (omega)))
+
+;; Well-scopedness is preserved by substituting a closed value at any index j ≤ m.
+(a/theorem CljCore.ws_subst [v :- CljCore.Tm, hv :- (forall [k :- Nat] (= Bool (CljCore.wsb k v) true)), t :- CljCore.Tm]
+  (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsb (+ m 1) t) true) (= Bool (CljCore.wsb m (CljCore.subst j v t)) true)))))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsb (+ m 1) t) true) (= Bool (CljCore.wsb m (CljCore.subst j v t)) true))))))
+          (fn [x :- CljCore.Arity] (forall [j :- Nat] (forall [m :- Nat] (forall [s :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbAr (+ m 1) s x) true) (= Bool (CljCore.wsbAr m s (CljCore.substAr j v s x)) true)))))))
+          (fn [x :- CljCore.Entry] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbE (+ m 1) x) true) (= Bool (CljCore.wsbE m (CljCore.substE j v x)) true))))))
+          (fn [x :- CljCore.Catch] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbC (+ m 1) x) true) (= Bool (CljCore.wsbC m (CljCore.substC j v x)) true))))))
+          (fn [x :- (List CljCore.Tm)] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbL (+ m 1) x) true) (= Bool (CljCore.wsbL m (CljCore.substL j v x)) true))))))
+          (fn [x :- (List CljCore.Entry)] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbEs (+ m 1) x) true) (= Bool (CljCore.wsbEs m (CljCore.substEs j v x)) true))))))
+          (fn [x :- (List CljCore.Arity)] (forall [j :- Nat] (forall [m :- Nat] (forall [s :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbArs (+ m 1) s x) true) (= Bool (CljCore.wsbArs m s (CljCore.substArs j v s x)) true)))))))
+          (fn [x :- (List (List CljCore.Arity))] (forall [j :- Nat] (forall [m :- Nat] (forall [k :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbGrp (+ m 1) k x) true) (= Bool (CljCore.wsbGrp m k (CljCore.substGrp j v k x)) true)))))))
+          (fn [x :- (List CljCore.Catch)] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbCs (+ m 1) x) true) (= Bool (CljCore.wsbCs m (CljCore.substCs j v x)) true))))))
+          (fn [x :- (Option CljCore.Tm)] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbO (+ m 1) x) true) (= Bool (CljCore.wsbO m (CljCore.substO j v x)) true))))))
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbPs (+ m 1) x) true) (= Bool (CljCore.wsbPs m (CljCore.substPs j v x)) true))))))
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] (forall [j :- Nat] (forall [m :- Nat] (=> (<= j m) (=> (= Bool (CljCore.wsbP (+ m 1) x) true) (= Bool (CljCore.wsbP m (CljCore.substP j v x)) true))))))))
+  (all_goals (intro))
+  (all_goals (simp_all [CljCore.subst CljCore.substAr CljCore.substE CljCore.substC CljCore.substL CljCore.substEs CljCore.substArs CljCore.substGrp CljCore.substCs CljCore.substO CljCore.substPs CljCore.substP
+                        CljCore.wsb CljCore.wsbAr CljCore.wsbE CljCore.wsbC CljCore.wsbL CljCore.wsbEs CljCore.wsbArs CljCore.wsbGrp CljCore.wsbCs CljCore.wsbO CljCore.wsbPs CljCore.wsbP CljCore.substGrp_length
+                        CljCore.ws_substVar hv Nat.add_assoc])))
+
+(a/theorem CljCore.isVal_liftVar [c :- Nat, i :- Nat] (= Bool (CljCore.isVal (CljCore.liftVar c i)) false)
+  (simp [CljCore.liftVar])
+  (split)
+  (all_goals (simp [CljCore.isVal])))
+
+;; Valuehood is preserved by lifting.
+(a/theorem CljCore.isVal_lift [t :- CljCore.Tm]
+  (forall [c :- Nat] (= Bool (CljCore.isVal (CljCore.lift c t)) (CljCore.isVal t)))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [c :- Nat] (= Bool (CljCore.isVal (CljCore.lift c t)) (CljCore.isVal t))))
+          (fn [x :- CljCore.Arity] True)
+          (fn [x :- CljCore.Entry] (forall [c :- Nat] (= Bool (CljCore.isValE (CljCore.liftE c x)) (CljCore.isValE x))))
+          (fn [x :- CljCore.Catch] True)
+          (fn [x :- (List CljCore.Tm)] (forall [c :- Nat] (= Bool (CljCore.isValL (CljCore.liftL c x)) (CljCore.isValL x))))
+          (fn [x :- (List CljCore.Entry)] (forall [c :- Nat] (= Bool (CljCore.isValEs (CljCore.liftEs c x)) (CljCore.isValEs x))))
+          (fn [x :- (List CljCore.Arity)] True)
+          (fn [x :- (List (List CljCore.Arity))] True)
+          (fn [x :- (List CljCore.Catch)] True)
+          (fn [x :- (Option CljCore.Tm)] True)
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] True)
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] True)))
+  (all_goals (try (intro)))
+  (all_goals (simp_all [CljCore.lift CljCore.liftE CljCore.liftL CljCore.liftEs CljCore.isVal CljCore.isValE
+                        CljCore.isValL CljCore.isValEs CljCore.isVal_liftVar])))
+
+;; Data are values.
+(a/theorem CljCore.isData_isVal [t :- CljCore.Tm]
+  (=> (= Bool (CljCore.isData t) true) (= Bool (CljCore.isVal t) true))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (=> (= Bool (CljCore.isData t) true) (= Bool (CljCore.isVal t) true)))
+          (fn [x :- CljCore.Arity] True)
+          (fn [x :- CljCore.Entry] (=> (= Bool (CljCore.isDataE x) true) (= Bool (CljCore.isValE x) true)))
+          (fn [x :- CljCore.Catch] True)
+          (fn [x :- (List CljCore.Tm)] (=> (= Bool (CljCore.isDataL x) true) (= Bool (CljCore.isValL x) true)))
+          (fn [x :- (List CljCore.Entry)] (=> (= Bool (CljCore.isDataEs x) true) (= Bool (CljCore.isValEs x) true)))
+          (fn [x :- (List CljCore.Arity)] True)
+          (fn [x :- (List (List CljCore.Arity))] True)
+          (fn [x :- (List CljCore.Catch)] True)
+          (fn [x :- (Option CljCore.Tm)] True)
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] True)
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] True)))
+  (all_goals (try (intro)))
+  (all_goals (simp_all [CljCore.isData CljCore.isDataE CljCore.isDataL CljCore.isDataEs
+                        CljCore.isVal CljCore.isValE CljCore.isValL CljCore.isValEs])))
+
+(a/theorem CljCore.eraseGrp_length [fs :- (List (List CljCore.Arity))]
+  (= Nat (List.length (List CljCore.Arity) (CljCore.eraseGrp fs)) (List.length (List CljCore.Arity) fs))
+  (induction fs)
+  (all_goals (simp_all [CljCore.eraseGrp])))
+
+(a/theorem CljCore.erase_substVar [v :- CljCore.Tm, i :- Nat, j :- Nat]
+  (= CljCore.Tm (CljCore.erase (CljCore.substVar v i j)) (CljCore.substVar (CljCore.erase v) i j))
+  (simp [CljCore.substVar])
+  (split_ifs)
+  (all_goals (simp [CljCore.erase])))
+
+;; Erasure commutes with substitution.
+(a/theorem CljCore.erase_subst [v :- CljCore.Tm, t :- CljCore.Tm]
+  (forall [j :- Nat] (= CljCore.Tm (CljCore.erase (CljCore.subst j v t)) (CljCore.subst j (CljCore.erase v) (CljCore.erase t))))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [j :- Nat] (= CljCore.Tm (CljCore.erase (CljCore.subst j v t)) (CljCore.subst j (CljCore.erase v) (CljCore.erase t)))))
+          (fn [x :- CljCore.Arity] (forall [j :- Nat] (forall [s :- Nat] (= CljCore.Arity (CljCore.eraseAr (CljCore.substAr j v s x)) (CljCore.substAr j (CljCore.erase v) s (CljCore.eraseAr x))))))
+          (fn [x :- CljCore.Entry] (forall [j :- Nat] (= CljCore.Entry (CljCore.eraseE (CljCore.substE j v x)) (CljCore.substE j (CljCore.erase v) (CljCore.eraseE x)))))
+          (fn [x :- CljCore.Catch] (forall [j :- Nat] (= CljCore.Catch (CljCore.eraseC (CljCore.substC j v x)) (CljCore.substC j (CljCore.erase v) (CljCore.eraseC x)))))
+          (fn [x :- (List CljCore.Tm)] (forall [j :- Nat] (= (List CljCore.Tm) (CljCore.eraseL (CljCore.substL j v x)) (CljCore.substL j (CljCore.erase v) (CljCore.eraseL x)))))
+          (fn [x :- (List CljCore.Entry)] (forall [j :- Nat] (= (List CljCore.Entry) (CljCore.eraseEs (CljCore.substEs j v x)) (CljCore.substEs j (CljCore.erase v) (CljCore.eraseEs x)))))
+          (fn [x :- (List CljCore.Arity)] (forall [j :- Nat] (forall [s :- Nat] (= (List CljCore.Arity) (CljCore.eraseArs (CljCore.substArs j v s x)) (CljCore.substArs j (CljCore.erase v) s (CljCore.eraseArs x))))))
+          (fn [x :- (List (List CljCore.Arity))] (forall [j :- Nat] (forall [k :- Nat] (= (List (List CljCore.Arity)) (CljCore.eraseGrp (CljCore.substGrp j v k x)) (CljCore.substGrp j (CljCore.erase v) k (CljCore.eraseGrp x))))))
+          (fn [x :- (List CljCore.Catch)] (forall [j :- Nat] (= (List CljCore.Catch) (CljCore.eraseCs (CljCore.substCs j v x)) (CljCore.substCs j (CljCore.erase v) (CljCore.eraseCs x)))))
+          (fn [x :- (Option CljCore.Tm)] (forall [j :- Nat] (= (Option CljCore.Tm) (CljCore.eraseO (CljCore.substO j v x)) (CljCore.substO j (CljCore.erase v) (CljCore.eraseO x)))))
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] (forall [j :- Nat] (= (List (Prod (List Nat) CljCore.Tm)) (CljCore.erasePs (CljCore.substPs j v x)) (CljCore.substPs j (CljCore.erase v) (CljCore.erasePs x)))))
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] (forall [j :- Nat] (= (Prod (List Nat) CljCore.Tm) (CljCore.eraseP (CljCore.substP j v x)) (CljCore.substP j (CljCore.erase v) (CljCore.eraseP x)))))))
+  (all_goals (intro))
+  (all_goals (simp_all [CljCore.subst CljCore.substAr CljCore.substE CljCore.substC CljCore.substL CljCore.substEs CljCore.substArs CljCore.substGrp CljCore.substCs CljCore.substO CljCore.substPs CljCore.substP
+                        CljCore.erase CljCore.eraseAr CljCore.eraseE CljCore.eraseC CljCore.eraseL CljCore.eraseEs CljCore.eraseArs CljCore.eraseGrp CljCore.eraseCs CljCore.eraseO CljCore.erasePs CljCore.eraseP CljCore.eraseGrp_length CljCore.erase_substVar])))
+
+(a/theorem CljCore.erase_stampFn [a :- Nat, id :- Nat, self :- Bool, ars :- (List CljCore.Arity)]
+  (= CljCore.Tm (CljCore.erase (Prod.snd (CljCore.stampFn a id self ars))) (CljCore.erase (CljCore.Tm.fnv id self ars)))
+  (simp [CljCore.stampFn])
+  (split)
+  (all_goals (simp [CljCore.erase])))
+
+(a/theorem CljCore.erase_stampGrp [a :- Nat, id :- Nat, fs :- (List (List CljCore.Arity)), i :- Nat]
+  (= CljCore.Tm (CljCore.erase (Prod.snd (CljCore.stampGrp a id fs i))) (CljCore.erase (CljCore.Tm.grp id fs i)))
+  (simp [CljCore.stampGrp])
+  (split)
+  (all_goals (simp [CljCore.erase])))
+
+;; Stamping changes nothing but ids.
+(a/theorem CljCore.erase_stamp [t :- CljCore.Tm]
+  (forall [a :- Nat] (= CljCore.Tm (CljCore.erase (Prod.snd (CljCore.stamp a t))) (CljCore.erase t)))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [a :- Nat] (= CljCore.Tm (CljCore.erase (Prod.snd (CljCore.stamp a t))) (CljCore.erase t))))
+          (fn [x :- CljCore.Arity] True)
+          (fn [x :- CljCore.Entry] (forall [a :- Nat] (= CljCore.Entry (CljCore.eraseE (Prod.snd (CljCore.stampE a x))) (CljCore.eraseE x))))
+          (fn [x :- CljCore.Catch] (forall [a :- Nat] (= CljCore.Catch (CljCore.eraseC (Prod.snd (CljCore.stampC a x))) (CljCore.eraseC x))))
+          (fn [x :- (List CljCore.Tm)] (forall [a :- Nat] (= (List CljCore.Tm) (CljCore.eraseL (Prod.snd (CljCore.stampL a x))) (CljCore.eraseL x))))
+          (fn [x :- (List CljCore.Entry)] (forall [a :- Nat] (= (List CljCore.Entry) (CljCore.eraseEs (Prod.snd (CljCore.stampEs a x))) (CljCore.eraseEs x))))
+          (fn [x :- (List CljCore.Arity)] True)
+          (fn [x :- (List (List CljCore.Arity))] True)
+          (fn [x :- (List CljCore.Catch)] (forall [a :- Nat] (= (List CljCore.Catch) (CljCore.eraseCs (Prod.snd (CljCore.stampCs a x))) (CljCore.eraseCs x))))
+          (fn [x :- (Option CljCore.Tm)] (forall [a :- Nat] (= (Option CljCore.Tm) (CljCore.eraseO (Prod.snd (CljCore.stampO a x))) (CljCore.eraseO x))))
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] (forall [a :- Nat] (= (List (Prod (List Nat) CljCore.Tm)) (CljCore.erasePs (Prod.snd (CljCore.stampPs a x))) (CljCore.erasePs x))))
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] (forall [a :- Nat] (= (Prod (List Nat) CljCore.Tm) (CljCore.eraseP (Prod.snd (CljCore.stampP a x))) (CljCore.eraseP x))))))
+  (all_goals (try (intro)))
+  (all_goals (simp_all [CljCore.stamp CljCore.stampE CljCore.stampC CljCore.stampL CljCore.stampEs CljCore.stampCs CljCore.stampO CljCore.stampPs CljCore.stampP
+                        CljCore.erase CljCore.eraseAr CljCore.eraseE CljCore.eraseC CljCore.eraseL CljCore.eraseEs CljCore.eraseArs CljCore.eraseGrp CljCore.eraseCs CljCore.eraseO CljCore.erasePs CljCore.eraseP CljCore.erase_stampFn CljCore.erase_stampGrp])))
+
+(a/theorem CljCore.wsb_stampFn [a :- Nat, id :- Nat, self :- Bool, ars :- (List CljCore.Arity), m :- Nat]
+  (= Bool (CljCore.wsb m (Prod.snd (CljCore.stampFn a id self ars))) (CljCore.wsb m (CljCore.Tm.fnv id self ars)))
+  (simp [CljCore.stampFn])
+  (split)
+  (all_goals (simp [CljCore.wsb])))
+
+(a/theorem CljCore.wsb_stampGrp [a :- Nat, id :- Nat, fs :- (List (List CljCore.Arity)), i :- Nat, m :- Nat]
+  (= Bool (CljCore.wsb m (Prod.snd (CljCore.stampGrp a id fs i))) (CljCore.wsb m (CljCore.Tm.grp id fs i)))
+  (simp [CljCore.stampGrp])
+  (split)
+  (all_goals (simp [CljCore.wsb])))
+
+;; Stamping preserves well-scopedness (exactly).
+(a/theorem CljCore.wsb_stamp [t :- CljCore.Tm]
+  (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsb m (Prod.snd (CljCore.stamp a t))) (CljCore.wsb m t))))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsb m (Prod.snd (CljCore.stamp a t))) (CljCore.wsb m t)))))
+          (fn [x :- CljCore.Arity] True)
+          (fn [x :- CljCore.Entry] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbE m (Prod.snd (CljCore.stampE a x))) (CljCore.wsbE m x)))))
+          (fn [x :- CljCore.Catch] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbC m (Prod.snd (CljCore.stampC a x))) (CljCore.wsbC m x)))))
+          (fn [x :- (List CljCore.Tm)] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbL m (Prod.snd (CljCore.stampL a x))) (CljCore.wsbL m x)))))
+          (fn [x :- (List CljCore.Entry)] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbEs m (Prod.snd (CljCore.stampEs a x))) (CljCore.wsbEs m x)))))
+          (fn [x :- (List CljCore.Arity)] True)
+          (fn [x :- (List (List CljCore.Arity))] True)
+          (fn [x :- (List CljCore.Catch)] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbCs m (Prod.snd (CljCore.stampCs a x))) (CljCore.wsbCs m x)))))
+          (fn [x :- (Option CljCore.Tm)] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbO m (Prod.snd (CljCore.stampO a x))) (CljCore.wsbO m x)))))
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbPs m (Prod.snd (CljCore.stampPs a x))) (CljCore.wsbPs m x)))))
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] (forall [a :- Nat] (forall [m :- Nat] (= Bool (CljCore.wsbP m (Prod.snd (CljCore.stampP a x))) (CljCore.wsbP m x)))))))
+  (all_goals (try (intro)))
+  (all_goals (simp_all [CljCore.stamp CljCore.stampE CljCore.stampC CljCore.stampL CljCore.stampEs CljCore.stampCs CljCore.stampO CljCore.stampPs CljCore.stampP
+                        CljCore.wsb CljCore.wsbAr CljCore.wsbE CljCore.wsbC CljCore.wsbL CljCore.wsbEs CljCore.wsbArs CljCore.wsbGrp CljCore.wsbCs CljCore.wsbO CljCore.wsbPs CljCore.wsbP CljCore.wsb_stampFn CljCore.wsb_stampGrp])))
+
+(a/theorem CljCore.isVal_stampFn [a :- Nat, id :- Nat, self :- Bool, ars :- (List CljCore.Arity)]
+  (= Bool (CljCore.isVal (Prod.snd (CljCore.stampFn a id self ars))) true)
+  (simp [CljCore.stampFn])
+  (split)
+  (all_goals (simp [CljCore.isVal])))
+
+(a/theorem CljCore.isVal_stampGrp [a :- Nat, id :- Nat, fs :- (List (List CljCore.Arity)), i :- Nat]
+  (= Bool (CljCore.isVal (Prod.snd (CljCore.stampGrp a id fs i))) true)
+  (simp [CljCore.stampGrp])
+  (split)
+  (all_goals (simp [CljCore.isVal])))
+
+;; Stamping preserves valuehood.
+(a/theorem CljCore.isVal_stamp [t :- CljCore.Tm]
+  (forall [a :- Nat] (= Bool (CljCore.isVal (Prod.snd (CljCore.stamp a t))) (CljCore.isVal t)))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (forall [a :- Nat] (= Bool (CljCore.isVal (Prod.snd (CljCore.stamp a t))) (CljCore.isVal t))))
+          (fn [x :- CljCore.Arity] True)
+          (fn [x :- CljCore.Entry] (forall [a :- Nat] (= Bool (CljCore.isValE (Prod.snd (CljCore.stampE a x))) (CljCore.isValE x))))
+          (fn [x :- CljCore.Catch] True)
+          (fn [x :- (List CljCore.Tm)] (forall [a :- Nat] (= Bool (CljCore.isValL (Prod.snd (CljCore.stampL a x))) (CljCore.isValL x))))
+          (fn [x :- (List CljCore.Entry)] (forall [a :- Nat] (= Bool (CljCore.isValEs (Prod.snd (CljCore.stampEs a x))) (CljCore.isValEs x))))
+          (fn [x :- (List CljCore.Arity)] True)
+          (fn [x :- (List (List CljCore.Arity))] True)
+          (fn [x :- (List CljCore.Catch)] True)
+          (fn [x :- (Option CljCore.Tm)] True)
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] True)
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] True)))
+  (all_goals (try (intro)))
+  (all_goals (simp_all [CljCore.stamp CljCore.stampE CljCore.stampC CljCore.stampL CljCore.stampEs CljCore.stampCs CljCore.stampO CljCore.stampPs CljCore.stampP
+                        CljCore.isVal CljCore.isValE CljCore.isValL CljCore.isValEs
+                        CljCore.isVal_stampFn CljCore.isVal_stampGrp])))
+
+;; ---------------------------------------------------------------------------
+;; Instantiation.
+
+(a/theorem CljCore.erase_substAll [vs :- (List CljCore.Tm)]
+  (forall [t :- CljCore.Tm]
+    (= CljCore.Tm (CljCore.erase (CljCore.substAll vs t)) (CljCore.substAll (CljCore.eraseL vs) (CljCore.erase t))))
+  (induction vs)
+  (all_goals (intro t))
+  (all_goals (simp_all [CljCore.substAll CljCore.eraseL CljCore.erase_subst])))
+
+;; erase ∘ inst = subst: up to ids, instantiation is plain substitution.
+(a/theorem CljCore.erase_inst [a :- Nat, vs :- (List CljCore.Tm), b :- CljCore.Tm]
+  (= CljCore.Tm (CljCore.erase (Prod.snd (CljCore.inst a vs b))) (CljCore.substAll (CljCore.eraseL vs) (CljCore.erase b)))
+  (simp [CljCore.inst CljCore.erase_substAll CljCore.erase_stamp]))
+
+(a/theorem CljCore.erase_inst_subst [a :- Nat, vs :- (List CljCore.Tm), b :- CljCore.Tm]
+  (= CljCore.Tm (CljCore.erase (Prod.snd (CljCore.inst a vs b))) (CljCore.erase (CljCore.substAll vs b)))
+  (simp [CljCore.erase_inst CljCore.erase_substAll]))
+
+;; Instantiating a body scoped at m + |vs| with closed values leaves it scoped at m.
+(a/theorem CljCore.ws_subst0 [v :- CljCore.Tm, t :- CljCore.Tm, m :- Nat,
+                              hv :- (= Bool (CljCore.wsb 0 v) true), h :- (= Bool (CljCore.wsb (+ m 1) t) true)]
+  (= Bool (CljCore.wsb m (CljCore.subst 0 v t)) true)
+  (exact (CljCore.ws_subst v (CljCore.ws_closed v hv) t 0 m (Nat.zero_le m) h)))
+
+(a/theorem CljCore.ws_substAll [vs :- (List CljCore.Tm)]
+  (=> (= Bool (CljCore.wsbL 0 vs) true)
+      (forall [b :- CljCore.Tm] (forall [m :- Nat]
+        (=> (= Bool (CljCore.wsb (+ m (List.length CljCore.Tm vs)) b) true)
+            (= Bool (CljCore.wsb m (CljCore.substAll vs b)) true)))))
+  (induction vs)
+  (intro hvs b m hb)
+  (simp_all [CljCore.substAll])
+  (rename_i head tail ih)
+  (intro hvs b m hb)
+  (simp only [CljCore.substAll])
+  (simp only [CljCore.wsbL Bool.and_eq_true] at hvs)
+  (apply (ih (And.right hvs)))
+  (apply (CljCore.ws_subst0 head b (+ m (List.length CljCore.Tm tail)) (And.left hvs)))
+  (have e (= Nat (+ (+ m (List.length CljCore.Tm tail)) 1) (+ m (List.length CljCore.Tm (List.cons CljCore.Tm head tail)))))
+  (simp [List.length])
+  (rw [e])
+  (exact hb))
+
+(a/theorem CljCore.ws_inst [a :- Nat, vs :- (List CljCore.Tm), hvs :- (= Bool (CljCore.wsbL 0 vs) true),
+                            b :- CljCore.Tm, m :- Nat,
+                            hb :- (= Bool (CljCore.wsb (+ m (List.length CljCore.Tm vs)) b) true)]
+  (= Bool (CljCore.wsb m (Prod.snd (CljCore.inst a vs b))) true)
+  (simp only [CljCore.inst])
+  (apply (CljCore.ws_substAll vs hvs))
+  (rw [CljCore.wsb_stamp])
+  (exact hb))
+
