@@ -10,6 +10,8 @@
      simp → :simp-lemmas   unfold → :simp-unfold   csimp → :csimp   extern → :extern
      class → :classes (Lean.Class.classExtension identity)
      reducibility → :reducibility-status (name → Lean ReducibilityStatus string)
+     unification-hint → :unification-hints (Lean unificationHintExtension: a DiscrTree of the
+       hint declarations keyed by their patterns' left-hand sides, meta/add-unification-hint-entry)
      recursive → :recursive-defs, smart-unfolding → :smart-unfolding-defs
    plus :simp-priorities — {name → priority} for the @[simp] lemmas whose priority is NOT
    Lean's default (`@[simp low]` / `@[simp high]`). Priority is not decoration: `Bool.false_eq`
@@ -40,7 +42,8 @@
   "Attribute kind (NDJSON \"kind\") → the Env extension key its entries accumulate into."
   {"simp" :simp-lemmas, "unfold" :simp-unfold, "unfold-thms" :simp-unfold-thms,
    "extern" :extern, "csimp" :csimp, "impl" :implemented-by, "class" :classes,
-   "reducibility" :reducibility-status, "recursive" :recursive-defs, "smart-unfolding" :smart-unfolding-defs})
+   "reducibility" :reducibility-status, "recursive" :recursive-defs, "smart-unfolding" :smart-unfolding-defs,
+   "unification-hint" :unification-hints})
 
 (def default-simp-priority
   "Lean's `eval_prio default` — the priority every @[simp] lemma has unless it says otherwise.
@@ -203,6 +206,8 @@
                   [(cond
                      (= "simp" k) (-> (add-simp-entry e n prio origin)
                                       (simp-sources/mark-local-registration n))
+                     ;; Lean's unificationHintExtension: the hint enters the DiscrTree
+                     (= "unification-hint" k) (meta/add-unification-hint-entry e n)
                      (map-kinds k) (env/update-extension e ext-key {} assoc n target)
                      :else (env/update-extension e ext-key #{} conj n))
                    (update stats (if origin :simp-origins ext-key) (fnil inc 0))]

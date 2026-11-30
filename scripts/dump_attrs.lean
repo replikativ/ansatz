@@ -18,6 +18,7 @@
 --   {"kind":"extern","name":"Nat.add"}               -- @[extern] (externally implemented)
 --   {"kind":"impl","name":"f","target":"g"}          -- @[implemented_by] f g
 --   {"kind":"class","name":"BEq"}                    -- classExtension identity
+--   {"kind":"unification-hint","name":"hint…"}       -- a global @[unification_hint] declaration
 import Lean
 open Lean Meta Compiler
 
@@ -65,8 +66,16 @@ def dumpAttrs : CoreM Unit := do
     match entry with
     | .global e => emit "csimp" e.fromDeclName (some e.toDeclName)
     | .scoped _ _ => excludedCSimp.modify (· + 1)
+  -- Meta/UnificationHint.lean unificationHintExtension: the hint declaration of each global
+  -- @[unification_hint] entry, in module order (the order addImportedFn inserts them).
+  -- The consumer recomputes the DiscrTree keys from the declaration.
+  let excludedHints ← IO.mkRef (0 : Nat)
+  foldModuleEntries unificationHintExtension.ext fun entry => do
+    match entry with
+    | .global e => emit "unification-hint" e.val
+    | .scoped _ _ => excludedHints.modify (· + 1)
   let stderr ← IO.getStderr
-  stderr.putStrLn s!"dump_attrs: excluded scoped simp={← excludedSimp.get}, csimp={← excludedCSimp.get}"
+  stderr.putStrLn s!"dump_attrs: excluded scoped simp={← excludedSimp.get}, csimp={← excludedCSimp.get}, unification_hint={← excludedHints.get}"
   -- Class.lean:classExtension includes classes with no registered instances.
   -- Consume the raw imported class inventory, as for the global simp entries.
   foldModuleEntries classExtension fun entry => emit "class" entry.name
