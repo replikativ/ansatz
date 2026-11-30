@@ -1,0 +1,14 @@
+#!/bin/bash
+# The EPL-1.0 CljCore module (modules/clj-core): its tests, then the exact release bytes.
+set -euo pipefail
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root/modules/clj-core"
+
+echo "Running the CljCore module tests"
+clojure -J-Xmx1g -J-Xss16m -M:test
+
+echo "Building the CljCore jar and its release receipt"
+release_version="0.2.$(git rev-list HEAD --count)"
+clojure -J-Xmx384m -T:build prepare-release :version "\"$release_version\""
+unzip -Z1 target/ansatz-clj-core.jar

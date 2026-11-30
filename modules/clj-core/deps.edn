@@ -1,0 +1,25 @@
+;; Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;; The use and distribution terms for this software are covered by the
+;; Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;; which can be found in the file epl-v10.html at the root of this distribution.
+;; By using this software in any fashion, you are agreeing to be bound by
+;; the terms of this license.
+;; You must not remove this notice, or any other, from this software.
+
+;; CljCore, the EPL-1.0 module of Ansatz (see NOTICE). It depends on Ansatz (Apache-2.0);
+;; Ansatz never depends on it. Run from modules/clj-core after `clj -T:build javac` at the
+;; repository root.
+{:paths ["src" "resources"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.0"}
+        org.replikativ/ansatz {:local/root "../.."}}
+ :aliases
+ {;; the module's tests; the root `test` dir supplies the shared fixtures (ansatz.fixtures)
+  :test {:extra-paths ["test"]
+         :extra-deps {ansatz/root-test {:local/root "../../test"}
+                      io.github.cognitect-labs/test-runner {:git/tag "v0.5.1" :git/sha "dfb30dd"}
+                      metosin/malli {:mvn/version "0.16.4"}}
+         :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
+         :main-opts ["-m" "cognitect.test-runner" "-d" "test"]}
+  :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.6"}
+                 slipset/deps-deploy {:mvn/version "0.2.2"}}
+          :ns-default build}}}

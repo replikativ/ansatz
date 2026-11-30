@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root/modules/clj-core"
+[[ -f /home/circleci/clj-core-release/target/release.edn ]] || {
+  echo "The checked CljCore release workspace is missing" >&2
+  exit 1
+}
+mkdir -p target
+cp -a /home/circleci/clj-core-release/target/. target/
+release_version="0.2.$(git rev-list HEAD --count)"
+[[ "$release_version" =~ ^0\.2\.[0-9]+$ ]] || { echo "Invalid coordinated release version" >&2; exit 1; }
+# deploy-prepared verifies the version and the exact jar/POM hashes; it does not rebuild.
+clojure -J-Xmx384m -T:build deploy-prepared :version "\"$release_version\""

@@ -1,0 +1,24 @@
+Ansatz CljCore (org.replikativ/ansatz-clj-core)
+Copyright (c) 2026 Christian Weilbach
+
+This module is licensed under the Eclipse Public License 1.0. The full text is
+in the file epl-v10.html (as distributed with Clojure) and, in plain text, in
+the file LICENSE.
+
+It contains material derived from Clojure:
+
+  Clojure (https://github.com/clojure/clojure)
+  Copyright (c) Rich Hickey. All rights reserved.
+  Licensed under the Eclipse Public License 1.0
+
+  resources/ansatz/clj_core/prelude.edn is derived from clojure/core.clj
+  (Clojure 1.12.0), and the expansion of `loop` in
+  src/ansatz/clj_core/front.clj follows the clojure.core/loop macro of the
+  same file. Both files carry Clojure's copyright notice.
+
+This module depends on Ansatz (org.replikativ/ansatz), which is licensed
+separately under the Apache License, Version 2.0. Ansatz is not part of this
+distribution; it is obtained as a separate artifact.
+
+The source code of this module is available at
+https://github.com/replikativ/ansatz/tree/main/modules/clj-core

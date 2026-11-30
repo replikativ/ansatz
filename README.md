@@ -1007,6 +1007,12 @@ Apache License 2.0 — same as Lean 4. See [LICENSE](LICENSE).
 
 Copyright 2026 Christian Weilbach
 
+The optional module [`modules/clj-core`](modules/clj-core) (CljCore, artifact
+`org.replikativ/ansatz-clj-core`) contains material derived from Clojure and is licensed under
+the Eclipse Public License 1.0 (see its [LICENSE](modules/clj-core/LICENSE) and
+[NOTICE](modules/clj-core/NOTICE)). It depends on Ansatz; Ansatz does not depend on it, and the
+`org.replikativ/ansatz` jar contains none of it.
+
 ### CI test groups
 
 `bin/run-unittests 0` through `bin/run-unittests 3` run disjoint groups of all

@@ -53,6 +53,31 @@ jobs:
           paths:
             - lean-jvm-sdk-release
 
+  test-clj-core:
+    executor: tools/clojurecli
+    resource_class: medium
+    environment:
+      ANSATZ_STORE_DIR: /tmp/ansatz-ci-empty-stores
+    steps:
+      - attach_workspace:
+          at: /home/circleci
+      - run:
+          name: Check that Ansatz (Apache-2.0) does not depend on or ship the EPL CljCore module
+          command: ./bin/check-clj-core-isolation
+      - run:
+          name: Test the EPL-1.0 CljCore module and build its release bytes
+          command: ./bin/run-clj-core-checks
+          no_output_timeout: 10m
+      - run:
+          name: Retain the exact checked CljCore release bytes
+          command: |
+            mkdir -p /home/circleci/clj-core-release/target
+            cp -a modules/clj-core/target/. /home/circleci/clj-core-release/target/
+      - persist_to_workspace:
+          root: /home/circleci
+          paths:
+            - clj-core-release
+
   test-lean-jvm-native:
     executor: tools/clojurecli
     # Keep the native monitor's 2 GiB available-memory floor, alongside the JVM.
@@ -110,6 +135,16 @@ jobs:
           name: Deploy the exact checked optional SDK release to Clojars
           command: ./bin/deploy-lean-jvm-prepared
 
+  clj-core-deploy:
+    executor: tools/clojurecli
+    resource_class: medium
+    steps:
+      - attach_workspace:
+          at: /home/circleci
+      - run:
+          name: Deploy the exact checked EPL CljCore module release to Clojars
+          command: ./bin/deploy-clj-core-prepared
+
 workflows:
   build-test-and-deploy:
     jobs:
@@ -139,6 +174,10 @@ workflows:
           context: docker-deploy
           requires:
             - test-lean-jvm-sdk
+      - test-clj-core:
+          context: docker-deploy
+          requires:
+            - tools/build
       - tools/deploy:
           context:
             - clojars-deploy
@@ -151,6 +190,7 @@ workflows:
             - test-contracts
             - test-lean-jvm-sdk
             - test-lean-jvm-native
+            - test-clj-core
       - lean-jvm-deploy:
           context:
             - clojars-deploy
@@ -162,6 +202,16 @@ workflows:
             - tools/deploy
             - test-lean-jvm-sdk
             - test-lean-jvm-native
+      - clj-core-deploy:
+          context:
+            - clojars-deploy
+            - docker-deploy
+          filters:
+            branches:
+              only: main
+          requires:
+            - tools/deploy
+            - test-clj-core
       - tools/release:
           context:
             - github-token
@@ -172,3 +222,4 @@ workflows:
           requires:
             - tools/deploy
             - lean-jvm-deploy
+            - clj-core-deploy
