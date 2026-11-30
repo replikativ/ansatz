@@ -115,9 +115,8 @@
                              [f :- (=> Nat Nat), g :- (=> Nat Nat), P :- (=> Nat Prop), x :- Nat,
                               t :- (forall [y :- Nat] (= Nat (f y) (g y))), h :- (P (g x))]
                              (P (f x))
-                             ;; h becomes h' : P (f x); an fvar-headed hypothesis is no simp rule
-                             ;; here yet (a separate gap), so close with it explicitly
-                             (simp_all only [-t ← (t x)]) (exact h')))))
+                             ;; h becomes h' : P (f x), whose rule `P (f x) = True` closes the goal
+                             (simp_all only [-t ← (t x)])))))
   (testing "without the explicit term nothing relates g x back to f x"
     (is (fails-with? #"Proof incomplete|made no progress|no progress"
                      '(a/theorem simp-all-only-no-term
