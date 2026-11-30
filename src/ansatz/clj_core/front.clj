@@ -61,8 +61,10 @@
   (::outcome (ex-data e)))
 
 ;; ── Runtime representation ──────────────────────────────────────────────────────────────────
-;; [ctor-index field…] for inductives, [field…] for one-constructor types (Arity, Entry, Catch,
-;; Prod), an enumeration by its index (0 as nil), Option as nil / the value, lists as seqs.
+;; [ctor-index field…] for inductives, records for the structures of the term block (Arity,
+;; Entry, Catch: keyword fields :n :rest :body, :k :v, :sel :h), [field…] for other
+;; one-constructor types (Prod), an enumeration by its index (0 as nil), Option as nil / the
+;; value, lists as seqs.
 
 (defn enum [i] (when-not (zero? i) i))
 
@@ -92,9 +94,9 @@
 (defn lit [atom] [0 atom])
 (defn coll [k items] [1 k (tlist items)])
 (defn hmap [ord entries] [2 ord (tlist entries)])
-(defn entry [k v] [k v])
+(defn entry [k v] ((cc/record-ctor "CljCore.Entry") k v))
 (defn fnv [self? arities] [4 0 self? (tlist arities)])
-(defn arity [n rest? body] [n rest? body])
+(defn arity [n rest? body] ((cc/record-ctor "CljCore.Arity") n rest? body))
 (defn vref [g] [6 g])
 (defn tvar [i] [9 i])
 (defn app [f xs] [10 f (tlist xs)])
@@ -106,7 +108,7 @@
 (defn throw_ [e] [16 e])
 (defn try_ [b cs fin] [17 b (tlist cs) fin])
 (defn def_ [g e] [18 g e])
-(defn catch_ [sel h] [sel h])
+(defn catch_ [sel h] ((cc/record-ctor "CljCore.Catch") sel h))
 
 (def sel-all [0])
 (def sel-exception [1])

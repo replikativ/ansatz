@@ -3,8 +3,8 @@
    (design: doc/clj-core-design.md). This namespace installs the S1b layer:
 
    - types (resource ansatz/clj_core/types.edn): the L0 atoms, kinds, orders, error kinds and
-     catch selectors; the mutual block {Tm, Arity, Entry, Catch} (typed children, values are
-     terms, de Bruijn); PrimOp/PrimRes; the Host record with the jvm112 and js profiles; the
+     catch selectors; the mutual block {Tm, Arity, Entry, Catch} (one a/mutual: typed children,
+     values are terms, de Bruijn; the structure members are records at runtime); PrimOp/PrimRes; the Host record with the jvm112 and js profiles; the
      Oracle; VarCell/World/Heap/Config/Out/Result/Move;
    - syntax (resource ansatz/clj_core/syntax.edn): lift, subst, isVal, isData, WS, erase, the
      activation stamping `stamp` and `inst`, with their lemmas (kernel-checked).
@@ -25,40 +25,12 @@
    - one constructor level per `match` (gap G5, codegen of deep nested patterns)."
   (:require [ansatz.core :as a]
             [ansatz.config :as config]
-            [ansatz.inductive :as ind]
             [ansatz.kernel.env :as env]
             [ansatz.kernel.name :as name]
             [ansatz.codegen.decl :as decl]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.walk :as walk]))
-
-;; ── The mutual inductive block ──────────────────────────────────────────────────────────────
-;; Ansatz has the builder (ansatz.inductive/define-mutual-inductive) but, until the a/mutual
-;; surface for inductive/structure members lands (branch dsl/mutual-inductive-blocks), no
-;; a/-level form for a mutual block (gap G1). This one function is the switch point: a form
-;; `(mutual-inductive (inductive T [] ctor…) (structure R [] field…) …)` in the resources is
-;; routed here; with the surface, the forms become `(a/mutual (a/inductive …) (a/structure …))`.
-;; A structure member becomes a one-constructor `mk` type (no projections). The builder
-;; generates injectivity (`C.inj`/`C.injEq`) for every type of the block (gap G2, closed).
-
-(defn define-mutual-block!
-  "Define the mutual block `members` ((inductive T [] (ctor [f T]…)…) | (structure R [] (f T)…))
-   on the current env."
-  [members]
-  (let [specs (mapv (fn [[kind tname params & body]]
-                      (when (seq params)
-                        (throw (ex-info "clj-core: mutual blocks without parameters only" {:type tname})))
-                      (case kind
-                        inductive [(str tname)
-                                   (mapv (fn [c] (if (seq? c)
-                                                   [(first c) (vec (apply concat (rest c)))]
-                                                   [c []]))
-                                         body)]
-                        structure [(str tname) [['mk (vec (apply concat body))]]]))
-                    members)]
-    (ind/define-mutual-inductive (a/env) [] specs)
-    nil))
 
 ;; ── Reading and evaluating the resource forms ───────────────────────────────────────────────
 
@@ -92,7 +64,6 @@
 (defn- declared [form]
   (let [[h n] form]
     (case h
-      mutual-inductive (str (second (second form)))
       a/mutual (str (second (second form)))
       (str n))))
 
@@ -109,9 +80,7 @@
      (for [form forms
            :when (not (installed-const? (declared form)))]
        (let [t0 (System/nanoTime)]
-         (if (= 'mutual-inductive (first form))
-           (define-mutual-block! (rest form))
-           (eval (explicit-at form)))
+         (eval (explicit-at form))
          {:form (declared form) :ms (Math/round (/ (- (System/nanoTime) t0) 1e6))})))))
 
 (def resources ["ansatz/clj_core/types.edn" "ansatz/clj_core/syntax.edn"])
@@ -134,6 +103,13 @@
   :installed)
 
 ;; ── Runtime ─────────────────────────────────────────────────────────────────────────────────
+
+(defn record-ctor
+  "The positional constructor of a structure's runtime record (e.g. \"CljCore.Arity\": the
+   record CljCore$dot$Arity in the kernel namespace), defined by `install!`."
+  [tname]
+  (or (some-> (get @a/structure-registry tname) :ctor-sym find-var deref)
+      (throw (ex-info "clj-core: no runtime record" {:type tname}))))
 
 (defn core-fn
   "The compiled runtime function of a CljCore constant (e.g. \"CljCore.subst\")."

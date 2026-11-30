@@ -557,6 +557,7 @@ Under option (a), λK keeps its chains, and the bridge maps chains to lists.
   - Records that contain `Tm` (`Arity`, `Catch`, `Entry`) make a *mutual* block with `Tm`.
   - Ansatz defines mutual blocks through `ansatz.inductive/define-mutual-inductive`
     (`src/ansatz/inductive.clj:407`). I found no `a/inductive`-level surface for a mutual block.
+    (Since added: `a/mutual` over `a/inductive`/`a/structure` members, #493, which CljCore uses.)
   - The fallback for the records is nesting under `Prod`, e.g.
     `ars : List (Prod Nat (Prod Bool Tm))`. That needs no mutual block but reads worse in rendered
     rules.
@@ -637,8 +638,8 @@ minimum of 3 runs, all 23 constructors of §3.3):
 The mutual-records variant (M), as S1b implements it (`resources/ansatz/clj_core/types.edn`).
 
 ```clojure
-;; mutual block {Tm, Arity, Entry, Catch} (variant M, decided by the S1a spike, §3.1);
-;; defined through ansatz.inductive/define-mutual-inductive until the a/mutual surface lands (G1)
+;; mutual block {Tm, Arity, Entry, Catch} (variant M, decided by the S1a spike, §3.1): one
+;; (a/mutual (a/inductive CljCore.Tm …) (a/structure CljCore.Arity …) …), Lean's mutual … end
 
 (a/inductive CljCore.Tm []
   ;; values
@@ -1444,8 +1445,8 @@ Laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of sco
 
 | # | Gap | Status |
 |---|---|---|
-| G1 | No `a/`-level surface for a mutual inductive block (Lean's `mutual inductive … structure … end`); only the builder `ansatz.inductive/define-mutual-inductive` | **in progress** (branch `dsl/mutual-inductive-blocks`). S1b uses the builder behind one local function |
-| G2 | `define-mutual-inductive` does not derive `C.inj`/`C.injEq` | workaround: `a/derive-injectivity!` per type; belongs in G1's PR |
+| G1 | No `a/`-level surface for a mutual inductive block (Lean's `mutual inductive … structure … end`); only the builder `ansatz.inductive/define-mutual-inductive` | **closed** (#493). The term block is `(a/mutual (a/inductive Tm …) (a/structure Arity …) (a/structure Entry …) (a/structure Catch …))`: the structure members have their projections and run as records |
+| G2 | `define-mutual-inductive` does not derive `C.inj`/`C.injEq` | **closed** (#493) |
 | G3 | `induction` on a nested/mutual type fails (Lean also refuses); no `induction … using T.rec (motive_2 := …)` | workaround: `apply @T.rec` with all motives |
 | G4 | `simp`/`simp_all` could not discharge a side condition matched only by unfolding an earlier hypothesis | **fixed** in #490 |
 | G5 | A deep nested pattern over the 23-constructor `Tm` does not finish compiling to Clojure (codegen re-infers types per minor premise) | **in progress**. Workaround: one constructor level per `match` |
