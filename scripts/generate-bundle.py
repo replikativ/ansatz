@@ -220,7 +220,11 @@ def main():
     raw.mkdir()
     for role in ("init", "lex", "sizeof"):
         destination = raw / f"{role}.ndjson"
-        run([binary, *roots[role]], cwd=output, env=env, output=destination)
+        # The Init role is Init: it also exports the declarations of Init's unification hints
+        # (Init/Hints.lean; hygienic names no root list can spell). dump_attrs.lean emits their
+        # `unification-hint` attribute rows, selected by name like every companion row.
+        flags = ["--unification-hints"] if role == "init" else []
+        run([binary, *flags, *roots[role]], cwd=output, env=env, output=destination)
         with destination.open(encoding="utf-8") as stream:
             header = json.loads(next(stream))
         if header.get("meta", {}).get("lean") != recipe["lean"]:

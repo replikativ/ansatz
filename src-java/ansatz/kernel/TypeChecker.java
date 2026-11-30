@@ -1385,19 +1385,29 @@ public final class TypeChecker {
     /**
      * A unification hint `lhs =?= rhs` under constraints `cl[i] =?= cr[i]` (Lean
      * Meta/UnificationHint.lean decodeUnificationHint), with the hint's `nvars` binders as the
-     * loose bound variables of its patterns (the first binder is bvar nvars-1). `key` is the head
-     * constant of `lhs` (Lean keys the hint by `lhs` in a discrimination tree). Level-polymorphic
-     * hints are not compiled for this checker; the Meta-level unifier handles them.
+     * loose bound variables of its patterns (the first binder is bvar nvars-1). `name` is the
+     * hint's declaration. Level-polymorphic hints are not compiled for this checker; the
+     * Meta-level unifier handles them.
      */
     public static final class UnifHint {
-        final Name key;
+        final Name name;
         final int nvars;
         final Expr lhs, rhs;
         final Expr[] cl, cr;
 
-        public UnifHint(Name key, int nvars, Expr lhs, Expr rhs, Expr[] cl, Expr[] cr) {
-            this.key = key; this.nvars = nvars; this.lhs = lhs; this.rhs = rhs; this.cl = cl; this.cr = cr;
+        public UnifHint(Name name, int nvars, Expr lhs, Expr rhs, Expr[] cl, Expr[] cr) {
+            this.name = name; this.nvars = nvars; this.lhs = lhs; this.rhs = rhs; this.cl = cl; this.cr = cr;
         }
+    }
+
+    /**
+     * Lean Meta/UnificationHint.lean: the environment's hints are a discrimination tree keyed by
+     * each hint's left-hand side (`UnificationHints.discrTree`); `getMatch t` returns the
+     * candidates for `t`, in the tree's order (the meta layer implements it over Ansatz's
+     * DiscrTree).
+     */
+    public interface UnifHintIndex {
+        UnifHint[] getMatch(Expr t);
     }
 
     /**
@@ -1407,21 +1417,19 @@ public final class TypeChecker {
      * installs the environment's hints here (setUnifHints); the kernel's own checking has none,
      * as Lean's kernel has none.
      */
-    private UnifHint[] unifHints;
+    private UnifHintIndex unifHints;
     /** Lean runs the pattern match of a hint with `unificationHints := false`. */
     private boolean inHintPattern;
 
-    public void setUnifHints(UnifHint[] hints) {
-        this.unifHints = (hints == null || hints.length == 0) ? null : hints;
+    public void setUnifHints(UnifHintIndex hints) {
+        this.unifHints = hints;
         if (implicitArgChecker != null) implicitArgChecker.setUnifHints(hints);
     }
 
-    /** Lean tryUnificationHints t s: some hint keyed by t's head whose patterns unify with t and s. */
+    /** Lean tryUnificationHints t s: some candidate of the tree for t whose patterns unify with t and s. */
     private boolean tryUnificationHints(Expr t, Expr s) {
-        Expr head = Reducer.getAppFn(t);
-        if (head.tag != Expr.CONST) return false;
-        for (UnifHint h : unifHints) {
-            if (!h.key.equals(head.o0)) continue;
+        if (t.tag == Expr.MVAR) return false;
+        for (UnifHint h : unifHints.getMatch(t)) {
             if (tryUnificationHint(h, t, s)) return true;
         }
         return false;
@@ -1438,6 +1446,15 @@ public final class TypeChecker {
         Expr[] bind = new Expr[h.nvars];
         bindPattern(h, h.lhs, t, 0, bind);
         bindPattern(h, h.rhs, s, 0, bind);
+        // A variable only a constraint determines is bound from the constraint's other side once
+        // that side is bound (Lean assigns it when it unifies the constraint).
+        for (boolean progress = true; progress; ) {
+            progress = false;
+            for (int i = 0; i < h.cl.length; i++) {
+                progress |= bindConstraint(h, h.cl[i], h.cr[i], bind);
+                progress |= bindConstraint(h, h.cr[i], h.cl[i], bind);
+            }
+        }
         for (Expr b : bind) if (b == null) return false;
         Expr lhs = Reducer.instantiateRev(h.lhs, h.nvars, bind, 0);
         Expr rhs = Reducer.instantiateRev(h.rhs, h.nvars, bind, 0);
@@ -1453,6 +1470,35 @@ public final class TypeChecker {
                          Reducer.instantiateRev(h.cr[i], h.nvars, bind, 0))) return false;
         }
         return true;
+    }
+
+    /** Bind the variables of `p` against the instantiated `q` when every variable of `q` is bound. */
+    private static boolean bindConstraint(UnifHint h, Expr p, Expr q, Expr[] bind) {
+        if (!allBound(h, q, 0, bind) || allBound(h, p, 0, bind)) return false;
+        int before = 0;
+        for (Expr b : bind) if (b != null) before++;
+        bindPattern(h, p, Reducer.instantiateRev(q, h.nvars, bind, 0), 0, bind);
+        int after = 0;
+        for (Expr b : bind) if (b != null) after++;
+        return after > before;
+    }
+
+    private static boolean allBound(UnifHint h, Expr p, int depth, Expr[] bind) {
+        if (p.bvarRange() <= depth) return true;
+        switch (p.tag) {
+            case Expr.BVAR: {
+                long idx = p.longVal - depth;
+                return idx < 0 || idx >= h.nvars || bind[(int) (h.nvars - 1 - idx)] != null;
+            }
+            case Expr.APP:
+                return allBound(h, (Expr) p.o0, depth, bind) && allBound(h, (Expr) p.o1, depth, bind);
+            case Expr.LAM: case Expr.FORALL:
+                return allBound(h, (Expr) p.o1, depth, bind) && allBound(h, (Expr) p.o2, depth + 1, bind);
+            case Expr.MDATA:
+                return allBound(h, (Expr) p.o1, depth, bind);
+            default:
+                return false;
+        }
     }
 
     private static void bindPattern(UnifHint h, Expr p, Expr e, int depth, Expr[] bind) {

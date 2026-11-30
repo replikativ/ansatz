@@ -140,7 +140,7 @@
 (clojure.core/defn init!
   "Load an Ansatz environment and build the instance index.
 
-   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,257 Lean 4.36.0
+   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,258 Lean 4.36.0
    `Init` declarations) straight from the jar, in TRUST mode. Enough for ordinary
    verified `defn`/`theorem` over Nat/List/Bool with no store to build. Also via
    the name \"medium\".
@@ -181,6 +181,12 @@
         loaded (cond-> loaded
                  (not-any? #(= "reducibility" (first %)) tuples)
                  (env/with-extension :reducibility-legacy true))
+        ;; LEGACY: an attribute corpus exported before `unification-hint` rows (a store imported
+        ;; before them) has none of Lean's unification hints; Init's is entered from code
+        ;; (meta/with-legacy-init-hint). Otherwise the hints are the corpus's, as in Lean.
+        loaded (cond-> loaded
+                 (not-any? #(= "unification-hint" (first %)) tuples)
+                 meta/with-legacy-init-hint)
         bundled (when-not derived
                   ((requiring-resolve 'ansatz.tactic.instance/load-bundled-instances) {:present? present?}))
         index (if derived

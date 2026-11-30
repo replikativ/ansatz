@@ -154,7 +154,7 @@ The shipped manifest is schema 2 (`ansatz-bundle/2`, `:bundle/status :generated`
 six resources were generated together by `scripts/generate-bundle.py` from Lean 4.36.0
 and lean4export `df81913` (tag `v4.36.0-rc1`, built on the 4.36.0 release), and the manifest
 records the producer, the captured generation inputs and the companion dumpers. The Init role
-holds 7,257 declarations. Schema 2 was promoted in #230 with a Lean 4.33.1 cohort (6,619 Init
+holds 7,258 declarations. Schema 2 was promoted in #230 with a Lean 4.33.1 cohort (6,619 Init
 declarations), replacing the earlier schema-1 byte inventory of Lean 4.29.0-rc2 exports; the
 reader accepts exactly the Lean producer it ships with, so a jar and its bundle move together. Hash agreement does not establish proof validity,
 authenticity, or frontend compatibility. The former individual regeneration scripts fail
