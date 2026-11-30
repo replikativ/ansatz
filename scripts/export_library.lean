@@ -15,6 +15,7 @@
 -- else they reach that upstream's filter left out).
 import Export
 open Lean Meta
+open Std (HashMap)
 
 /-- Meta/UnificationHint.lean unificationHintExtension: the declarations of the imported global
 `@[unification_hint]` entries, in module order (as scripts/export_bundle_equations.lean and
@@ -27,11 +28,26 @@ def unificationHintRoots (env : Environment) : Array Name := Id.run do
         names := names.push e.val
   return names
 
+/-- `--<key>=<n>` among the options, if given. -/
+def natOption (opts : List String) (key : String) : Option Nat :=
+  opts.findSome? fun o =>
+    if o.startsWith s!"--{key}=" then (toString (o.drop (key.length + 3))).toNat? else none
+
 def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let (opts, args) := args.partition (fun s => s.startsWith "--" && s.length ≥ 3)
   let hints := opts.contains "--unification-hints"
-  let opts := opts.filter (· != "--unification-hints")
+  -- `--expr-capacity=<n>` / `--name-capacity=<n>`: pre-size the exporter's visited-expression and
+  -- visited-name maps (upstream: 10M and 200k). Performance only: an index is the map's SIZE at
+  -- insertion (Export.lean getIdx), so the output does not depend on the capacity. For Mathlib
+  -- (~107M expressions) the upstream map is rehashed at 12.6M, 25M, 50M and 100M entries, and a
+  -- rehash hashes every key; an imported Expr lives in its module's mmapped .olean, so once those
+  -- pages are evicted (a machine without ~6 GB to spare for them) each rehash faults the whole
+  -- library back in at random — hours instead of minutes.
+  let exprCap := natOption opts "expr-capacity"
+  let nameCap := natOption opts "name-capacity"
+  let opts := opts.filter fun o => o != "--unification-hints" &&
+    !o.startsWith "--expr-capacity=" && !o.startsWith "--name-capacity="
   -- upstream Main.lean from here on, plus the hint roots after its constants
   let (imports, constants) := args.span (· != "--")
   let imports := imports.toArray.map fun mod => { module := Syntax.decodeNameLit ("`" ++ mod) |>.get! }
@@ -40,7 +56,15 @@ def main (args : List String) : IO Unit := do
     | some cs => cs.map fun c => Syntax.decodeNameLit ("`" ++ c) |>.get!
     | none    => env.constants.toList.map Prod.fst |>.filter (!·.isInternal)
   let constants := if hints then constants ++ (unificationHintRoots env).toList else constants
-  M.run env do
+  -- M.run with the upstream State defaults, apart from the requested capacities
+  let init : _root_.State := {}
+  let init := match exprCap with
+    | some n => { init with visitedExprs := HashMap.emptyWithCapacity n }
+    | none => init
+  let init := match nameCap with
+    | some n => { init with visitedNames := HashMap.emptyWithCapacity n |>.insert .anonymous 0 }
+    | none => init
+  StateT.run' (s := init) <| ReaderT.run (r := { env }) do
     let _ ← initState env opts
     dumpMetadata
     for c in constants do

@@ -119,7 +119,10 @@ else
     # tmp + mv: a killed export must not leave a truncated file the "already exists" check reuses
     # --unification-hints: upstream's export, byte for byte, followed by the declarations of the
     # imported global @[unification_hint]s (hygienic names upstream filters; see export_library.lean)
-    lake env "$EXPORTER" --export-mdata --unification-hints Mathlib > "$NDJSON.partial"
+    # --expr/name-capacity: pre-sized maps, no rehash of ~100M imported Exprs (performance only;
+    # without them the export thrashes on a machine that cannot keep the .oleans resident)
+    lake env "$EXPORTER" --export-mdata --unification-hints \
+        --expr-capacity=120000000 --name-capacity=6000000 Mathlib > "$NDJSON.partial"
     mv "$NDJSON.partial" "$NDJSON"
     echo "    Exported: $(du -h "$NDJSON" | cut -f1)"
 fi
