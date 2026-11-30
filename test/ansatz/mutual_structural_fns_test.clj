@@ -145,3 +145,39 @@
            (ansatz.core/defn ^:private ms-priv-t [t :- MsTree] Nat (match t (MsTree.leaf) 1 (MsTree.node u f) (ms-priv-f f)))
            (ansatz.core/defn ms-priv-f [f :- MsForest] Nat (match f (MsForest.nil) 0 (MsForest.cons t g) (ms-priv-t t)))))
     (is (:private (meta (resolve 'ansatz.mutual-structural-fns-test/ms-priv-t))))))
+
+(deftest functions-over-one-type-share-a-packed-motive
+  ;; Lean Structural (BRecOn.lean mkBRecOnConst/mkBRecOnApp, Meta/PProdN.lean): the functions of a
+  ;; block over the same type share that type's motive, the PProd of theirs; each is its
+  ;; component of the brecOn (Lean: `fun x => (T.brecOn x fun t f => ⟨ev._f t f, od._f t f⟩).1`)
+  (testing "two functions over Nat"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-ev [n :- Nat] Bool (match n 0 true (Nat.succ k) (ms-od k)))
+           (ansatz.core/defn ms-od [n :- Nat] Bool (match n 0 false (Nat.succ k) (ms-ev k)))))
+    (is (re-find #"PProd" (e/->string (.value (ci "ms-ev")))))
+    (run '(ansatz.core/theorem ms-ev-10 [] (= Bool (ms-ev 10) true) (rfl)))
+    (is (some? (ci "ms-ev-10")))
+    (is (some? (ci "ms-od.eq_2")))
+    (run '(ansatz.core/theorem ms-od-succ [k :- Nat] (= Bool (ms-od (+ k 1)) (ms-ev k)) (simp [ms-od])))
+    (is (some? (ci "ms-od-succ")))
+    (is (= [true false] [((resolve 'ansatz.mutual-structural-fns-test/ms-ev) 10)
+                         ((resolve 'ansatz.mutual-structural-fns-test/ms-od) 10)])))
+  (testing "three functions over Nat (PProd nested to the right)"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-a3 [n :- Nat] Nat (match n 0 0 (Nat.succ k) (+ (ms-b3 k) 1)))
+           (ansatz.core/defn ms-b3 [n :- Nat] Nat (match n 0 1 (Nat.succ k) (+ (ms-c3 k) 1)))
+           (ansatz.core/defn ms-c3 [n :- Nat] Nat (match n 0 2 (Nat.succ k) (+ (ms-a3 k) 1)))))
+    (run '(ansatz.core/theorem ms-a3-5 [] (= Nat (ms-a3 5) 7) (rfl)))
+    (is (some? (ci "ms-a3-5")))
+    (is (= 7 ((resolve 'ansatz.mutual-structural-fns-test/ms-a3) 5))))
+  (testing "two functions over one type of a mutual group, one over the other"
+    (run '(ansatz.core/mutual
+           (ansatz.core/defn ms-tl [t :- MsTree] Nat
+             (match t (MsTree.leaf) 1 (MsTree.node u f) (+ (ms-tr u) (ms-fl f))))
+           (ansatz.core/defn ms-tr [t :- MsTree] Nat
+             (match t (MsTree.leaf) 2 (MsTree.node u f) (+ (ms-tl u) (ms-fl f))))
+           (ansatz.core/defn ms-fl [f :- MsForest] Nat
+             (match f (MsForest.nil) 0 (MsForest.cons t g) (+ (ms-tl t) (ms-fl g))))))
+    (is (re-find #"MsTree\.brecOn" (e/->string (.value (ci "ms-tr")))))
+    (run '(ansatz.core/theorem ms-tl-v [] (= Nat (ms-tl (MsTree.node MsTree.leaf (MsForest.cons MsTree.leaf MsForest.nil))) 3) (rfl)))
+    (is (some? (ci "ms-tl-v")))))

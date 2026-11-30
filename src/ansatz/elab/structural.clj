@@ -134,8 +134,9 @@
 
 (defn- replace-rec-apps*
   "Lean replaceRecApps over the functions of a block: `selves` maps each function's temporary
-   local to {:rec-pos :index-positions :arity :fixed-args :motive}; a call is read from `below`
-   at the callee's motive."
+   local to {:rec-pos :index-positions :arity :fixed-args :motive :proj}; a call is read from
+   `below` at the callee's motive, and `:proj` (when present) selects the callee's component of
+   a packed motive (BRecOn.lean toBelow's search through the PProdN packing)."
   [ctx environment selves below expr]
   (binding [*motives* (into *motives* (map :motive (vals selves)))]
     (letfn [(loop-expr [below expr]
@@ -144,7 +145,7 @@
                 (case (e/tag expr)
                   :app
                   (let [[head args] (e/get-app-fn-args expr)]
-                    (if-let [{:keys [rec-pos index-positions arity fixed-args motive]}
+                    (if-let [{:keys [rec-pos index-positions arity fixed-args motive proj]}
                              (and (e/fvar? head) (get selves (e/fvar-id head)))]
                       (let [arg (nth args rec-pos nil)
                             _ (when-not (and arg (<= arity (count args)))
@@ -162,7 +163,7 @@
                           (when-not (tc/is-def-eq @ctx (nth args i) fixed)
                             (throw (ex-info "Recursive call changes an inductive parameter"
                                             {:kind :non-structural-recursion :position i}))))
-                        (u/app value
+                        (u/app (if proj (proj value) value)
                                (mapv #(loop-expr below %)
                                      (concat (keep-indexed (fn [i x]
                                                              (when (and (not= i rec-pos)
@@ -299,6 +300,25 @@
     (name/mk-str (nth all j) suffix)
     (name/mk-str (first all) (str suffix "_" (inc (- j (count all)))))))
 
+(defn- pprod-n
+  "Meta/PProdN.lean pack/mk/proj over `lvl`, the level of every component: `t₁ ×' (t₂ ×' t₃)`
+   with no trailing unit (the identity for one component), `And`/`And.intro` when `lvl` is 0."
+  [lvl]
+  (let [prop? (ansatz.kernel.level/level-zero? lvl)
+        [ty ctor nm] (if prop? ["And" "And.intro" "And"] ["PProd" "PProd.mk" "PProd"])
+        lvls (if prop? [] [lvl lvl])]
+    {:pack (fn pack [ts]
+             (if (= 1 (count ts)) (first ts)
+                 (u/app (u/const' ty lvls) [(first ts) (pack (rest ts))])))
+     :mk (fn mk [ts xs]
+           (if (= 1 (count xs)) (first xs)
+               (let [rest-t (reduce (fn [acc t] (u/app (u/const' ty lvls) [t acc]))
+                                    (last ts) (reverse (butlast (rest ts))))]
+                 (u/app (u/const' ctor lvls) [(first ts) rest-t (first xs) (mk (rest ts) (rest xs))]))))
+     :proj (fn [n i x]
+             (let [x (nth (iterate #(e/proj (name/from-string nm) 1 %) x) i)]
+               (if (< (inc i) n) (e/proj (name/from-string nm) 0 x) x)))}))
+
 (defn compile-mutual-recursive-match
   "Lean Structural (mutual): compile the functions of a mutual block, each structurally
    recursive on one argument whose type is a type (or nested auxiliary) of one inductive
@@ -353,15 +373,28 @@
         {:keys [all params levels majors]} block
         n-motives (count majors)
         js (mapv #(motive-of block %) opened)
-        _ (when-not (= (count js) (count (distinct js)))
-            (throw (ex-info "Two functions of a mutual block recurse over the same type (not supported)"
-                            {:kind :non-structural-recursion})))
         motive-bodies (mapv (fn [{:keys [varying result-type]}] (u/mk-forall-fvars ctx varying result-type)) opened)
         motive-level (u/get-level ctx (first motive-bodies))
         _ (when-not (every? #(tc/is-def-eq @ctx (e/sort' motive-level) (e/sort' (u/get-level ctx %))) motive-bodies)
             (throw (ex-info "The functions of a mutual block must return types of one universe"
                             {:kind :non-structural-recursion})))
-        own-motive (into {} (map (fn [j f mb] [j (u/mk-lambda-fvars ctx [(:arg f)] mb)]) js opened motive-bodies))
+        ;; Lean Structural Positions: the functions recursing over one type share its motive,
+        ;; the PProdN packing of their motives (BRecOn.lean mkBRecOnConst, packLambdas); a
+        ;; function is its component of the brecOn (mkBRecOnApp, PProdN.proj)
+        groups (reduce (fn [g [i j]] (update g j (fnil conj []) i)) (sorted-map) (map-indexed vector js))
+        packing (pprod-n motive-level)
+        _ (when (and (some #(< 1 (count %)) (vals groups))
+                     (not (tc/is-def-eq @ctx (e/sort' motive-level)
+                                        (u/infer-type ctx ((:pack packing) [(first motive-bodies) (first motive-bodies)])))))
+            (throw (ex-info (str "failed to infer structural recursion: brecOn is type incorrect: the motive "
+                                 "packing the functions over one type lives in a larger universe than "
+                                 "their codomain (Lean packs them with PProd)")
+                            {:kind :non-structural-recursion :level motive-level})))
+        fn-motives (mapv (fn [f mb] (u/mk-lambda-fvars ctx [(:arg f)] mb)) opened motive-bodies)
+        own-motive (into {} (map (fn [[j is]]
+                                   (let [x (u/local-decl ctx "x" (:arg-type (nth opened (first is))))]
+                                     [j (u/mk-lambda-fvars ctx [x] ((:pack packing) (mapv #(u/beta (fn-motives %) [x]) is)))]))
+                                 groups))
         brec-head (fn [j] (u/app (e/const' (block-name all j "brecOn") (into [motive-level] levels)) params))
         prop? (ansatz.kernel.level/level-zero? motive-level)
         unit (if prop? (u/const' "True" []) (u/const' "PUnit" [motive-level]))
@@ -370,18 +403,29 @@
         motives (mapv (fn [j t] (or (own-motive j)
                                     (let [[ys _] (u/forall-telescope ctx t)] (u/mk-lambda-fvars ctx ys unit))))
                       (range n-motives) motive-types)
-        selves (into {} (map (fn [j f] [(:self-id f) {:rec-pos (:rec-pos f) :index-positions [] :arity (:arity f)
-                                                      :fixed-args {} :motive (nth motives j)}])
-                             js opened))
+        position (fn [i] (let [is (get groups (nth js i))] [(count is) (.indexOf ^java.util.List is i)]))
+        selves (into {} (map-indexed
+                         (fn [i f]
+                           (let [[n k] (position i)]
+                             [(:self-id f) (cond-> {:rec-pos (:rec-pos f) :index-positions [] :arity (:arity f)
+                                                    :fixed-args {} :motive (nth motives (nth js i))}
+                                             (< 1 n) (assoc :proj #((:proj packing) n k %)))]))
+                         opened))
         own-functional*
         (fn [selves]
-          (into {} (map (fn [j f]
-                          (let [below-type (u/app (e/const' (block-name all j "below") (into [motive-level] levels))
-                                                  (concat params motives [(:arg f)]))
-                                below (u/local-decl ctx "below" below-type)
-                                transformed (replace-rec-apps* ctx environment selves below (:body f))]
-                            [j (u/mk-lambda-fvars ctx (into [(:arg f) below] (:varying f)) transformed)]))
-                        js opened)))
+          (let [below-of (fn [j x] (u/local-decl ctx "below" (u/app (e/const' (block-name all j "below") (into [motive-level] levels))
+                                                                    (concat params motives [x]))))
+                fn-functional (fn [j f]
+                                (let [below (below-of j (:arg f))
+                                      transformed (replace-rec-apps* ctx environment selves below (:body f))]
+                                  (u/mk-lambda-fvars ctx (into [(:arg f) below] (:varying f)) transformed)))]
+            (into {} (map (fn [[j is]]
+                            (let [x (u/local-decl ctx "x" (:arg-type (nth opened (first is))))
+                                  below (below-of j x)]
+                              [j (u/mk-lambda-fvars ctx [x below]
+                                                    ((:mk packing) (mapv #(u/beta (fn-motives %) [x]) is)
+                                                                   (mapv #(u/beta (fn-functional j (nth opened %)) [x below]) is)))]))
+                          groups))))
         own-functional (binding [*motives* (set motives)] (own-functional* selves))
         f-types (let [f0 (first opened)
                       [fs _] (u/forall-telescope ctx (u/infer-type ctx (u/app (brec-head (first js))
@@ -394,8 +438,10 @@
                                   (u/mk-lambda-fvars ctx ys (if prop? (u/const' "True.intro" [])
                                                                 (u/const' "PUnit.unit" [motive-level]))))))
                           (range n-motives) f-types)]
-    (mapv (fn [j f]
-            (u/mk-lambda-fvars ctx (:xs f)
-                               (u/app (u/app (brec-head j) (concat motives [(:arg f)] functionals))
-                                      (:varying f))))
-          js opened)))
+    (vec (map-indexed
+          (fn [i f]
+            (let [[n k] (position i)]
+              (u/mk-lambda-fvars ctx (:xs f)
+                                 (u/app ((:proj packing) n k (u/app (brec-head (nth js i)) (concat motives [(:arg f)] functionals)))
+                                        (:varying f)))))
+          opened))))
