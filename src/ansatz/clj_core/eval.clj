@@ -73,10 +73,10 @@
   50000000)
 
 (defn prelude-forms
-  "The prelude's forms (resource ansatz/clj_core/prelude.clj), read in clojure.core."
+  "The prelude's forms (resource ansatz/clj_core/prelude.edn), read in clojure.core."
   []
   (binding [*ns* (find-ns 'clojure.core) *read-eval* false]
-    (cc/read-forms "ansatz/clj_core/prelude.clj")))
+    (cc/read-forms "ansatz/clj_core/prelude.edn")))
 
 (defn- prelude-names [forms]
   (into #{} (keep (fn [f] (when (and (seq? f) ('#{defn def} (first f))) (second f)))) forms))

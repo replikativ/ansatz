@@ -745,9 +745,17 @@
                              _ r)
     _ r))
 
+;; keywords are not interned on cljs: (identical? :a :a) is false there (QUIRKS, :ident/*)
+(a/defn CljCore.isKwTm [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.lit x) (match x (CljCore.Atom.kw n u) true _ false) _ false))
+
+(a/defn CljCore.anyKw [xs :- (List CljCore.Tm)] Bool
+  (match xs (List.nil) false (List.cons x r) (Bool.or (CljCore.isKwTm x) (CljCore.anyKw r))))
+
 (a/defn CljCore.primsJsOn [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match op
     (CljCore.PrimOp.cons) (CljCore.asList (CljCore.primsJvm op xs))
+    (CljCore.PrimOp.identical) (match (CljCore.anyKw xs) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))
     _ (CljCore.primsJvm op xs)))
 
 (a/defn CljCore.primsJs [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes

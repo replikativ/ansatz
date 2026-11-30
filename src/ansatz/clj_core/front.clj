@@ -9,7 +9,7 @@
      Java interop, here a no-claim primitive).
    - Symbols resolve to locals (de Bruijn: the innermost binder is index 0), to the namespace's
      vars (interned when their `def` is analyzed, as the compiler does), or to clojure.core vars
-     the prelude defines (resource ansatz/clj_core/prelude.clj). A call of a core function at an
+     the prelude defines (resource ansatz/clj_core/prelude.edn). A call of a core function at an
      arity where its JVM `:inline` applies becomes the primitive.
    - `loop*` binds its locals with `let*`, then calls a self-recursive function on them; a
      `recur` is a call of the innermost loop's or fn arity's own function, a variadic rest passed
@@ -34,8 +34,23 @@
 
 ;; ── Outcomes ────────────────────────────────────────────────────────────────────────────────
 
-(defn reject! [msg & [form]]
+(def ^:dynamic *js*
+  "Translating for a js host: cljs warns where the JVM compiler rejects, except for the checks
+   `reject-shared!` marks (recur, inline arity, calling nil), so a JVM-only rejection is no
+   claim there."
+  false)
+
+(defn reject-shared!
+  "A static rejection the JVM compiler and the cljs analyzer share."
+  [msg & [form]]
   (throw (ex-info (str "rejected: " msg) {::outcome {:rejected msg} :form form})))
+
+(defn reject!
+  "A static rejection of the JVM compiler; no claim on a js host (cljs may only warn)."
+  [msg & [form]]
+  (if *js*
+    (throw (ex-info (str "no claim: cljs: " msg) {::outcome {:no-claim (str "cljs may only warn: " msg)} :form form}))
+    (reject-shared! msg form)))
 
 (defn no-claim! [msg & [form]]
   (throw (ex-info (str "no claim: " msg) {::outcome {:no-claim msg} :form form})))
@@ -397,11 +412,11 @@
 (defn- tr-recur [env form]
   (let [{:keys [self n used]} (:recur env)]
     (when (or (not (:tail? env)) (nil? (:recur env)))
-      (reject! "Can only recur from tail position" form))
-    (when (:try? env) (reject! "Cannot recur across try" form))
+      (reject-shared! "Can only recur from tail position" form))
+    (when (:try? env) (reject-shared! "Cannot recur across try" form))
     (let [args (rest form)]
       (when (not= n (count args))
-        (reject! (format "Mismatched argument count to recur, expected: %d args, got: %d" n (count args)) form))
+        (reject-shared! (format "Mismatched argument count to recur, expected: %d args, got: %d" n (count args)) form))
       (reset! used true)
       (app (tvar (local-index env self)) (map #(tr-form (non-tail env) %) args)))))
 
@@ -416,17 +431,21 @@
     (when (> (count fixed) 20) (reject! "Can't specify more than 20 params" form))
     {:params (vec fixed) :rest rest-sym}))
 
-(defn- check-arities [form ars]
+(defn- check-arities
+  "The JVM compiler's checks on fn* arities. cljs only warns about them (and then emits what
+   it emits), so on the js hosts a violation is no claim."
+  [env form ars]
   (let [variadic (filter :rest ars)
-        fixed (remove :rest ars)]
-    (when (> (count variadic) 1) (reject! "Can't have more than 1 variadic overload" form))
+        fixed (remove :rest ars)
+        fail! (fn [msg] (reject! msg form))]
+    (when (> (count variadic) 1) (fail! "Can't have more than 1 variadic overload"))
     (when (not= (count fixed) (count (distinct (map #(count (:params %)) fixed))))
-      (reject! "Can't have 2 overloads with same arity" form))
+      (fail! "Can't have 2 overloads with same arity"))
     (when-let [v (first variadic)]
       (when (some #(> (count (:params %)) (count (:params v))) fixed)
-        (reject! "Can't have fixed arity function with more params than variadic function" form)))))
+        (fail! "Can't have fixed arity function with more params than variadic function")))))
 
-(defn- parse-fn* [form]
+(defn- parse-fn* [env form]
   (let [[_ & more] form
         self (when (symbol? (first more)) (first more))
         more (if self (rest more) more)
@@ -435,7 +454,7 @@
                     (when-not (seq? a) (reject! "fn*: arity is not a list" form))
                     (assoc (parse-params form (first a)) :body (rest a)))
                   arities)]
-    (check-arities form ars)
+    (check-arities env form ars)
     {:self self :arities ars}))
 
 (defn- tr-arity
@@ -447,7 +466,7 @@
     (arity (count params) (boolean rest) body-tm)))
 
 (defn- tr-fn [env form]
-  (let [{:keys [self arities]} (parse-fn* form)]
+  (let [{:keys [self arities]} (parse-fn* env form)]
     (fnv (boolean self) (map #(tr-arity env (if self [self] []) %) arities))))
 
 (defn- tr-letfn [env form]
@@ -461,7 +480,7 @@
                                 (if-let [x (and (seq? f) (not= 'fn* (first f)) (expand-1 env f))] (recur x) f))]
                         (when-not (and (seq? f) (= 'fn* (first f)))
                           (no-claim! "a letfn* binding that is not a fn" form))
-                        (let [{:keys [self arities]} (parse-fn* f)]
+                        (let [{:keys [self arities]} (parse-fn* env f)]
                           (when (and self (not= self s)) (no-claim! "a letfn fn with another self name" form))
                           arities)))
                     pairs)
@@ -569,7 +588,7 @@
       (when (or (nil? (:inline-arities m)) ((:inline-arities m) n))
         (try (apply inl args)
              (catch clojure.lang.ArityException e
-               (reject! (str "Wrong number of args (" n ") passed to: clojure.core/" sym "--inliner") args)))
+               (reject-shared! (str "Wrong number of args (" n ") passed to: clojure.core/" sym "--inliner") args)))
         (let [spec (get inline-prims sym)
               targs (mapv #(tr-form (non-tail env) %) args)]
           (cond
@@ -600,7 +619,7 @@
 (defn- tr-call [env form]
   (let [[f & args] form]
     (cond
-      (nil? f) (reject! "Can't call nil" form)
+      (nil? f) (reject-shared! "Can't call nil" form)
       (and (symbol? f) (nil? (local-index env f)))
       (let [g (resolve-global env f)]
         (or (when-let [v (:var g)] (inline-call env v (:core g) args))
@@ -676,7 +695,7 @@
   (let [defs (atom [])
         env (assoc env :defs defs :locals [] :recur nil :tail? false :try? false)]
     (try
-      {:tm (tr-form env form) :defs (vec (distinct @defs))}
+      {:tm (binding [*js* (js? env)] (tr-form env form)) :defs (vec (distinct @defs))}
       (catch clojure.lang.ExceptionInfo e
         (or (outcome-of e) (throw e)))
       (catch StackOverflowError _

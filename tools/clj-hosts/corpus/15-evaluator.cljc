@@ -30,7 +30,8 @@
 {:id :ev/fixed-preferred :form (let [f (fn ([x] [:fixed x]) ([x & r] [:var x r]))] [(f 1) (f 1 2)])}
 {:id :ev/variadic-zero-fixed :form (let [f (fn ([] :none) ([& r] [:var r]))] [(f) (f 1)])}
 {:id :ev/fixed-above-variadic :form (fn ([x y] 1) ([x & r] 2))}
-{:id :ev/two-variadic :form (fn ([& a] 1) ([x & r] 2))}
+{:id :ev/two-variadic :form #?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)
+ :note "cljs only warns, then emits a switch with two default clauses: node refuses the whole namespace, so the cljs form is a placeholder"}
 {:id :ev/same-arity :form (fn ([x] 1) ([y] 2))}
 {:id :ev/apply-0 :form (apply + [])}
 {:id :ev/apply-1 :form (apply + 1 [])}
