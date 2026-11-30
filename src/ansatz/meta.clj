@@ -515,7 +515,12 @@
           (if (> (count fvars) (count args))
             expr
             (let [pending (go (e/mvar mvar-id-pending))]
-              (if (contains-unsolved-expr-mvar? mctx pending)
+              ;; Lean instantiateMVars: `if newVal.hasExprMVar then` keep the delayed
+              ;; application. `pending` is already instantiated, so any expression mvar
+              ;; left in it is unsolved; the O(1) flag decides, where re-zonking it
+              ;; (contains-unsolved-expr-mvar?) with a fresh cache re-entered every
+              ;; nested delayed assignment: exponential in their nesting depth.
+              (if (.hasExprMVar ^ansatz.kernel.Expr pending)
                 expr
                 (let [fvar-ids (mapv fvar-id-from-expr fvars)]
                   (if (every? some? fvar-ids)
@@ -628,7 +633,10 @@
                                      ;; occurrences), so a later solution
                                      ;; mentioning these fvars would leak them
                                      ;; outside their binder.
-                                       (if (contains-unsolved-expr-mvar? mctx x)
+                                     ;; `x` is instantiated: the O(1) flag says
+                                     ;; whether an unsolved mvar remains (see
+                                     ;; try-expand-delayed).
+                                       (if (.hasExprMVar ^ansatz.kernel.Expr x)
                                          (if (identical? x (e/mdata-expr expr))
                                            expr
                                            (e/mdata (e/mdata-data expr) x))
@@ -648,20 +656,10 @@
       (go expr))))
 
 (defn has-expr-mvar?
-  "Cheap syntactic check with early exit: does `expr` contain any expression
-   metavariable node? (Expr flags do not track mvars, so this is a walk.)"
-  [expr]
-  (case (e/tag expr)
-    :mvar true
-    :app (or (has-expr-mvar? (e/app-fn expr)) (has-expr-mvar? (e/app-arg expr)))
-    :lam (or (has-expr-mvar? (e/lam-type expr)) (has-expr-mvar? (e/lam-body expr)))
-    :forall (or (has-expr-mvar? (e/forall-type expr)) (has-expr-mvar? (e/forall-body expr)))
-    :let (or (has-expr-mvar? (e/let-type expr))
-             (has-expr-mvar? (e/let-value expr))
-             (has-expr-mvar? (e/let-body expr)))
-    :mdata (has-expr-mvar? (e/mdata-expr expr))
-    :proj (has-expr-mvar? (e/proj-struct expr))
-    false))
+  "Does `expr` contain an expression metavariable node? Lean's `Expr.hasExprMVar`: the O(1)
+   flag computed at construction."
+  [^ansatz.kernel.Expr expr]
+  (.hasExprMVar expr))
 
 (defn collect-expr-mvars
   "Collect expression metavariable ids occurring syntactically in `expr`.
@@ -671,7 +669,7 @@
   (let [seen (java.util.IdentityHashMap.)
         ids (java.util.HashSet.)]
     (letfn [(go [expr]
-                (when (and (.hasMVar ^ansatz.kernel.Expr expr)
+                (when (and (.hasExprMVar ^ansatz.kernel.Expr expr)
                            (not (.containsKey seen expr)))
                   (.put seen expr true)
                   (case (e/tag expr)

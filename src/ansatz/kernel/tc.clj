@@ -336,7 +336,13 @@
   ^TypeChecker [st]
   (let [cache (:java-tc-cache st)
         lctx (:lctx st)]
-    (or (when cache (get @cache lctx))
+    (or (when cache
+          ;; The lctx of a tc-state is usually the very key it was cached under. A map lookup
+          ;; compares keys entry by entry (Clojure map equality has no identity shortcut), so a
+          ;; caller issuing many defeq checks in one goal paid O(|lctx|) per check.
+          (let [c @cache]
+            (or (reduce-kv (fn [_ k tc] (when (identical? k lctx) (reduced tc))) nil c)
+                (get c lctx))))
         (when (every? (fn [[_ d]] (= :local (:tag d))) lctx)
           (let [tc (TypeChecker. ^Env (:env st))]
             (doseq [[id d] lctx]

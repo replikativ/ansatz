@@ -1775,22 +1775,26 @@
         st (mk-tc ps lctx)
         whnf (fn [t] (whnf-in-goal ps lctx t))
         locals (filterv (fn [[_ d]] (= :local (:tag d))) (seq lctx))
-        false-hyp (some (fn [[id d]] (when (false-const? (whnf (:type d))) id)) locals)]
+        ;; Each hypothesis type is reduced once: the `¬p`/`p` pairing below compares every
+        ;; pair, and re-reducing inside it made a goal with n hypotheses cost n² whnf calls.
+        whnf-types (into {} (map (fn [[id d]] [id (delay (whnf (:type d)))])) locals)
+        hyp-whnf (fn [id] @(get whnf-types id))
+        false-hyp (some (fn [[id _]] (when (false-const? (hyp-whnf id)) id)) locals)]
     (cond
       false-hyp
       (exact (exfalso ps) (e/fvar false-hyp))
 
       :else
-      (let [neg (some (fn [[id d]]
-                        (let [w (whnf (:type d))]
+      (let [neg (some (fn [[id _]]
+                        (let [w (hyp-whnf id)]
                           ;; `¬p` ≡ `p → False`: a non-dependent Pi whose body whnf's to False.
                           (when (and (e/forall? w)
                                      (false-const? (whnf (e/forall-body w)))
                                      (zero? (e/bvar-range (e/forall-body w))))
                             (let [p (e/forall-type w)
-                                  hpos (some (fn [[id2 d2]]
+                                  hpos (some (fn [[id2 _]]
                                                (when (and (not= id2 id)
-                                                          (try (tc/is-def-eq st (whnf (:type d2)) p)
+                                                          (try (tc/is-def-eq st (hyp-whnf id2) p)
                                                                (catch Exception _ false)))
                                                  id2))
                                              locals)]
