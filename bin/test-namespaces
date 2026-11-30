@@ -186,7 +186,7 @@ def self_test():
                 self.assertIn("requires path", result.stderr)
 
         def test_partition_covers_eligible_once(self):
-            eligible, groups = partition(["a", "external", "b", "c", "d", "e"], {"external": "fixture"})
+            eligible, groups = partition(["a", "external", "b", "c", "d", "e"], {"external": "fixture"}, {})
             self.assertEqual(["a", "b", "c", "d", "e"], eligible)
             self.assertEqual(4, len(groups))
             for bad in [[['a'], ['b'], ['c'], []], [['a'], ['b'], ['c'], ['a']]]:
