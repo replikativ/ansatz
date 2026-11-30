@@ -1,0 +1,224 @@
+(ns ansatz.clj-core.eval
+  "CljCore S2: the evaluator for the pure special forms (doc/clj-core-design.md §3.5), its
+   primitive tables and host profiles (§1.4, §3.6), and the loader.
+
+   - resource ansatz/clj_core/eval.edn: `ev` (one outcome of a term, one function per container
+     type it visits), `frame`, `settle`/`move`/`step`, the budgeted `runC`/`run` (λK's shape,
+     klara-lk lk/core.clj), the loader `loadForm`/`loadAll`, and `run`'s monotonicity in fuel;
+   - resource ansatz/clj_core/prims.edn: the JVM 1.12 table (CljM through the embedding, with
+     throw refinements and the element-agnostic operations on terms), the js table, and the
+     profiles jvm112, bb, js (cljs) and nbb.
+
+   `install!` installs the embedding chain (ansatz.clj-core.embed, which installs the S1b layer
+   and CljM) and then these forms, lazily, on the current env. Nothing is defined at load or AOT
+   time (build.clj excludes ansatz.clj-core.* from the jar's AOT).
+
+   Running: `run-move` drives the compiled `CljCore.move` in a Clojure loop, which is
+   `CljCore.runC` unfolded, so a long run needs no stack depth from the compiled structural
+   recursion; test/ansatz/clj_model_test.clj checks that the two agree."
+  (:require [ansatz.core :as a]
+            [ansatz.clj-core :as cc]
+            [ansatz.clj-core.embed :as emb]
+            [ansatz.clj-core.front :as front]
+            [clojure.java.io :as io]))
+
+(def resources ["ansatz/clj_core/eval.edn" "ansatz/clj_core/prims.edn"])
+
+(def last-install
+  "Per-form timings of the last `install!` that defined something."
+  (atom nil))
+
+(defn installed? [] (cc/installed-const? "CljCore.nbb"))
+
+(defn install!
+  "Install the embedding chain, then the evaluator, the primitive tables and the profiles, on the
+   current env (an Init env). Idempotent. Returns :installed."
+  []
+  (emb/install!)
+  (locking #'install!
+    (when-not (installed?)
+      (let [t0 (System/nanoTime)
+            rows (into [] (mapcat #(cc/eval-forms! (cc/read-forms %))) resources)]
+        (reset! last-install {:ms (Math/round (/ (- (System/nanoTime) t0) 1e6)) :forms rows}))))
+  :installed)
+
+;; ── Runtime ─────────────────────────────────────────────────────────────────────────────────
+;; Runtime values in the tagged representation of ansatz codegen: an inductive value is
+;; [ctor-index field…], a structure-like single-constructor type is [field…], an enumeration is
+;; its index (0 as nil), Option is nil / the value, Prod is [fst snd], lists are seqs.
+
+(defn profile
+  "The compiled Host record of a profile: :jvm112, :bb, :js or :nbb."
+  [k]
+  (cc/core-fn (str "CljCore." (name k))))
+
+(defn oracle0 [] (cc/core-fn "CljCore.oracle0"))
+
+(defn run-move
+  "`CljCore.runC H or fuel c` computed by iterating the compiled `CljCore.move`: [result config]."
+  [H orc fuel c]
+  (let [move (cc/core-fn "CljCore.move")]
+    (loop [k fuel c c]
+      (if (zero? k)
+        [[3] c]
+        (let [m (move H orc c)]
+          (if (= 0 (nth m 0))
+            (recur (dec k) (nth m 1))
+            [(nth m 1) c]))))))
+
+;; ── Programs: the prelude, top-level forms, probes ──────────────────────────────────────────
+
+(def default-fuel
+  "Moves per top-level form (exhausted is no claim)."
+  50000000)
+
+(defn prelude-forms
+  "The prelude's forms (resource ansatz/clj_core/prelude.edn), read in clojure.core."
+  []
+  (binding [*ns* (find-ns 'clojure.core) *read-eval* false]
+    (cc/read-forms "ansatz/clj_core/prelude.edn")))
+
+(defn- prelude-names [forms]
+  (into #{} (keep (fn [f] (when (and (seq? f) ('#{defn def} (first f))) (second f)))) forms))
+
+(defn- load-tm
+  "Run term t as a top-level form on session s (its defs `gs` interned first): [result s']."
+  [s gs t fuel]
+  (let [gs (map front/units gs)
+        load-form (cc/core-fn "CljCore.loadForm")
+        [result c] (if (> fuel 100000)
+                     ;; loadForm's run, unfolded (run-move): intern,
+                     ;; stamp, then iterate `move`
+                     (let [stamp (cc/core-fn "CljCore.stamp")
+                           intern-all (cc/core-fn "CljCore.internAll")
+                           [w s0 h a0 q out] (:config s)
+                           [a1 t1] (stamp a0 t)]
+                       (run-move (:H s) (:orc s) fuel [(intern-all w (apply list gs)) s0 h a1 q out t1]))
+                     (load-form (:H s) (:orc s) fuel (:config s) (apply list gs) t))]
+    [result (assoc s :config c)]))
+
+(defn translate
+  "The front end on one form in session s (see ansatz.clj-core.front/translate)."
+  [s form]
+  (front/translate (:env s) form))
+
+(defn session
+  "A fresh session for `profile` (:jvm112 :bb :js :nbb) in namespace `ns`, with the prelude
+   loaded: {:H :orc :env :config :profile}."
+  [p ns & {:keys [fuel] :or {fuel default-fuel}}]
+  (install!)
+  (let [forms (prelude-forms)
+        core (prelude-names forms)
+        H (profile p)
+        s0 {:H H :orc (oracle0) :profile p
+            :config ((cc/core-fn "CljCore.config0") nil)
+            :env {:ns ns :profile p :interned (atom #{}) :core core}}
+        penv {:ns "clojure.core" :profile p :interned (atom #{}) :core core :prelude? true}]
+    (reduce (fn [s form]
+              (let [r (front/translate penv form)]
+                (when-not (:tm r)
+                  (throw (ex-info "clj-core: the prelude does not translate" {:form form :outcome r})))
+                (let [[res s2] (load-tm s (:defs r) (:tm r) fuel)]
+                  (when-not (= 0 (nth res 0))
+                    (throw (ex-info "clj-core: a prelude form does not load" {:form form :result res})))
+                  s2)))
+            s0 forms)))
+
+(defn- top-forms
+  "A top-level do is split into its forms, as Compiler.eval does."
+  [form]
+  (if (and (seq? form) (= 'do (first form)))
+    (mapcat top-forms (rest form))
+    [form]))
+
+(defn eval-top
+  "Load one top-level form on session s: [outcome s'], outcome {:result r} (the runtime Result)
+   or the front end's {:rejected …} / {:no-claim …}."
+  [s form & {:keys [fuel] :or {fuel default-fuel}}]
+  (reduce (fn [[o s] f]
+            (if (and o (not (and (:result o) (= 0 (nth (:result o) 0)))))
+              (reduced [o s])
+              (let [r (translate s f)]
+                (if-let [t (:tm r)]
+                  (let [[res s2] (load-tm s (:defs r) t fuel)] [{:result res} s2])
+                  [r s]))))
+          [nil s] (top-forms form)))
+
+(defn run-probe
+  "A probe as the eval runner of tools/clj-hosts runs it: the :setup forms at top level, then
+   (fn [] FORM) is analyzed and called. [outcome s'], outcome {:result r} | {:rejected …} |
+   {:no-claim …} | {:setup-failed outcome}."
+  [s {:keys [setup form]} & {:keys [fuel] :or {fuel default-fuel}}]
+  (let [[so s] (reduce (fn [[_ s] f]
+                         (let [[o s2] (eval-top s f :fuel fuel)]
+                           (if (and (:result o) (= 0 (nth (:result o) 0)))
+                             [nil s2]
+                             (reduced [{:setup-failed o} s2]))))
+                       [nil s] setup)]
+    (if so
+      [so s]
+      (eval-top s (list (list 'fn [] form)) :fuel fuel))))
+
+;; ── Values back to Clojure ──────────────────────────────────────────────────────────────────
+
+(defn- unclaimable [what] (throw (ex-info "clj-core: no Clojure value" {::unclaimable what})))
+
+(defn units->str "A string from UTF-16 code units." [us] (String. (char-array (map char us))))
+
+(defn- decode-atom [x]
+  (case (long (nth x 0))
+    0 nil
+    1 (boolean (nth x 1))
+    2 (long (nth x 1))
+    3 (bigint (nth x 1))
+    4 (Double/longBitsToDouble (.longValue (biginteger (nth x 1))))
+    5 (char (nth x 1))
+    6 (units->str (nth x 1))
+    7 (keyword (some-> (nth x 1) units->str) (units->str (nth x 2)))
+    8 (symbol (some-> (nth x 1) units->str) (units->str (nth x 2)))))
+
+(defn- var-value [units]
+  (let [[ns nm] (.split ^String (units->str units) "/" 2)]
+    (doto (clojure.lang.Var/create) (reset-meta! {:ns (symbol ns) :name (symbol nm)}))))
+
+(defn decode
+  "The Clojure value a value term denotes: lists, vectors, seqs (a non-list seq), sets, maps
+   and map entries as themselves; a closure as a fn object (`:closure` on its metadata: its
+   identity stamp); a var as an unnamed Var carrying :ns and :name in its metadata. A heap cell
+   or an exception object inside a value has no claimed Clojure value (ex-info ::unclaimable)."
+  [t]
+  (case (long (nth t 0))
+    0 (decode-atom (nth t 1))
+    1 (let [[_ k items] t
+            xs (mapv decode items)]
+        (case (long (if (sequential? k) (nth k 0) (or k 0)))
+          0 (apply list xs)
+          1 xs
+          2 (if (seq xs) (seq xs) (lazy-seq nil))
+          3 (set xs)))
+    2 (let [[_ _ es] t] (into {} (map (fn [[k v]] [(decode k) (decode v)])) es))
+    3 (let [[k v] (nth t 1)] (clojure.lang.MapEntry. (decode k) (decode v)))
+    4 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) 0]})
+    5 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) (inc (nth t 3))]})
+    6 (var-value (nth t 1))
+    (unclaimable (str "a value term of constructor " (nth t 0)))))
+
+(defn thrown-object
+  "The object a thrown term denotes: an ex-info (message, data), a RuntimeException for a
+   built-in error kind (its class and message are not modelled), or the value itself (js)."
+  [x]
+  (if (= 8 (long (nth x 0)))
+    (let [[_ k m d _c] x]
+      (if (nil? k)
+        (ex-info (decode m) (decode d))
+        (RuntimeException. (str "a built-in error of kind " (nth front/err-kinds k)))))
+    (decode x)))
+
+(defn result-value
+  "A Result as {:value v} | {:thrown obj} | {:no-claim true} | {:exhausted true}."
+  [r]
+  (case (long (nth r 0))
+    0 {:value (decode (nth r 1))}
+    1 {:thrown (thrown-object (nth r 1))}
+    2 {:no-claim true}
+    3 {:exhausted true}))

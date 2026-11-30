@@ -33,7 +33,7 @@
    when malli is on the consumer's), or they install a model lazily and nothing in the library
    requires them (CljCore, doc/clj-core-design.md: its forms are resources that `install!`
    evaluates)."
-  '#{ansatz.malli ansatz.clj-core ansatz.clj-core.embed})
+  '#{ansatz.malli ansatz.clj-core ansatz.clj-core.embed ansatz.clj-core.eval ansatz.clj-core.front})
 
 (defn- aot-namespaces
   "Every namespace under src/, minus `aot-excluded`."

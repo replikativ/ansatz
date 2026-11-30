@@ -1,6 +1,6 @@
 # CljCore: a formal core of Clojure, and λK on top of it (M1 design)
 
-**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8).**
+**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings) and S2 (the evaluator, loader and front end for the pure special forms) are built; "S2 as built" in §8 lists where S2 refines this note.**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
 Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
@@ -1396,6 +1396,38 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
 | S5 (M1b) | Metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting, `noClaim` absorbing; **the clocked big-step relation and its equivalence with `run`**; the generic budgeted-observation library; `ObsC`, `ObsK`, `ObsC ⊆ ObsK`; the host-refinement theorem stated, and its evaluator part proved | Kernel-checked; no `sorry`; only Lean's standard axioms | 2,300–2,800 | 2–2.5 weeks |
 | S6 (M2) | Klara bridge (after pin bump K1; needs Q1–Q5, Q11): `coreK`, `ρ`, `ιK`, profile `K`, executable Theorem A, the register with the monitor, the `klara` pseudo-host | 0 unexplained disagreements on ≥ 500 seeds and on the M0 corpus; klara-lk green | 800–1,000 | 1–1.5 weeks |
 | S7 (M2) | Theorem A proved; Theorem B obligations for `count get = + < assoc` and `conj` on vectors | Kernel-checked | 1,500–2,500 | 2+ weeks |
+
+**S2 as built** (resources `ansatz/clj_core/{eval,prims,prelude}.edn`, namespaces
+`ansatz.clj-core.eval` and `ansatz.clj-core.front`; harness: `bb cljcore`, `bb cljcore-compare`,
+`tools/clj-hosts/results/cljcore.md`):
+
+- `ev H or w h dyn a q t` has one function per container type it visits (`evE`, `evL`, `evEs`,
+  `evO`); the list functions take the frame that rebuilds the parent. A sub-term's outcome is
+  computed only once its left siblings are values. `runC` returns the result with the final
+  configuration, which the loader needs; `run = fst ∘ runC`. Monotonicity in fuel is proved
+  (`runC_mono_all`, `runC_mono`, `run_mono`).
+- A global in function position is resolved before the arguments are evaluated, as the JVM
+  dereferences the var first; `(#'g x)` dereferences at the call (`Var.invoke`). `Out.call` is
+  not produced in S2.
+- Profiles `jvm112`, `bb`, `js` (cljs) and `nbb`, each compared with its own host (§7.1's
+  `model-bb`, `model-nbb`): bb is jvm112 without static rejection, nbb is js with `def` giving the
+  var.
+- The jvm112 table is CljM through the embedding, with throw refinements (long overflow, `nth`
+  out of bounds, duplicate keys in a literal). Operations that must see closures inside
+  collections are defined on terms, since `CljM.V` has no closures: element-agnostic operations
+  on lists, vectors and insertion-ordered seqs, lookup by a scalar key, `=` and `identical?` on
+  closures and vars, the type predicates, truthiness, `ex-info`/`ex-data`/`ex-message`.
+  Arithmetic and comparison with a double or BigInt operand are no claim. The js table restricts
+  the JVM table: safe integers, no strings read as collections, only index and ex-info throws;
+  `cons` builds a list (cljs's `Cons` is an `IList`); `identical?` on keywords is no claim.
+- The front end turns an arity or loop that recurs into a self-recursive loop function, with
+  `recur` calling it. Map literals of 9+ entries with computed parts, and set literals with more
+  than one computed element, are no claim until S3's oracle, since their parts are evaluated in
+  hash order. BigInt literals in long range are no claim, since CljM folds them into longs. On the
+  js hosts a JVM-only static rejection (arity overloads, an unresolved symbol, …) is no claim,
+  because cljs only warns there; the `recur`, inline-arity and `(nil …)` rejections are shared.
+- A keyword or symbol called at a non-lookup arity throws on compiling hosts and is no claim on
+  SCI hosts (`staticReject`), which reject it statically.
 
 Besides S6 and S7, M2 holds, in the order of §5.4:
 

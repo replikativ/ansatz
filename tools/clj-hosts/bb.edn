@@ -6,6 +6,12 @@
   classify {:doc "Classify results/raw into results/*.md and results/results.edn"
             :task (apply clj-hosts.classify/-main *command-line-args*)
             :requires ([clj-hosts.classify])}
+  cljcore {:doc "Run the CljCore model profiles (bb cljcore [--profiles jvm112,bb,js,nbb] [CORPUS…]) -> results/raw/model-*.run1.out"
+           :task (apply clj-hosts.driver/run-model! *command-line-args*)
+           :requires ([clj-hosts.driver])}
+  cljcore-compare {:doc "Compare the model profiles with their hosts (§7.2) -> results/cljcore.md"
+                   :task (apply clj-hosts.cljcore-compare/-main *command-line-args*)
+                   :requires ([clj-hosts.cljcore-compare])}
   gen-contract {:doc "Regenerate corpus/8*-contract-*.cljc from the Ansatz contract tables"
                 :task (clj-hosts.contract-corpus/-main "../..")
                 :requires ([clj-hosts.contract-corpus])}}}

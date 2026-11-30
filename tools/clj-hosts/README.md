@@ -131,6 +131,27 @@ the same edges as `ansatz.clj-check`. Do not edit them; run `bb gen-contract`.
 line per contract row. `results/results.edn` is the full data, one map per probe. See
 "Findings" below for the reading of the current run.
 
+## CljCore as a harness host
+
+The CljCore model (doc/clj-core-design.md §7) runs the corpus as four model profiles,
+`model-jvm112`, `model-bb`, `model-js` (cljs) and `model-nbb`, each compared with its host:
+
+```bash
+bb cljcore              # model profiles on corpus/10-evaluation.cljc and 15-evaluator.cljc
+                        #   -> results/raw/model-*.run1.out (one JVM slot; Ansatz from ../..)
+bb cljcore-compare      # claim-level comparison with the hosts -> results/cljcore.md
+```
+
+`clj-hosts.cljcore-runner` reads each probe with the 1.12 reader (features `:clj` for
+jvm112/bb, `:cljs` for js/nbb), sends the `:setup` forms and `(fn [] FORM)` through the CljCore
+front end (macroexpanded by Clojure 1.12) and runs the model with the fixed oracle. It prints the
+hosts' line format; where the model makes no claim, the claim is `{:no-claim true}`.
+`clj-hosts.cljcore-compare` applies §7.2: `agree` when the claims are equal, `no-claim` when the
+model claims nothing or rejects statically against an SCI host (bb, nbb; D11), `model-bug`
+otherwise (exit status 1). Host claims come from `results/raw/HOST.run1.out` when present, else
+from the committed `results/results.edn`. S2 gates the sections "3.1 special forms core", "3.1
+arity errors" and the four "7.3 …" sections of `corpus/15-evaluator.cljc`.
+
 ## Findings (run of 2026-11-29)
 
 The quirks below are collected, one row each with their treatment in CljCore, in

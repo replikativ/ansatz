@@ -127,7 +127,7 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:dyn/with-redefs` | `[(with-redefs [probe-static 9] probe-static) probe-static]` | common | `[9 1]` | = | = | = | = |
 | `:dyn/late-binding-1` | `(probe-caller)` | common | `1` | = | = | = | = |
 | `:dyn/late-binding-2` | `(probe-caller)` | common | `2` | = | = | = | = |
-| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x10c78b0a "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
+| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x7c27b9df "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
 | `:dyn/bound-fn` (pred. H) | `(let [f (binding [*probe-dyn* 2] (bound-fn [] *probe-dyn*))] (f))` | host-dependent (evaluator-js) | `2` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `2` |
 | `:dyn/var-meta-dynamic` | `(boolean (:dynamic (meta (var *probe-dyn*))))` | common | `true` | = | = | = | = |
 | `:dyn/defonce` | `probe-once` | common | `1` | = | = | = | = |
@@ -154,6 +154,71 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:macro/destructure-nested` (pred. S) | `(let [{[x y] :p {:keys [z]} :q} {:p [1 2] :q {:z 3}}] [x y z])` | common | `[1 2 3]` | = | = | = | = |
 | `:macro/destructure-strs-syms` (pred. S) | `(let [{:strs [a] :syms [b]} {"a" 1 (quote b) 2}] [a b])` | common | `[1 2]` | = | = | = | = |
 | `:macro/destructure-namespaced` (pred. S) | `(let [{:keys [x/a] :x/keys [b]} {:x/a 1 :x/b 2}] [a b])` | common | `[1 2]` | = | = | = | = |
+
+## 7.3 forward references — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:ev/forward-ref-rejected` | `(fn [] probe-ev-undeclared)` | host-dependent (evaluator-js) | `rejected: Unable to resolve symbol: probe-ev-undeclared in this context` | = | = | `#object[Function]` | `rejected: Unable to resolve symbol: probe-ev-undeclared` |
+| `:ev/use-before-def-in-form` | `(do probe-ev-later (def probe-ev-later 1))` | host-dependent (evaluator-js) | `rejected: Unable to resolve symbol: probe-ev-later in this context` | = | = | `1` | `rejected: Unable to resolve symbol: probe-ev-later` |
+| `:ev/def-self-ref` | `(= probe-ev-self (probe-ev-self))` | common | `true` | = | = | = | = |
+| `:ev/def-self-ref-inline` | `(let [v (def probe-ev-self2 (fn [] probe-ev-self2))] (identical? @v (@v)))` | host-dependent (evaluator-js) | `true` | = | = | `throws #object[Error]: No protocol method IDeref.-deref defined for type function: …` | `true` |
+| `:ev/declare-then-define` | `(probe-ev-caller)` | common | `:callee` | = | = | = | = |
+| `:ev/def-in-fn-interned` | `[(probe-ev-definer) probe-ev-defined]` | host-dependent (evaluator-js) | `[#'clj-hosts.scratch/probe-ev-defined 7]` | = | = | `[7 7]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` |
+
+## 7.3 recur positions — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:ev/recur-in-catch` | `(loop [i 0] (try (throw (ex-info "x" {})) (catch #?(:clj Exception :cljs :default) e (if (…` | common | `rejected: Can only recur from tail position` | = | = | = | = |
+| `:ev/recur-in-finally` | `(loop [i 0] (try i (finally (when (< i 3) (recur (inc i))))))` | common | `rejected: Can only recur from tail position` | = | = | = | = |
+| `:ev/loop-in-catch` | `(try (throw (ex-info "x" {})) (catch #?(:clj Exception :cljs :default) e (loop [i 0] (if (…` | common | `3` | = | = | = | = |
+| `:ev/loop-in-try-body` | `(try (loop [i 0] (if (< i 3) (recur (inc i)) i)) (finally nil))` | common | `3` | = | = | = | = |
+| `:ev/recur-through-letfn` | `(letfn [(f [n acc] (if (zero? n) acc (recur (dec n) (conj acc n))))] (f 3 []))` | common | `[3 2 1]` | = | = | = | = |
+| `:ev/recur-letfn-member` | `(letfn [(f [n] (if (pos? n) (g (dec n)) :f)) (g [n] (if (pos? n) (recur (dec n)) :g))] [(f…` | common | `[:g :f]` | = | = | = | = |
+| `:ev/loop-sequential-bindings` | `(loop [a 1 b a] (if (< b 3) (recur (inc a) (+ a b)) [a b]))` | common | `[3 4]` | = | = | = | = |
+| `:ev/loop-shadow` | `(let [x 10] (loop [x 1 y x] [x y]))` | common | `[1 1]` | = | = | = | = |
+| `:ev/recur-in-nested-fn` | `(loop [i 0] ((fn [j] (if (< j 3) (recur (inc j)) j)) i))` | common | `3` | = | = | = | = |
+| `:ev/recur-in-let-init` | `(loop [i 0] (let [j (recur 1)] j))` | common | `rejected: Can only recur from tail position` | = | = | = | = |
+| `:ev/recur-in-if-test` | `(loop [i 0] (if (recur 1) 1 2))` | host-dependent (evaluator-js, evaluator-jvm) | `rejected: Can only recur from tail position` | = | `1` | `rejected: ExceptionInfo: Can't recur here` | `1` |
+| `:ev/recur-in-recur-arg` | `(loop [i 0] (recur (recur 1)))` | common | `rejected: Can only recur from tail position` | = | = | = | = |
+| `:ev/recur-arity-of-fn` | `((fn ([] (recur 1)) ([x] x)))` | common | `rejected: Mismatched argument count to recur, expected: 0 args, got: 1` | = | = | = | = |
+| `:ev/recur-variadic-rest-as-seq` | `((fn [n & xs] (if (pos? n) (recur (dec n) (cons n xs)) xs)) 3)` | host-dependent (library) | `(1 2 3)` | = | = | `(1 2 3)` | = |
+
+## 7.3 arities and apply — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:ev/fixed-preferred` | `(let [f (fn ([x] [:fixed x]) ([x & r] [:var x r]))] [(f 1) (f 1 2)])` | common | `[[:fixed 1] [:var 1 (2)]]` | = | = | = | = |
+| `:ev/variadic-zero-fixed` | `(let [f (fn ([] :none) ([& r] [:var r]))] [(f) (f 1)])` | common | `[:none [:var (1)]]` | = | = | = | = |
+| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x47a8d64a "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/two-variadic` | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | host-dependent (library) | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
+| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x52e73da9 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/apply-0` | `(apply + [])` | common | `0` | = | = | = | = |
+| `:ev/apply-1` | `(apply + 1 [])` | common | `1` | = | = | = | = |
+| `:ev/apply-many` | `(apply + 1 2 [3 4])` | common | `10` | = | = | = | = |
+| `:ev/apply-list` | `(apply list 1 2 [3])` | common | `(1 2 3)` | = | = | = | = |
+| `:ev/apply-variadic-rest` | `(apply (fn [a & r] [a r]) 1 [2 3])` | common | `[1 (2 3)]` | = | = | = | = |
+| `:ev/apply-fixed` | `(apply (fn [a b] [a b]) [1 2])` | common | `[1 2]` | = | = | = | = |
+| `:ev/apply-arity-error` | `(apply (fn [a] a) [1 2])` | host-dependent (library) | `throws ArityException: Wrong number of args (2) passed to: clj-hosts.scratch/eval10…` | = | = | `1` | = |
+| `:ev/apply-five` | `(apply vector 1 2 3 4 [5 6])` | common | `[1 2 3 4 5 6]` | = | = | = | = |
+| `:ev/apply-nil` | `(apply vector nil)` | common | `[]` | = | = | = | = |
+| `:ev/apply-var` | `(apply #'+ 1 [2])` | common | `3` | = | = | = | = |
+
+## 7.3 catch and finally — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:ev/catch-second-clause` | `(try (throw (ex-info "x" {})) (catch #?(:clj ArithmeticException :cljs js/TypeError) e :fi…` | common | `:second` | = | = | = | = |
+| `:ev/catch-by-kind` | `#?(:clj (try (inc 9223372036854775807) (catch IllegalArgumentException e :iae) (catch Arit…` | host-dependent (library) | `:arith` | = | = | `2` | = |
+| `:ev/catch-binds-exception` | `(try (throw (ex-info "m" {:k 2})) (catch #?(:clj clojure.lang.ExceptionInfo :cljs Exceptio…` | common | `["m" {:k 2}]` | = | = | = | = |
+| `:ev/no-matching-catch` | `(try (throw (ex-info "x" {:k 1})) (catch #?(:clj ArithmeticException :cljs js/TypeError) e…` | common | `throws ex-info "x" {:k 1}` | = | = | = | = |
+| `:ev/throw-in-handler-with-finally` | `(try (try (throw (ex-info "a" {})) (catch #?(:clj Exception :cljs :default) e (throw (ex-i…` | common | `"b"` | = | = | = | = |
+| `:ev/finally-value-discarded` | `(try (throw (ex-info "a" {})) (catch #?(:clj Exception :cljs :default) e :caught) (finally…` | common | `:caught` | = | = | = | = |
+| `:ev/throw-in-finally-replaces-value` | `(try (try 1 (finally (throw (ex-info "fin" {})))) (catch #?(:clj Exception :cljs :default)…` | common | `"fin"` | = | = | = | = |
+| `:ev/throw-in-finally-replaces-throw` | `(try (try (throw (ex-info "body" {})) (finally (throw (ex-info "fin" {})))) (catch #?(:clj…` | common | `"fin"` | = | = | = | = |
+| `:ev/uncaught-through-finally` | `(try (throw (ex-info "x" {:k 1})) (finally 2))` | common | `throws ex-info "x" {:k 1}` | = | = | = | = |
+| `:ev/catch-arity-exception` | `(try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :default) e :arity))` | host-dependent (library) | `:arity` | = | = | `nil` | = |
 
 ## 3.2 = on collections — predicted S
 
