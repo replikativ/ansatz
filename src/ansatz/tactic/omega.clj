@@ -13,47 +13,21 @@
 
    Strategy:
    1. `decide`     — kernel evaluation, closes ground goals outright
-   2. `rfl`        — equality goals whose sides are definitionally equal
-   3. `assumption` — the goal is literally a hypothesis (common after a Bool→Prop
+   2. `assumption` — the goal is literally a hypothesis (common after a Bool→Prop
                      bridge normalises a carried fact to the goal's own shape)
-   4. omega-proof  — reify, solve, and reconstruct a kernel-checkable proof term
+   3. omega-proof  — reify, solve, and reconstruct a kernel-checkable proof term
+
+   As in Lean (Frontend.lean omegaTactic), there is no reflexivity step: a default-
+   transparency defeq check of `n - 65536 = m` recurses through 65536 `Nat.sub` steps.
 
    The kernel always verifies the final proof term."
-  (:require [ansatz.kernel.expr :as e]
-            [ansatz.kernel.name :as name]
-            [ansatz.kernel.tc :as tc]
-            [ansatz.tactic.proof :as proof]
+  (:require [ansatz.tactic.proof :as proof]
             [ansatz.tactic.omega.frontend :as frontend]
             [ansatz.tactic.basic :as basic]
             [ansatz.tactic.omega-proof :as omega-proof]))
 
 (defn- tactic-error! [msg data]
   (throw (ex-info (str "omega: " msg) (merge {:kind :tactic-error} data))))
-
-(def ^:private eq-name (name/from-string "Eq"))
-
-(defn- try-rfl
-  "Try to close an Eq goal by reflexivity."
-  [ps]
-  (let [goal (proof/current-goal ps)]
-    (when goal
-      (let [st (tc/mk-tc-state (:env ps))
-            st (assoc st :lctx (:lctx goal))
-            goal-type (#'tc/cached-whnf st (:type goal))
-            [head args] (e/get-app-fn-args goal-type)]
-        (when (and (e/const? head)
-                   (= (e/const-name head) eq-name)
-                   (= 3 (count args)))
-          (let [lhs (nth args 1)
-                rhs (nth args 2)]
-            (when (tc/is-def-eq st lhs rhs)
-              ;; Sides are def-eq, build Eq.refl proof
-              (let [eq-levels (e/const-levels head)
-                    proof-term (e/app* (e/const' (name/from-string "Eq.refl")
-                                                 eq-levels)
-                                       (nth args 0) lhs)]
-                (proof/assign-mvar ps (:id goal)
-                                   {:kind :exact :term proof-term})))))))))
 
 (defn- try-assumption
   "The goal matches a hypothesis directly. omega often normalises to a Prop that is
@@ -80,14 +54,13 @@
    - With hypotheses providing additional constraints
    - Ground multiplication and division (e.g. 2*x and x/3, but not x*y)
 
-   Everything past the `decide`/`rfl`/`assumption` fast paths is delegated to
+   Everything past the `decide`/`assumption` fast paths is delegated to
    `ansatz.tactic.omega-proof/omega`, which produces a proof term the kernel checks.
    Its own failure message already distinguishes \"could not derive contradiction\"
    from \"found contradiction but cannot certify\" — that distinction now comes from
    the solver that actually knows, so it is reported verbatim."
   [ps]
   (or (frontend/try-decide ps)
-      (try-rfl ps)
       (try-assumption ps)
       (let [goal (proof/current-goal ps)]
         (when-not goal (tactic-error! "No goals" {}))

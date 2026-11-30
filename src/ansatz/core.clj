@@ -1751,7 +1751,15 @@
         (throw ex)
         (let [goals (proof/format-goals ps)]
           (throw (ex-info (str (.getMessage ex) "\n" goals)
-                          (assoc (ex-data ex) :goal-state goals :failed-tactic tac) ex)))))))
+                          (assoc (ex-data ex) :goal-state goals :failed-tactic tac) ex)))))
+    ;; Lean's maxRecDepth (Core.lean throwMaxRecDepthAt): a runtime exception, which `try` and
+    ;; `first` do not catch (try-tac catches Exception only), reported with its message and the
+    ;; goals. The JVM signals it as a StackOverflowError, which carries no message.
+    (catch StackOverflowError ex
+      (let [goals (proof/format-goals ps)]
+        (throw (ex-info (str "maximum recursion depth has been reached\n" goals)
+                        {:kind :tactic-error :limit :max-rec-depth :goal-state goals :failed-tactic tac}
+                        ex))))))
 
 (clojure.core/defn run-tactic [ps tac]
   (try

@@ -35,7 +35,22 @@
      False [(omega)]]
     [stage1_skip [p :- Prop, q :- Prop, x :- Nat, k :- (<= Nat 2 x),
                   h :- (Or p q), h2 :- (Or (= x 0) (= x 1))]
-     False [(omega)]]])
+     False [(omega)]]
+    ;; numerals are read as written (OmegaM groundNat?), atoms are not reduced (canon)
+    [large_literal_sub [n :- Nat, h :- (<= 65536 n)] (= Nat (+ (- n 65536) 65536) n) [(omega)]]
+    [large_literal_lt [n :- Nat, h :- (< n 70000)] (< (- n 65536) 4464) [(omega)]]
+    [large_literal_div [n :- Nat, h1 :- (<= 65536 n), h2 :- (< n 1114112)]
+     (< (+ 55296 (HDiv.hDiv (- n 65536) 1024)) 56320) [(omega)]]
+    [large_literal_mod [n :- Nat, h :- (<= 65536 n)]
+     (< (+ 56320 (HMod.hMod (- n 65536) 1024)) 57344) [(omega)]]
+    [large_literal_scale [n :- Nat] (<= (* (- n 65536) 2) (* 2 n)) [(omega)]]
+    [large_literal_eq [n :- Nat, m :- Nat, h :- (= Nat (+ m 65536) n)] (= Nat (- n 65536) m) [(omega)]]
+    ;; the negated goal is a fact like any hypothesis (pushNot then addFact): a disjunction it
+    ;; yields is queued for case splitting
+    [or_goal [n :- Nat, m :- Nat, h :- (= Nat (+ n m) 3)] (Or (<= n 3) (= Nat m 7)) [(omega)]]
+    [or_goal_nested [n :- Nat, m :- Nat] (Or (= Nat n m) (Or (< n m) (> n m))) [(omega)]]
+    [not_and_goal [a :- Int, b :- Int, h :- (< a b)] (Not (And (= Int a b) (<= b a))) [(omega)]]
+    [imp_or_goal [x :- Nat, y :- Nat] (=> (= Nat x y) (Or (= Nat x 0) (Not (= Nat y 0)))) [(omega)]]])
 
 (deftest useful-facts-survive-unsupported-inputs
   (cs/check-suite "omega stage1" (cs/run-suite 'ansatz.tactic.omega-stage1-test [] examples) {}))
@@ -387,3 +402,7 @@
                                       (throw (IllegalStateException. "quantified decide was attempted")))]
           (is (some? (extract/verify (run ps)))))))
     (is (zero? @calls))))
+
+(deftest a-false-disjunction-is-not-proved
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"omega"
+                        (a/prove-theorem 'stage1_false_or '[n :- Nat] '(Or (= Nat n 3) (= Nat n 4)) '[(omega)]))))
