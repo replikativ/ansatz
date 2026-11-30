@@ -82,7 +82,7 @@
 
 (defn corpus-files [] (mapv str (sort (fs/glob "corpus" "*.cljc"))))
 
-(def model-profiles ["jvm112" "bb" "js" "nbb"])
+(def model-profiles ["jvm112" "jvm113" "bb" "js" "nbb"])
 
 (def model-corpus
   "The corpus files the model profiles run by default: the evaluation and evaluator probes (S2),

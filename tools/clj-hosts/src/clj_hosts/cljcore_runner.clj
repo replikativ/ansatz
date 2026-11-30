@@ -4,8 +4,8 @@
 
      clojure -M:cljcore -m clj-hosts.cljcore-runner PROFILE… -- CORPUS…
 
-   PROFILE is jvm112, bb, js or nbb; the host name printed is model-PROFILE. Per profile, each
-   corpus file is read with the 1.12 reader (features :clj for jvm112/bb, :cljs for js/nbb) in
+   PROFILE is jvm112, jvm113, bb, js or nbb; the host name printed is model-PROFILE. Per profile,
+   each corpus file is read with the 1.12 reader (features :clj for jvm112/jvm113/bb, :cljs for js/nbb) in
    the scratch namespace; for each probe the :setup forms and then (fn [] FORM) go through the
    CljCore front end (macroexpanded by this Clojure 1.12) and run under the profile's Host with
    the default oracle, then, where the host's claim differs and the run consulted the oracle, a
@@ -20,12 +20,13 @@
             [ansatz.clj-core.eval :as ev]
             [ansatz.clj-core.front :as front]
             [clj-hosts.norm :as norm]
+            [clj-hosts.verdict :as verdict]
             [clojure.edn]
             [clojure.string]))
 
 (def scratch-ns "clj-hosts.scratch")
 
-(def features {"jvm112" #{:clj} "bb" #{:clj} "js" #{:cljs} "nbb" #{:cljs}})
+(def features {"jvm112" #{:clj} "jvm113" #{:clj} "bb" #{:clj} "js" #{:cljs} "nbb" #{:cljs}})
 
 (defn- the-scratch []
   (let [n (create-ns (symbol scratch-ns))]
@@ -109,8 +110,9 @@
 ;; - hash positions: injective in consult order, its reverse, and guided by the host claim (the
 ;;   keys in the order they first appear in it); every weak order when at most 4 keys were
 ;;   consulted (exhaustive);
-;; - literal orders: every permutation when the probe's hash-ordered literals all have the same
-;;   size n <= 4 and at most 2 were consulted (exhaustive); otherwise repairs guided by the host
+;; - literal orders: every permutation of every consulted literal when (n!)^q <= 216, n the
+;;   largest literal size in the probe and q the literals consulted (exhaustive: an index ranges
+;;   over n!, and a literal of k <= n parts takes it mod k!); otherwise repairs guided by the host
 ;;   claim: where the model's claim and the host's hold the same items in another order, the
 ;;   permutation that reorders them is composed with the literal's current one.
 ;; The search stops at `search-bound` runs. Not found: the claim of the default oracle, with
@@ -119,13 +121,14 @@
 
 (def search-bound 400)
 
-(def host-of {"jvm112" "clj-1.12" "bb" "bb" "js" "cljs" "nbb" "nbb"})
+(def host-of {"jvm112" "clj-1.12" "jvm113" "clj-1.13" "bb" "bb" "js" "cljs" "nbb" "nbb"})
 
 (def ^:dynamic *results-dir* "results")
 
 (defn read-claims
   "{id claim} of `host`: results/raw/HOST.run1.out when present, else the committed
-   results/results.edn."
+   results/results.edn; a run that hit a resource limit is {:resource-limit true}
+   (verdict/host-claim)."
   [host]
   (let [rd #(binding [*read-eval* false] (clojure.edn/read-string {:default tagged-literal} %))
         committed (let [f (java.io.File. (str *results-dir* "/results.edn"))]
@@ -136,14 +139,14 @@
                                      :when (:id m)
                                      g (:groups m)
                                      :when (some #{host} (:hosts g))]
-                                 [(:id m) (:claim g)]))))
+                                 [(:id m) (verdict/host-claim (:claim g) (get (:detail g) host))]))))
         raw (let [f (java.io.File. (str *results-dir* "/raw/" host ".run1.out"))]
               (when (.exists f)
                 (into {} (for [line (clojure.string/split-lines (slurp f))
                                :when (clojure.string/starts-with? line "CLJHOSTS ")
                                :let [m (rd (subs line 9))]
                                :when (and (:id m) (:claim m))]
-                           [(:id m) (:claim m)]))))]
+                           [(:id m) (verdict/host-claim (:claim m) (:detail m))]))))]
     (merge committed raw)))
 
 (defn- recording-oracle
@@ -254,12 +257,12 @@
       (let [ks (:keys rec0) qs (:lits rec0)
             sizes (when (seq qs)
                     (lit-sizes (update s :env #(assoc % :interned (atom @(:interned %)) :dynamic (atom @(:dynamic %)))) entry))
-            lit-exhaustive? (or (empty? qs) (and (= 1 (count sizes)) (<= (first sizes) 4) (<= (count qs) 2)))
+            lit-n (if (seq sizes) (apply max sizes) 0)
+            lit-exhaustive? (or (empty? qs) (and (<= lit-n 4) (<= (Math/pow (fact lit-n) (count qs)) 216)))
             hash-exhaustive? (<= (count ks) 4)
             hash-cands (if hash-exhaustive? (weak-orders ks) (cons {} (hash-candidates ks h)))
             lit-cands (if (and (seq qs) lit-exhaustive?)
-                        (let [n (first sizes)]
-                          (reduce (fn [acc q] (for [c acc i (range (fact n))] (assoc c q i))) [{}] qs))
+                        (reduce (fn [acc q] (for [c acc i (range (fact lit-n))] (assoc c q i))) [{}] qs)
                         [{}])
             initial (for [hc hash-cands lc lit-cands] {:hash hc :lit lc})]
         (loop [queue (vec initial) seen #{} runs 0 complete? (and hash-exhaustive? lit-exhaustive?)]
@@ -287,11 +290,18 @@
                                        (assoc-in c [:lit q] (perm->index (mapv #(nth p %) sigma)))))]
                       (recur (into (subvec queue 1) (remove seen repaired)) (conj seen c) (inc runs) complete?))))))))))))
 
+(def max-depth
+  "The resource bound of the model runs (ansatz.clj-core.eval/*max-depth*, D14): an evaluation
+   context nesting more control terms than this (a non-tail recursion some thousands deep, which
+   overflows the hosts' stacks) ends the run exhausted, no claim."
+  1500)
+
 (defn run-corpus
-  "Run the corpus files under `profile` (\"jvm112\", \"bb\", \"js\", \"nbb\"), one session for all
+  "Run the corpus files under `profile` (\"jvm112\", \"jvm113\", \"bb\", \"js\", \"nbb\"), one session for all
    of them, calling `emit` on each probe's result line ({:id :host :claim :detail})."
   [profile files emit]
-  (binding [ev/*host* (keyword profile)]
+  (binding [ev/*host* (keyword profile)
+            ev/*max-depth* max-depth]
     (let [host (str "model-" profile)
           s0 (ev/session (keyword profile) scratch-ns)
           claims (read-claims (host-of profile))]
@@ -310,7 +320,8 @@
                                    (and (not= profile "jvm112") (some-> (::text entry) (.contains "`")))
                                    [(outcome {:no-claim "syntax-quote, expanded by the 1.12 reader, not this host's"}) s]
                                    :else
-                                   (search s (dissoc entry ::text) (get claims (:id entry))))]
+                                   (search s (dissoc entry ::text)
+                                           (let [h (get claims (:id entry))] (when-not (:resource-limit h) h))))]
                 (emit (cond-> (-> (merge base out)
                                   (assoc-in [:detail :ms] (Math/round (/ (- (System/nanoTime) t0) 1e6))))
                         orc (assoc-in [:detail :oracle] orc)))
