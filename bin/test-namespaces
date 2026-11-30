@@ -125,16 +125,17 @@ def partition(names, excluded=EXCLUDED, assignment=None):
     return eligible, groups
 
 
-STATS = re.compile(r"^NS-STATS (\S+) ms=(\d+) peak-after-gc-mb=(\d+) live-after-mb=(\d+)", re.MULTILINE)
+STATS = re.compile(r"^NS-STATS (\S+) ms=(\d+) peak-after-gc-mb=(\d+) live-after-mb=(\S+)", re.MULTILINE)
 
 
 def read_stats(logs):
-    """{namespace: (ms, peak-mb)} from runner logs; later logs override earlier ones."""
-    stats = {}
+    """{namespace: (ms, peak-mb)} from runner logs, averaged over the runs that measured it."""
+    runs = {}
     for log in logs:
         for name, ms, peak, _ in STATS.findall(Path(log).read_text(errors="replace")):
-            stats[name] = (int(ms), int(peak))
-    return stats
+            runs.setdefault(name, []).append((int(ms), int(peak)))
+    return {name: (sum(ms for ms, _ in r) // len(r), max(peak for _, peak in r))
+            for name, r in runs.items()}
 
 
 def balance(eligible, stats):

@@ -1024,9 +1024,9 @@ adding or removing a namespace never moves another one. `python3 bin/test-namesp
 --rebalance <logs>` rewrites the file from CI logs when the groups' times drift apart.
 Each group runs in one JVM, one namespace at a time (`bin/run-test-group.clj`), which
 prints `NS-STATS <ns> ms=… peak-after-gc-mb=… live-after-mb=… live-decls=…` after each
-namespace: its wall time, the most heap in use after any GC while it ran, and the heap
-and kernel declarations still live after a full GC once it finished, and the full GCs
-heap pressure forced meanwhile. `live-after-mb` should stay flat along a group: a value
+namespace: its wall time, the most heap in use after any GC while it ran, the full GCs
+heap pressure forced meanwhile, and the heap and kernel declarations still live after a
+full GC (measured once 2 s of tests have run since the last measurement). `live-after-mb` should stay flat along a group: a value
 that keeps rising means something retains every namespace's state, and the group's heap
 then depends on which namespaces share it. Discovery reads each file with the Clojure reader,
 checks its namespace against its path, rejects duplicate/ambiguous declarations,

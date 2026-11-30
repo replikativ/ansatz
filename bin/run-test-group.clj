@@ -8,7 +8,9 @@
                      old-generation garbage until a mixed collection, so this bounds what the
                      namespace needed from above);
    live-after-mb     heap live after a full GC once it finished: what it leaves behind for the
-                     rest of the group. It should stay flat along a group;
+                     rest of the group. It should stay flat along a group. Measured once 2 s of
+                     tests have run since the last measurement, else `-` (a full GC costs
+                     0.2-0.5 s, and most namespaces take less than 2 s);
    live-decls        kernel declarations (ConstantInfo) still live — a bundled Init Env has
                      ~7,300, so this counts the whole environments something still holds.
                      Counted (a class histogram) only when live-after-mb grew by 32 MB or more
@@ -76,6 +78,9 @@
     (fn [] (doseq [v hidden] (alter-meta! v #(-> % (assoc :test (::test %)) (dissoc ::test)))))))
 
 (def ^:private measuring-ms (atom 0))
+(def ^:private unmeasured-ms
+  "Test time since live-after-mb was last measured."
+  (atom 0))
 (def ^:private counted-at
   "live-after bytes when live-decls was last counted (lowered when the heap shrinks)."
   (atom 0))
@@ -97,15 +102,18 @@
                      (.printStackTrace e)
                      {:test 0 :pass 0 :fail 0 :error 1}))
         end (System/nanoTime)
+        ms (quot (- end start) 1000000)
         forced @full-gcs
-        bytes (live-bytes)
-        decls (when (>= bytes (+ @counted-at (* 32 mb)))
+        bytes (when (>= (swap! unmeasured-ms + ms) 2000)
+                (reset! unmeasured-ms 0)
+                (live-bytes))
+        decls (when (and bytes (>= bytes (+ @counted-at (* 32 mb))))
                 (let [{:keys [bytes decls]} (live-heap)] (reset! counted-at bytes) decls))]
-    (when (< bytes @counted-at) (reset! counted-at bytes))
+    (when (and bytes (< bytes @counted-at)) (reset! counted-at bytes))
     (swap! measuring-ms + (quot (- (System/nanoTime) end) 1000000))
-    (println (format "NS-STATS %s ms=%d peak-after-gc-mb=%.0f live-after-mb=%.0f live-decls=%s full-gcs=%d"
-                     ns (quot (- end start) 1000000) (/ (max @peak-after-gc bytes) mb) (/ bytes mb)
-                     (or decls "-") forced))
+    (println (format "NS-STATS %s ms=%d peak-after-gc-mb=%.0f live-after-mb=%s live-decls=%s full-gcs=%d"
+                     ns ms (/ (max @peak-after-gc (or bytes 0)) mb)
+                     (if bytes (format "%.0f" (/ bytes mb)) "-") (or decls "-") forced))
     (flush)
     counters))
 
@@ -119,7 +127,7 @@
   (let [totals (apply merge-with + {:test 0 :pass 0 :fail 0 :error 0}
                       (mapv run-namespace (map symbol names)))
         {:keys [test pass fail error]} totals]
-    (println (format "RUNNER-MEASUREMENT ms=%d (full GCs after each namespace) live-decls=%d"
+    (println (format "RUNNER-MEASUREMENT ms=%d (full GCs for live-after-mb) live-decls=%d"
                      @measuring-ms (:decls (live-heap))))
     (println (format "\nRan %d tests containing %d assertions.\n%d failures, %d errors."
                      test (+ pass fail error) fail error))
