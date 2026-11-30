@@ -1,3 +1,11 @@
+;   Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+
 ;; CljCore S1b: the embedding chain Value → CljM.V → Tm (doc/clj-core-design.md §3.4).
 ;; Read and evaluated in order by ansatz.clj-core.embed/install!, after CljCore's types and
 ;; syntax, the Value type, the CljM model and its codecs, and the opaque CljCore.dblBits.
@@ -587,10 +595,10 @@
 
 ;; ιM then πM is the identity on well-formed CljM values (strings by the hypothesis
 ;; String.ofList ∘ String.toList = id, Lean's String.ofList_toList).
-(a/theorem CljCore.piM_iotaM [hstr :- (forall [s :- String] (= String (String.ofList (String.toList s)) s)),
-                              x :- CljM.V, h :- (= Bool (CljCore.wfM 0 x) true)]
+;; The string round trip is Lean's String.ofList_toList (in the bundled Init tier since v4.36).
+(a/theorem CljCore.piM_iotaM [x :- CljM.V, h :- (= Bool (CljCore.wfM 0 x) true)]
   (= (Option CljM.V) (CljCore.piM (CljCore.iotaM x)) (Option.some CljM.V x))
-  (exact (And.left (CljCore.piM_iotaM_all hstr x) h)))
+  (exact (And.left (CljCore.piM_iotaM_all (fn [s :- String] (String.ofList_toList s)) x) h)))
 
 ;; ── Round trip πV ∘ ιV ─────────────────────────────────────────────────────────────────────
 

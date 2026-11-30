@@ -1,3 +1,16 @@
+;   Copyright (c) Rich Hickey. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+;
+;   Portions Copyright (c) 2026 Christian Weilbach
+;   Derived from clojure/core.clj (Clojure 1.12.0):
+;   the expansion of `loop` (clojure.core/loop) and the
+;   destructuring of fn parameters (clojure.core/maybe-destructured).
+
 (ns ansatz.clj-core.front
   "CljCore S2: the front end (doc/clj-core-design.md §1.1, §1.2). Clojure forms, read by the host
    reader and macroexpanded by the host Clojure 1.12, become closed `CljCore.Tm` terms in the
@@ -395,8 +408,7 @@
 ;
 ;   Applies to the `loop` branch of expand-1 below, which follows the expansion of the
 ;   clojure.core/loop macro, and to desugar-fn above, which follows the parameter
-;   destructuring of clojure.core/fn (maybe-destructured). The Eclipse Public License 1.0
-;   text is in resources/ansatz/clj_core/epl-v10.html.
+;   destructuring of clojure.core/fn (maybe-destructured).
 (defn expand-1
   "One expansion step of a form whose head is a macro (or nil when it is not a macro call)."
   [env form]

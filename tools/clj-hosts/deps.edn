@@ -4,9 +4,10 @@
  :aliases
  {:clj-1.13 {:extra-deps {org.clojure/clojure {:mvn/version "1.13.0-alpha11"}}}
   :cljs {:extra-deps {org.clojure/clojurescript {:mvn/version "1.12.145"}}}
-  ;; the CljCore model profiles (clj-hosts.cljcore-runner): Ansatz from this checkout
+  ;; the CljCore model profiles (clj-hosts.cljcore-runner): the EPL-1.0 module modules/clj-core
+  ;; from this checkout, with Ansatz from the same checkout as its dependency
   ;; (run `clj -T:build javac` at the repository root first)
-  :cljcore {:extra-deps {org.replikativ/ansatz {:local/root "../.."}}
+  :cljcore {:extra-deps {org.replikativ/ansatz-clj-core {:local/root "../../modules/clj-core"}}
             :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
   ;; development only: an nREPL for working on the runners
   :nrepl {:extra-deps {nrepl/nrepl {:mvn/version "1.3.1"}}

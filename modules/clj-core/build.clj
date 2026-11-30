@@ -41,6 +41,7 @@
   [entry]
   (or (re-matches #"META-INF/.*" entry)
       (contains? (set licence-files) entry)
+      (= "ansatz/" entry)
       (re-matches #"ansatz/(clj_core\.clj|clj_core/.*)" entry)))
 
 (defn- jar-entries [path]

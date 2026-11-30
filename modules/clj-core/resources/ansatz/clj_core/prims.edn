@@ -1,3 +1,11 @@
+;   Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+
 ;; CljCore S2: the primitive tables and the host profiles (doc/clj-core-design.md §1.4, §3.6, §6).
 ;; Read and evaluated by ansatz.clj-core.eval/install! after the embedding (embed.edn): the
 ;; JVM 1.12 table is CljM's first-order ops transported through the embedding (πM on the

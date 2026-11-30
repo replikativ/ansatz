@@ -133,7 +133,7 @@ line per contract row. `results/results.edn` is the full data, one map per probe
 
 ## CljCore as a harness host
 
-The CljCore model (doc/clj-core-design.md §7) runs the corpus as four model profiles,
+The CljCore model (modules/clj-core/doc/clj-core-design.md §7) runs the corpus as four model profiles,
 `model-jvm112`, `model-bb`, `model-js` (cljs) and `model-nbb`, each compared with its host:
 
 ```bash
@@ -347,7 +347,7 @@ claim behind them are "unpredicted". Probe ids below refer to `results/matrix.md
   So an oracle that keys iteration order on the insertion history is needed (not just
   over-approximate) for array maps, cljs small sets and colliding keys; for hash-ordered
   collections without collisions the order is a function of the contents. (S3 states it as a
-  position per key with collision groups in insertion order; doc/clj-core-design.md §3.5.)
+  position per key with collision groups in insertion order; modules/clj-core/doc/clj-core-design.md §3.5.)
 
 ### For M1 (CljCore) and CljM
 

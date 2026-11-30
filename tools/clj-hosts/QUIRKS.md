@@ -2,7 +2,7 @@
 
 Behaviour the harness has found that a formal semantics must either model, leave as "no claim", or
 exclude. One row per quirk, with the probes that show it (ids in `results/matrix.md`) and how
-CljCore treats it (`doc/clj-core-design.md`).
+CljCore treats it (`modules/clj-core/doc/clj-core-design.md`).
 
 **Coverage is partial by design.** Clojure has no standard, and its hosts differ in many corners. We
 do not try to cover every edge case. Behaviour that is not listed here, and not specified in the
@@ -108,7 +108,7 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 
 ## Found by the review (corpus/16-review.cljc, 17-review-resource.cljc)
 
-Host claims in `results/review-hosts.md`; treatments as built in S3 (`doc/clj-core-design.md`
+Host claims in `results/review-hosts.md`; treatments as built in S3 (`modules/clj-core/doc/clj-core-design.md`
 §1.1 for the fragment, §8 "S3 as built").
 
 | Quirk | Hosts | Probes | Treatment |

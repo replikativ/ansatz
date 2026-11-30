@@ -1,4 +1,4 @@
-;; Review probes that hit host resource limits (doc/clj-core-design.md §10): run on the hosts
+;; Review probes that hit host resource limits (modules/clj-core/doc/clj-core-design.md §10): run on the hosts
 ;; only (`bb hosts --corpus corpus/17-review-resource.cljc`). The model has no stack limit, so
 ;; it would compute the deep recursion (given the moves) where every host throws.
 

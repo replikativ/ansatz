@@ -1,5 +1,9 @@
 # CljCore: a formal core of Clojure, and λK on top of it (M1 design)
 
+<!-- Copyright (c) 2026 Christian Weilbach. Part of the CljCore module, licensed under the Eclipse
+     Public License 1.0 (see ../LICENSE and ../NOTICE). Paths in this document are relative to the
+     repository root; CljCore's own files live under modules/clj-core/. -->
+
 **Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note.**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of

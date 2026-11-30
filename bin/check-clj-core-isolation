@@ -7,8 +7,10 @@ set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root"
 
+# resources/ansatz/bundle.edn is excluded: its generation record lists the paths and hashes of
+# the source files present when the bundled Init tier was generated (provenance, not a use).
 if git grep -nE 'ansatz\.clj-core([.[:space:])"]|$)|ansatz/clj_core([/.]|$)|modules/clj-core' \
-     -- src src-java resources build.clj deps.edn; then
+     -- src src-java resources build.clj deps.edn ':!resources/ansatz/bundle.edn'; then
   echo "The Apache sources above name the EPL CljCore module (modules/clj-core)" >&2
   exit 1
 fi
