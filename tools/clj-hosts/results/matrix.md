@@ -127,7 +127,7 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:dyn/with-redefs` | `[(with-redefs [probe-static 9] probe-static) probe-static]` | common | `[9 1]` | = | = | = | = |
 | `:dyn/late-binding-1` | `(probe-caller)` | common | `1` | = | = | = | = |
 | `:dyn/late-binding-2` | `(probe-caller)` | common | `2` | = | = | = | = |
-| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x1d069baf "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
+| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0xd200fe4 "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
 | `:dyn/bound-fn` (pred. H) | `(let [f (binding [*probe-dyn* 2] (bound-fn [] *probe-dyn*))] (f))` | host-dependent (evaluator-js) | `2` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `2` |
 | `:dyn/var-meta-dynamic` | `(boolean (:dynamic (meta (var *probe-dyn*))))` | common | `true` | = | = | = | = |
 | `:dyn/defonce` | `probe-once` | common | `1` | = | = | = | = |
@@ -191,9 +191,9 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 |---|---|---|---|---|---|---|---|
 | `:ev/fixed-preferred` | `(let [f (fn ([x] [:fixed x]) ([x & r] [:var x r]))] [(f 1) (f 1 2)])` | common | `[[:fixed 1] [:var 1 (2)]]` | = | = | = | = |
 | `:ev/variadic-zero-fixed` | `(let [f (fn ([] :none) ([& r] [:var r]))] [(f) (f 1)])` | common | `[:none [:var (1)]]` | = | = | = | = |
-| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x771bf73f "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x5d42c1b9 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/two-variadic` | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | host-dependent (library) | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
-| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x41fc7a55 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x4872ed81 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/apply-0` | `(apply + [])` | common | `0` | = | = | = | = |
 | `:ev/apply-1` | `(apply + 1 [])` | common | `1` | = | = | = | = |
 | `:ev/apply-many` | `(apply + 1 2 [3 4])` | common | `10` | = | = | = | = |
@@ -494,6 +494,153 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:rec/equality-same-type` | `[(= (->ProbeR 1 2) (->ProbeR 1 2)) (= (->ProbeR 1 2) (map->ProbeR {:a 1 :b 2}))]` | common | `[true true]` | = | = | = | = |
 | `:rec/hash-vs-map` (pred. none) | `(= (hash (->ProbeR 1 2)) (hash {:a 1 :b 2}))` | common | `false` | = | = | = | = |
 | `:rec/printed` (pred. none) | `(pr-str (->ProbeR 1 2))` | host-dependent (evaluator-js) | `"#clj_hosts.scratch.ProbeR{:a 1, :b 2}"` | = | = | `"#clj-hosts.scratch.ProbeR{:a 1, :b 2}"` | `"#clj_hosts.scratch.ProbeR{:a 1, :b 2}"` |
+
+## S4: map entries — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4e/key-first` | `(key (first {:a 1}))` | common | `:a` | = | = | = | = |
+| `:s4e/val-first` | `(val (first {:a 1}))` | common | `1` | = | = | = | = |
+| `:s4e/entry-q-first` | `(map-entry? (first {:a 1}))` | common | `true` | = | = | = | = |
+| `:s4e/entry-q-vector` | `(map-entry? [:a 1])` | common | `false` | = | = | = | = |
+| `:s4e/entry-q-nil` | `(map-entry? nil)` | common | `false` | = | = | = | = |
+| `:s4e/entry-q-seq-of-map` | `(map-entry? (first (seq {:a 1 :b 2})))` | common | `true` | = | = | = | = |
+| `:s4e/key-vector-throws` | `(key [1 2])` | common | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:s4e/val-nil-throws` | `(val nil)` | common | `throws NullPointerException: Cannot invoke "java.util.Map$Entry.getValue()" because "e" i…` | = | = | = | = |
+| `:s4e/find-map` | `(find {:a 1 :b 2} :b)` | common | `[:b 2]` | = | = | = | = |
+| `:s4e/find-map-absent` | `(find {:a 1} :z)` | common | `nil` | = | = | = | = |
+| `:s4e/find-map-nil-val` | `(val (find {:a nil} :a))` | common | `nil` | = | = | = | = |
+| `:s4e/find-nil` | `(find nil :a)` | common | `nil` | = | = | = | = |
+| `:s4e/find-vector` | `(find [5 6] 1)` | common | `[1 6]` | = | = | = | = |
+| `:s4e/find-vector-out` | `(find [5 6] 2)` | common | `nil` | = | = | = | = |
+| `:s4e/find-vector-neg` | `(find [5 6] -1)` | common | `nil` | = | = | = | = |
+| `:s4e/find-entry-q` | `(map-entry? (find {:a 1} :a))` | common | `true` | = | = | = | = |
+| `:s4e/find-vector-key` | `(key (find [5 6] 0))` | common | `0` | = | = | = | = |
+| `:s4e/find-stored-key` | `(key (find {[1] :a} '(1)))` | common | `[1]` | = | = | = | = |
+| `:s4e/find-set` | `(find #{1} 1)` | host-dependent (library) | `throws IllegalArgumentException: find not supported on type: clojure.lang.PersistentHashSet` | = | = | `nil` | = |
+| `:s4e/find-big-map` | `(val (find (zipmap (range 10) (range 10)) 7))` | common | `7` | = | = | = | = |
+| `:s4e/key-closure-val` | `(key (first {:f inc}))` | common | `:f` | = | = | = | = |
+| `:s4e/keys-closure-vals` | `(vec (keys {:f inc :g dec}))` | common | `[:f :g]` | = | = | = | = |
+| `:s4e/map-key` | `(vec (map key {:a 1 :b 2}))` | common | `[:a :b]` | = | = | = | = |
+| `:s4e/map-val` | `(vec (map val {:a 1 :b 2}))` | common | `[1 2]` | = | = | = | = |
+| `:s4e/entry-vector-q` | `(vector? (first {:a 1}))` | common | `true` | = | = | = | = |
+| `:s4e/entry-conj` | `(conj (first {:a 1}) 2)` | common | `[:a 1 2]` | = | = | = | = |
+| `:s4e/entry-conj-q` | `(map-entry? (conj (first {:a 1}) 2))` | common | `false` | = | = | = | = |
+| `:s4e/entry-assoc` | `(assoc (first {:a 1}) 1 :x)` | common | `[:a :x]` | = | = | = | = |
+| `:s4e/entry-assoc-q` | `(map-entry? (assoc (first {:a 1}) 1 :x))` | common | `false` | = | = | = | = |
+| `:s4e/entry-eq` | `(= (first {:a 1}) [:a 1])` | common | `true` | = | = | = | = |
+| `:s4e/entry-invoke` | `((first {:a 1}) 0)` | common | `:a` | = | = | = | = |
+| `:s4e/entry-count` | `(count (first {:a 1}))` | common | `2` | = | = | = | = |
+| `:s4e/entry-nth` | `(nth (first {:a 1}) 1)` | common | `1` | = | = | = | = |
+| `:s4e/entry-get` | `(get (first {:a 1}) 0)` | common | `:a` | = | = | = | = |
+| `:s4e/entry-destructure` | `(let [[k v] (first {:a 1})] [k v])` | common | `[:a 1]` | = | = | = | = |
+| `:s4e/entry-into-map` | `(into {} [(first {:a 1}) (first {:b 2})])` | common | `{:a 1, :b 2}` | = | = | = | = |
+| `:s4e/entry-seq` | `(seq (first {:a 1}))` | common | `(:a 1)` | = | = | = | = |
+
+## S4: empty — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4e/empty-entry` | `(empty (first {:a 1}))` | common | `nil` | = | = | = | = |
+| `:s4e/empty-vector` | `(empty [1 2])` | common | `[]` | = | = | = | = |
+| `:s4e/empty-list` | `(empty '(1))` | common | `()` | = | = | = | = |
+| `:s4e/empty-map` | `(empty {:a 1})` | common | `{}` | = | = | = | = |
+| `:s4e/empty-set` | `(empty #{1})` | common | `#{}` | = | = | = | = |
+| `:s4e/empty-vector-seq` | `(empty (seq [1 2]))` | common | `()` | = | = | = | = |
+| `:s4e/empty-lazy` | `(empty (map inc [1]))` | common | `()` | = | = | = | = |
+| `:s4e/empty-cons` | `(empty (cons 1 [2]))` | common | `()` | = | = | = | = |
+| `:s4e/empty-string` | `(empty "ab")` | common | `nil` | = | = | = | = |
+| `:s4e/empty-nil` | `(empty nil)` | common | `nil` | = | = | = | = |
+| `:s4e/empty-number` | `(empty 1)` | common | `nil` | = | = | = | = |
+| `:s4e/empty-fn` | `(empty inc)` | common | `nil` | = | = | = | = |
+
+## S4: Cons cells — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4s/cons-list-q` | `(list? (cons 1 '(2)))` | host-dependent (library) | `false` | = | = | `true` | = |
+| `:s4s/cons-nil-list-q` | `(list? (cons 1 nil))` | common | `true` | = | = | = | = |
+| `:s4s/cons-vector-list-q` | `(list? (cons 1 [2]))` | host-dependent (library) | `false` | = | = | `true` | = |
+| `:s4s/cons-seq-q` | `(seq? (cons 1 [2]))` | common | `true` | = | = | = | = |
+| `:s4s/cons-on-list` | `(cons 1 '(2))` | host-dependent (library) | `(1 2)` | = | = | `(1 2)` | = |
+| `:s4s/cons-on-vector` | `(cons 1 [2])` | host-dependent (library) | `(1 2)` | = | = | `(1 2)` | = |
+| `:s4s/cons-on-empty-vector` | `(cons 1 [])` | host-dependent (library) | `(1)` | = | = | `(1)` | = |
+| `:s4s/seq-of-cons` | `(seq (cons 1 '(2)))` | host-dependent (library) | `(1 2)` | = | = | `(1 2)` | = |
+| `:s4s/rest-cons-list` | `(rest (cons 1 '(2)))` | common | `(2)` | = | = | = | = |
+| `:s4s/next-cons-list` | `(next (cons 1 '(2 3)))` | common | `(2 3)` | = | = | = | = |
+| `:s4s/rest-cons-vector` | `(rest (cons 1 [2 3]))` | common | `(2 3)` | = | = | = | = |
+| `:s4s/next-cons-vector` | `(next (cons 1 [2 3]))` | common | `(2 3)` | = | = | = | = |
+| `:s4s/rest-cons-lazy` | `(rest (cons 1 (map inc [0])))` | common | `(1)` | = | = | = | = |
+| `:s4s/rest-cons-empty-list` | `(rest (cons 1 ()))` | common | `()` | = | = | = | = |
+| `:s4s/rest-cons-empty-vector` | `(rest (cons 1 []))` | common | `()` | = | = | = | = |
+| `:s4s/next-cons-single` | `(next (cons 1 '()))` | common | `nil` | = | = | = | = |
+| `:s4s/rest-rest-cons2` | `(rest (rest (cons 1 (cons 2 '(3)))))` | common | `(3)` | = | = | = | = |
+| `:s4s/rest-cons2` | `(rest (cons 1 (cons 2 '(3))))` | host-dependent (library) | `(2 3)` | = | = | `(2 3)` | = |
+| `:s4s/conj-seq` | `(conj (seq [1 2]) 0)` | host-dependent (library) | `(0 1 2)` | = | = | `(0 1 2)` | = |
+| `:s4s/rest-conj-seq` | `(rest (conj (seq [1 2]) 0))` | common | `(1 2)` | = | = | = | = |
+| `:s4s/conj-lazy` | `(conj (map inc [0 1]) 1)` | host-dependent (library) | `(1 1 2)` | = | = | `(1 1 2)` | = |
+| `:s4s/rest-conj-lazy` | `(rest (conj (map inc [0 1]) 1))` | common | `(1 2)` | = | = | = | = |
+| `:s4s/rest-conj-list` | `(rest (conj '(1 2) 0))` | common | `(1 2)` | = | = | = | = |
+| `:s4s/apply-rest-cons` | `(apply (fn [& r] [r (list? r)]) (cons 1 '(2)))` | host-dependent (library) | `[(1 2) false]` | = | = | `[(1 2) true]` | = |
+| `:s4s/recursive-build` | `(letfn [(f [n] (if (zero? n) nil (cons n (f (dec n)))))] (let [s (f 3)] [s (rest s) (rest …` | host-dependent (library) | `[(3 2 1) (2 1) (1) true]` | = | = | `[(3 2 1) (2 1) (1) true]` | = |
+
+## S4: lazy seqs — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4s/lazy-itself` | `(map inc [0 1])` | common | `(1 2)` | = | = | = | = |
+| `:s4s/lazy-list-q` | `(list? (map inc [0 1]))` | common | `false` | = | = | = | = |
+| `:s4s/seq-lazy` | `(seq (map inc [0 1]))` | host-dependent (library) | `(1 2)` | = | = | `(1 2)` | = |
+| `:s4s/seq-lazy-list-q` | `(list? (seq (map inc [0 1])))` | host-dependent (library) | `false` | = | = | `true` | = |
+| `:s4s/seq-lazy-chunked-list-q` | `(list? (seq (map inc (vec (range 40)))))` | common | `false` | = | = | = | = |
+| `:s4s/next-lazy` | `(next (map inc [0 1]))` | host-dependent (library) | `(2)` | = | = | `(2)` | = |
+| `:s4s/rest-lazy` | `(rest (map inc [0 1]))` | common | `(2)` | = | = | = | = |
+| `:s4s/rest-lazy-last` | `(rest (map inc [0]))` | common | `()` | = | = | = | = |
+| `:s4s/seq-filter` | `(seq (filter odd? [1 2 3]))` | host-dependent (library) | `(1 3)` | = | = | `(1 3)` | = |
+| `:s4s/lazy-empty` | `(map inc [])` | common | `()` | = | = | = | = |
+| `:s4s/seq-lazy-empty` | `(seq (map inc []))` | common | `nil` | = | = | = | = |
+| `:s4s/destructure-lazy-rest` | `(let [[a & r] (map inc [1 2 3])] [a r])` | host-dependent (library) | `[2 (3 4)]` | = | = | `[2 (3 4)]` | = |
+| `:s4s/destructure-vector-rest` | `(let [[a & r] [1 2 3]] [a r])` | common | `[1 (2 3)]` | = | = | = | = |
+| `:s4s/apply-lazy` | `(apply + (map inc [1 2 3]))` | common | `9` | = | = | = | = |
+| `:s4s/apply-lazy-rest-list-q` | `(apply (fn [& r] (list? r)) (map inc [1 2]))` | host-dependent (library) | `false` | = | = | `true` | = |
+| `:s4s/seq-keys` | `(seq (keys {:a 1 :b 2}))` | common | `(:a :b)` | = | = | = | = |
+| `:s4s/rest-keys` | `(rest (keys {:a 1 :b 2}))` | common | `(:b)` | = | = | = | = |
+| `:s4s/keys-list-q` | `(list? (keys {:a 1 :b 2}))` | common | `false` | = | = | = | = |
+
+## S4: small sets on the js hosts — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4s/set-conj-order-ab` | `(vec (conj #{:a} :b))` | host-dependent (library) | `[:b :a]` | = | = | `[:a :b]` | = |
+| `:s4s/set-conj-order-ba` | `(vec (conj #{:b} :a))` | common | `[:b :a]` | = | = | = | = |
+| `:s4s/set-literal-order` | `(vec #{:x :y :z})` | host-dependent (evaluator-js) | `[:y :z :x]` | = | = | = | `[:x :y :z]` |
+| `:s4s/set-literal-computed-order` | `(vec #{(keyword "p") :q :r})` | host-dependent (evaluator-js) | `[:q :r :p]` | = | = | = | `[:p :q :r]` |
+| `:s4s/set-reduce` | `(reduce + #{1 2 3})` | common | `6` | = | = | = | = |
+| `:s4s/set-first-single` | `(first #{:a})` | common | `:a` | = | = | = | = |
+| `:s4s/set-nested-constant` | `(vec (first [#{:u :v :w}]))` | host-dependent (evaluator-js) | `[:v :w :u]` | = | = | = | `[:u :v :w]` |
+| `:s4s/set-quoted` | `(vec '#{:u :v :w})` | host-dependent (evaluator-js) | `[:v :w :u]` | = | = | = | `[:u :v :w]` |
+
+## S4: -0 on the js hosts — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4n/neg-zero` | `(- 0)` | host-dependent (library) | `0` | = | = | `-0.0` | = |
+| `:s4n/mul-zero-neg` | `(* 0 -1)` | host-dependent (library) | `0` | = | = | `-0.0` | = |
+| `:s4n/mul-neg-zero` | `(* -2 0)` | host-dependent (library) | `0` | = | = | `-0.0` | = |
+| `:s4n/mul-zero-zero` | `(* 0 0)` | common | `0` | = | = | = | = |
+| `:s4n/sub-zero` | `(- 0 0)` | common | `0` | = | = | = | = |
+| `:s4n/neg-zero-eq` | `(= (- 0) 0)` | common | `true` | = | = | = | = |
+
+## S4: macros that expand to nil or false — predicted —
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:s4m/cond-empty` | `(cond)` | common | `nil` | = | = | = | = |
+| `:s4m/cond-no-match` | `(cond false 1)` | common | `nil` | = | = | = | = |
+| `:s4m/or-empty` | `(or)` | common | `nil` | = | = | = | = |
+| `:s4m/and-false` | `(and false)` | common | `false` | = | = | = | = |
+| `:s4m/when-false` | `(when false 1)` | common | `nil` | = | = | = | = |
+| `:s4m/cond-fn` | `((fn [a b] (cond (< a b) a (> a b) b :else 0)) 1 2)` | common | `1` | = | = | = | = |
 
 ## 3.3 long arithmetic within ±2^53 — predicted S
 

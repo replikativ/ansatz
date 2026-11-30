@@ -123,7 +123,7 @@
 
 (def ^:dynamic *results-dir* "results")
 
-(defn- read-claims
+(defn read-claims
   "{id claim} of `host`: results/raw/HOST.run1.out when present, else the committed
    results/results.edn."
   [host]
@@ -287,33 +287,41 @@
                                        (assoc-in c [:lit q] (perm->index (mapv #(nth p %) sigma)))))]
                       (recur (into (subvec queue 1) (remove seen repaired)) (conj seen c) (inc runs) complete?))))))))))))
 
+(defn run-corpus
+  "Run the corpus files under `profile` (\"jvm112\", \"bb\", \"js\", \"nbb\"), one session for all
+   of them, calling `emit` on each probe's result line ({:id :host :claim :detail})."
+  [profile files emit]
+  (binding [ev/*host* (keyword profile)]
+    (let [host (str "model-" profile)
+          s0 (ev/session (keyword profile) scratch-ns)
+          claims (read-claims (host-of profile))]
+      (reduce
+       (fn [s path]
+         (reduce
+          (fn [s entry]
+            (if-not (and (map? entry) (:id entry))
+              s
+              (let [base {:id (:id entry) :host host}
+                    t0 (System/nanoTime)
+                    [out s2 orc] (cond
+                                   (contains? entry :src)
+                                   [(outcome {:no-claim "a reader probe (the reader is not modelled)"}) s]
+                                   ;; syntax-quote is expanded by the reader: the model reads with 1.12's
+                                   (and (not= profile "jvm112") (some-> (::text entry) (.contains "`")))
+                                   [(outcome {:no-claim "syntax-quote, expanded by the 1.12 reader, not this host's"}) s]
+                                   :else
+                                   (search s (dissoc entry ::text) (get claims (:id entry))))]
+                (emit (cond-> (-> (merge base out)
+                                  (assoc-in [:detail :ms] (Math/round (/ (- (System/nanoTime) t0) 1e6))))
+                        orc (assoc-in [:detail :oracle] orc)))
+                s2)))
+          s (read-corpus path (features profile))))
+       s0 files)
+      nil)))
+
 (defn run-profile! [profile files]
-  (let [host (str "model-" profile)
-        s0 (ev/session (keyword profile) scratch-ns)
-        claims (read-claims (host-of profile))]
-    (reduce
-     (fn [s path]
-       (reduce
-        (fn [s entry]
-          (if-not (and (map? entry) (:id entry))
-            s
-            (let [base {:id (:id entry) :host host}
-                  t0 (System/nanoTime)
-                  [out s2 orc] (cond
-                                 (contains? entry :src)
-                                 [(outcome {:no-claim "a reader probe (the reader is not modelled)"}) s]
-                                 ;; syntax-quote is expanded by the reader: the model reads with 1.12's
-                                 (and (not= profile "jvm112") (some-> (::text entry) (.contains "`")))
-                                 [(outcome {:no-claim "syntax-quote, expanded by the 1.12 reader, not this host's"}) s]
-                                 :else
-                                 (search s (dissoc entry ::text) (get claims (:id entry))))]
-              (norm/emit! (cond-> (-> (merge base out)
-                                      (assoc-in [:detail :ms] (Math/round (/ (- (System/nanoTime) t0) 1e6))))
-                            orc (assoc-in [:detail :oracle] orc)))
-              s2)))
-        s (read-corpus path (features profile))))
-     s0 files)
-    (norm/emit! {:done true :host host :version {:clojure (clojure-version) :cljcore "S3"}})))
+  (run-corpus profile files norm/emit!)
+  (norm/emit! {:done true :host (str "model-" profile) :version {:clojure (clojure-version) :cljcore "S4"}}))
 
 (defn -main [& args]
   (let [[profiles [_ & files]] (split-with #(not= "--" %) args)]

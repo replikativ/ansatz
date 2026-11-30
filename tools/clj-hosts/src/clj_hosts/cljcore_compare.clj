@@ -18,18 +18,11 @@
   (:require [babashka.fs :as fs]
             [clj-hosts.classify :as classify]
             [clj-hosts.driver :as driver]
+            [clj-hosts.verdict :as verdict]
             [clojure.edn :as edn]
             [clojure.string :as str]))
 
-(def profiles
-  [{:profile "model-jvm112" :host "clj-1.12" :static-reject true}
-   {:profile "model-bb" :host "bb" :static-reject false}
-   {:profile "model-js" :host "cljs" :static-reject true}
-   {:profile "model-nbb" :host "nbb" :static-reject false}])
-
-(def host-bugs
-  "{[host probe-id] evidence}: known host deviations where a sibling host agrees with the model."
-  {})
+(def profiles verdict/profiles)
 
 (defn- committed-claims
   "{id {host claim}} from results/results.edn."
@@ -53,16 +46,7 @@
                     acc (driver/parse-raw (driver/raw-file h 1))))
           {} hosts))
 
-(defn verdict [{:keys [static-reject host]} id model host-claim oracle]
-  (cond
-    (nil? model) :missing
-    (:no-claim model) :no-claim
-    (nil? host-claim) :no-host
-    (= model host-claim) :agree
-    (and (:rejected model) (not static-reject)) :no-claim
-    (contains? host-bugs [host id]) :host-bug
-    (and (:consulted oracle) (not (:complete oracle))) :unresolved
-    :else :model-bug))
+(def verdict verdict/verdict)
 
 (defn- show [claim]
   (cond
@@ -80,8 +64,8 @@
                                (reduce (fn [acc m] (if (:id m) (assoc-in acc [(:id m) p] (:detail m)) acc))
                                        acc (driver/parse-raw (driver/raw-file p 1))))
                              {} (map :profile profiles))]
-    (for [{:keys [id section form-text]} entries]
-      {:id id :section section :form form-text
+    (for [{:keys [id section form-text row]} entries]
+      {:id id :section section :form form-text :row row
        :rows (vec (for [{:keys [profile host] :as p} profiles]
                     (let [m (get-in model [id profile])
                           h (get-in claims [id host])]
@@ -101,6 +85,30 @@
        :searched (count (filter (fn [r] (get-in (first (filter #(= profile (:profile %)) (:rows r))) [:oracle :found])) rs))
        :missing (+ (get f :missing 0) (get f :no-host 0))})))
 
+(defn- contract-section
+  "A generated contract section, one line per contract row and profile: its instances' verdicts,
+   and the first no-claim reason; the instances that are not `agree` or `no-claim` in full."
+  [section rs]
+  (str "\n## " section "\n\n"
+       "One line per contract row and profile (instances `:row/iN`): verdict counts and the first "
+       "no-claim reason.\n\n"
+       "| row | profile | instances | agree | no-claim | unresolved | model-bug | a no-claim reason |\n|---|---|---|---|---|---|---|---|\n"
+       (apply str
+              (for [rows (partition-by :row rs)
+                    :let [row (:row (first rows))]
+                    {:keys [profile]} profiles]
+                (let [cells (map (fn [r] (first (filter #(= profile (:profile %)) (:rows r)))) rows)
+                      f (frequencies (map :verdict cells))
+                      reason (some (fn [c] (when (= :no-claim (:verdict c)) (or (:reason c) "the model makes no claim"))) cells)]
+                  (format "| `%s` | %s | %d | %d | %d | %d | %d | %s |\n" row profile (count cells)
+                          (get f :agree 0) (get f :no-claim 0) (get f :unresolved 0) (get f :model-bug 0)
+                          (if reason (str/replace reason "|" "\\|") "")))))
+       (let [odd (for [r rs c (:rows r) :when (#{:unresolved :model-bug :host-bug :missing :no-host} (:verdict c))] [r c])]
+         (when (seq odd)
+           (str "\n| probe | profile | host claim | model claim | verdict |\n|---|---|---|---|---|\n"
+                (apply str (for [[r {:keys [profile host-claim model verdict]}] odd]
+                             (format "| `%s` | %s | %s | %s | %s |\n" (:id r) profile (show host-claim) (show model) (name verdict)))))))))
+
 (defn render [results]
   (let [sections (distinct (map :section results))
         summ (summary-rows results)]
@@ -119,16 +127,19 @@
                               (if (pos? missing) (str " (" missing " missing)") "")
                               (if (pos? n) (Math/round (* 100.0 (/ agree n))) 0))))
          (apply str
-                (for [section sections]
-                  (str "\n## " section "\n\n"
-                       "| probe | profile | host claim | model claim | verdict |\n|---|---|---|---|---|\n"
-                       (apply str
-                              (for [r (filter #(= section (:section %)) results)
-                                    {:keys [profile host-claim model verdict reason oracle]} (:rows r)]
-                                (format "| `%s` | %s | %s | %s | %s |\n" (:id r) profile (show host-claim)
-                                        (if (and (:no-claim model) reason) (str "no claim: " (str/replace reason "|" "\\|")) (show model))
-                                        (str (name verdict)
-                                             (when (:found oracle) (str " (oracle search, " (:runs oracle) " runs)"))))))))))))
+                (for [section sections
+                      :let [rs (filter #(= section (:section %)) results)]]
+                  (if (every? :row rs)
+                    (contract-section section rs)
+                    (str "\n## " section "\n\n"
+                         "| probe | profile | host claim | model claim | verdict |\n|---|---|---|---|---|\n"
+                         (apply str
+                                (for [r rs
+                                      {:keys [profile host-claim model verdict reason oracle]} (:rows r)]
+                                  (format "| `%s` | %s | %s | %s | %s |\n" (:id r) profile (show host-claim)
+                                          (if (and (:no-claim model) reason) (str "no claim: " (str/replace reason "|" "\\|")) (show model))
+                                          (str (name verdict)
+                                               (when (:found oracle) (str " (oracle search, " (:runs oracle) " runs)")))))))))))))
 
 (defn -main [& files]
   (let [files (or (seq files) driver/model-corpus)

@@ -13,11 +13,11 @@
 
 ## Counts
 
-- all probes (3726): common 3122, host-dependent 543, version-dependent 61, nondeterministic 0, runner-error 0
-- hand probes (660): common 406, host-dependent 228, version-dependent 26, nondeterministic 0, runner-error 0
+- all probes (3838): common 3208, host-dependent 569, version-dependent 61, nondeterministic 0, runner-error 0
+- hand probes (772): common 492, host-dependent 254, version-dependent 26, nondeterministic 0, runner-error 0
 - contract instances (3066): common 2716, host-dependent 315, version-dependent 35, nondeterministic 0, runner-error 0
-- non-common probes by split: evaluator-js 110, evaluator-jvm 37, jvm-version-only 39, library 428
-- non-common probes by difference: char-vs-string 4, number-repr 54, rejected-on-some 37, seq-kind 19, throw-kind 2, timeout-on-some 1, value-vs-throws 213
+- non-common probes by split: evaluator-js 114, evaluator-jvm 37, jvm-version-only 39, library 450
+- non-common probes by difference: char-vs-string 4, number-repr 54, rejected-on-some 37, seq-kind 31, throw-kind 2, timeout-on-some 1, value-vs-throws 214
 
 ## Against the report's predicted tables (hand probes)
 
@@ -25,7 +25,7 @@ S predicted shared: `confirmed` if common, else `contradicted`. H predicted host
 `confirmed` if not common, `contradicted` if common. U predicted unspecified: `consistent` if
 not common, `not-observed` if all hosts agreed (U allows agreement).
 
-Verdicts: confirmed 388, consistent 45, contradicted 60, not-observed 67, unpredicted 100
+Verdicts: confirmed 388, consistent 45, contradicted 60, not-observed 67, unpredicted 212
 
 | section | predicted | probes | common | host-dep. | version-dep. | nondet. | verdicts |
 |---|---|---|---|---|---|---|---|
@@ -64,6 +64,13 @@ Verdicts: confirmed 388, consistent 45, contradicted 60, not-observed 67, unpred
 | 3.2 sorted collections and compare | S | 15 | 13 | 2 | 0 | 0 | confirmed 10, contradicted 4, unpredicted 1 |
 | 3.2 metadata | S | 10 | 10 | 0 | 0 | 0 | confirmed 8, unpredicted 2 |
 | 3.2 records | S | 7 | 5 | 2 | 0 | 0 | confirmed 4, contradicted 1, unpredicted 2 |
+| S4: map entries |  | 37 | 36 | 1 | 0 | 0 | unpredicted 37 |
+| S4: empty |  | 12 | 12 | 0 | 0 | 0 | unpredicted 12 |
+| S4: Cons cells |  | 25 | 14 | 11 | 0 | 0 | unpredicted 25 |
+| S4: lazy seqs |  | 18 | 12 | 6 | 0 | 0 | unpredicted 18 |
+| S4: small sets on the js hosts |  | 8 | 3 | 5 | 0 | 0 | unpredicted 8 |
+| S4: -0 on the js hosts |  | 6 | 3 | 3 | 0 | 0 | unpredicted 6 |
+| S4: macros that expand to nil or false |  | 6 | 6 | 0 | 0 | 0 | unpredicted 6 |
 | 3.3 long arithmetic within ±2^53 | S | 5 | 5 | 0 | 0 | 0 | confirmed 5 |
 | 3.3 beyond 2^53 | H | 4 | 0 | 4 | 0 | 0 | confirmed 4 |
 | 3.3 overflow | H | 13 | 0 | 13 | 0 | 0 | confirmed 12, consistent 1 |
@@ -113,9 +120,9 @@ Verdicts: confirmed 388, consistent 45, contradicted 60, not-observed 67, unpred
 | `:ev/def-in-fn-interned` | S | host-dependent (evaluator-js) | `[(probe-ev-definer) probe-ev-defined]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` | = | = | `[7 7]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` |
 | `:ev/recur-in-if-test` | S | host-dependent (evaluator-js, evaluator-jvm) | `(loop [i 0] (if (recur 1) 1 2))` | `rejected: Can only recur from tail position` | = | `1` | `rejected: ExceptionInfo: Can't recur here` | `1` |
 | `:ev/recur-variadic-rest-as-seq` | S | host-dependent (library) | `((fn [n & xs] (if (pos? n) (recur (dec n) (cons n xs)) xs)) 3)` | `(1 2 3)` | = | = | `(1 2 3)` | = |
-| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x771bf73f "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x5d42c1b9 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/two-variadic` | S | host-dependent (library) | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
-| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x41fc7a55 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x4872ed81 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/apply-arity-error` | S | host-dependent (library) | `(apply (fn [a] a) [1 2])` | `throws ArityException: Wrong number of args (2) passed to: clj-hosts.scratch/eval10…` | = | = | `1` | = |
 | `:ev/catch-by-kind` | S | host-dependent (library) | `#?(:clj (try (inc 9223372036854775807) (catch IllegalArgumentException…` | `:arith` | = | = | `2` | = |
 | `:ev/catch-arity-exception` | S | host-dependent (library) | `(try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :de…` | `:arity` | = | = | `nil` | = |
