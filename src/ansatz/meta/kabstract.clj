@@ -1,8 +1,8 @@
 (ns ansatz.meta.kabstract
   "Lean Meta/KAbstract.lean kabstract and HeadIndex.lean, v4.33.1.
    Abstract keyed occurrences, sharing the caller’s metavariable context.
-   The kernel defeq backend has no transparency setting; head/arity filtering
-   restricts comparisons as in Lean's keyed matching."
+   Candidates are filtered by head and arity, as in Lean's keyed matching, and compared at the
+   requested transparency (meta/is-def-eq under meta/*transparency*)."
   (:require [ansatz.kernel.expr :as e]
             [ansatz.meta :as meta]))
 

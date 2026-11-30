@@ -345,14 +345,8 @@
             (when cache (swap! cache assoc lctx tc))
             tc)))))
 
-(defn java-tc-restricted
-  "Like `java-tc`, but the TypeChecker unfolds only the definitions `pred` (a
-   java.util.function.Predicate on Names) accepts: the kernel's defeq at a restricted
-   transparency (Reducer transparency 0 with an allow predicate; beta, iota, projections and
-   Nat literal arithmetic are not delta and stay; Int has no native arithmetic — it reduces
-   through its definitions, which are delta). Cached on the tc-state under
-   [`cache-key` lctx]; nil when the lctx has let-bindings."
-  ^TypeChecker [st cache-key ^java.util.function.Predicate pred]
+(defn- restricted-tc
+  [st cache-key ^java.util.function.Predicate pred setup]
   (let [cache (:java-tc-cache st)
         lctx (:lctx st)
         k [cache-key lctx]]
@@ -361,11 +355,36 @@
           (let [tc (TypeChecker. ^Env (:env st))]
             (.setTransparency tc 0)
             (.setDeltaAllowPredicate tc pred)
+            (setup tc)
             (doseq [[id d] lctx]
               (when (:type d)
                 (.addLocal tc (long id) (:name d) (:type d))))
             (when cache (swap! cache assoc k tc))
             tc)))))
+
+(defn java-tc-restricted
+  "Like `java-tc`, but the TypeChecker unfolds only the definitions `pred` (a
+   java.util.function.Predicate on Names) accepts: the kernel's defeq at a restricted
+   transparency (Reducer transparency 0 with an allow predicate; beta, iota, projections and
+   Nat literal arithmetic are not delta and stay; Int has no native arithmetic — it reduces
+   through its definitions, which are delta). Cached on the tc-state under
+   [`cache-key` lctx]; nil when the lctx has let-bindings."
+  ^TypeChecker [st cache-key pred]
+  (restricted-tc st cache-key pred (fn [_])))
+
+(defn java-tc-meta-restricted
+  "`java-tc-restricted` for a Meta-level comparison (Lean's isDefEq at a restricted
+   transparency): Nat numerals and offsets are compared by value at every subterm (Lean's
+   isDefEqOffset, TypeChecker.setMetaOffsetCnstrs), and, with `implicit-pred`, implicit and
+   instance-implicit arguments by a companion checker that unfolds what `implicit-pred` accepts
+   (Lean's isDefEqArgs raising their transparency to `.implicit`;
+   TypeChecker.newImplicitArgChecker)."
+  ^TypeChecker [st cache-key pred implicit-pred]
+  (restricted-tc st cache-key pred
+                 (fn [^TypeChecker tc]
+                   (when implicit-pred
+                     (.newImplicitArgChecker tc implicit-pred))
+                   (.setMetaOffsetCnstrs tc true))))
 
 (defn is-def-eq
   "Check definitional equality of two expressions. Delegates to the Java

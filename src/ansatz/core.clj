@@ -1483,20 +1483,22 @@
                     (if (>= i 64) ps
                         (if-let [ps' (try (basic/intro (basic/apply-funext ps)) (catch Throwable _ nil))]
                           (recur ps' (inc i)) ps)))))
-   ;; Lean 4's two tactics, faithfully split (Init/Tactics.lean:606 — `rw` ≡ `rewrite; try rfl`):
+   ;; Lean 4's two tactics, faithfully split (Init/Tactics.lean rwSeq — `rw` ≡ `rewrite; try (with_reducible rfl)`):
    ;;   (rewrite h) / (rewrite <- lemma) / (rewrite (lemma a b)) — rewrite ONLY, leaves the goal.
-   ;;   (rw …)                                                   — rewrite, then `try (rfl)` to close.
+   ;;   (rw …)                                                   — rewrite, then `try (with_reducible rfl)`.
    'rewrite   (fn [ps args] (do-rewrite ps args))
    'rw        (fn [ps args]
-                ;; `rw` = `rewrite` then a cheap reflexivity attempt (Lean appends `try (with_reducible
-                ;; rfl)`). The `try` is essential: a non-refl residual goal survives. (basic/rfl uses
-                ;; full is-def-eq vs Lean's reducible-only — a benign superset under `try`: it can only
-                ;; close MORE refl goals, never reject.)
+                ;; Init/Tactics.lean rwSeq: `rewrite …; try (with_reducible rfl)`. The closing
+                ;; reflexivity unfolds only reducible definitions, so a goal such as
+                ;; `65536 + (n - 65536) = n` stays open, as in Lean.
                 (let [ps' (do-rewrite ps args)]
                   (if (seq (:goals ps'))
-                    (try (basic/rfl ps')
-                         (catch clojure.lang.ExceptionInfo ex
-                           (if (= :tactic-error (:kind (ex-data ex))) ps' (throw ex)))) ps')))
+                    (basic/try-tac ps' #(binding [meta/*transparency* :reducible] (basic/rfl %)))
+                    ps')))
+   ;; Init/Tactics.lean `with_reducible tacs`: run the tactics at reducible transparency
+   ;; (meta/*transparency*, which `rfl` and the meta-level unifier follow)
+   'with_reducible (fn [ps args]
+                     (binding [meta/*transparency* :reducible] (reduce run-tactic ps args)))
    'rcases    (fn [ps args]
                 (let [[term & pats] args
                       pat (if (= 'with (first pats)) (second pats) (first pats))

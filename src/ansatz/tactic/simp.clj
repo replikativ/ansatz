@@ -867,7 +867,8 @@
                   (when @ok
                   ;; Lean tryTheoremCore matches with reducible isDefEq. Normalize
                   ;; both heads with the same reduction used by the index first.
-                    (let [p (dt/reduce-dt env p false whnf-opts)
+                    (let [t-written t
+                          p (dt/reduce-dt env p false whnf-opts)
                           t (dt/reduce-dt env t false whnf-opts)]
                       (cond
                         (and (e/bvar? p) (>= (e/bvar-idx p) depth))
@@ -875,12 +876,16 @@
                       ;; Lean's scoped metavariables cannot capture a binder
                       ;; introduced while matching. Extracted pattern bvars are
                       ;; telescope parameters, so their values must be closed.
-                          (if (e/has-loose-bvars? t)
+                      ;; A parameter is bound to the subterm as written, as Lean's isDefEq
+                      ;; assigns `?x := t`: the index's reduced spelling (an a/structure
+                      ;; class field as its raw projection) is not defeq to it at reducible
+                      ;; transparency, where a class field does not unfold.
+                          (if (e/has-loose-bvars? t-written)
                             (reset! ok false)
                             (if-let [existing (get @subst param-idx)]
-                              (when-not (defeq? existing t)
+                              (when-not (defeq? existing t-written)
                                 (reset! ok false))
-                              (swap! subst assoc param-idx t))))
+                              (swap! subst assoc param-idx t-written))))
 
                   ;; OfNat.ofNat pattern vs literal target
                         (and (e/app? p) (e/lit-nat? t))

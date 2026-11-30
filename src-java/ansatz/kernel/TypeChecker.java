@@ -1064,6 +1064,11 @@ public final class TypeChecker {
                 q = isDefEqProofIrrel(tn, sn);
                 if (q != 0) { by = "proof_irrel"; r = q > 0; return q; }
 
+                if (metaOffsetCnstrs) {
+                    q = isDefEqOffsetMeta(tn, sn);
+                    if (q != 0) { by = "meta_offset"; r = q > 0; return q; }
+                }
+
                 Expr[] pair = {tn, sn};   // lazy_delta_reduction updates the pair even on unknown
                 q = lazyDeltaReduction(pair);
                 if (q == TAIL) { tail[0] = pair[0]; tail[1] = pair[1]; return TAIL; }
@@ -1300,19 +1305,320 @@ public final class TypeChecker {
         Object[] tfa = Reducer.getAppFnArgs(t), sfa = Reducer.getAppFnArgs(s);
         Expr[] tArgs = (Expr[]) tfa[1], sArgs = (Expr[]) sfa[1];
         if (!isDefEq((Expr) tfa[0], (Expr) sfa[0]) || tArgs.length != sArgs.length) return false;
-        for (int i = 0; i < tArgs.length; i++)
+        boolean[] bump = null;
+        for (int i = 0; i < tArgs.length; i++) {
+            if (implicitArgChecker != null && tArgs[i] != sArgs[i]) {
+                if (bump == null) bump = implicitArgPositions((Expr) tfa[0], tArgs);
+                if (bump[i]) {
+                    if (!implicitArgChecker.isDefEq(tArgs[i], sArgs[i])) return false;
+                    continue;
+                }
+            }
             if (!isDefEq(tArgs[i], sArgs[i])) return false;
+        }
         return true;
     }
 
     /** Lean's is_def_eq_args: arguments from the outermost application inward. */
     private boolean isDefEqArgs(Expr t, Expr s) {
+        if (implicitArgChecker != null) {
+            Object[] tfa = Reducer.getAppFnArgs(t), sfa = Reducer.getAppFnArgs(s);
+            Expr[] tArgs = (Expr[]) tfa[1], sArgs = (Expr[]) sfa[1];
+            if (tArgs.length != sArgs.length) return false;
+            boolean[] bump = null;
+            for (int i = tArgs.length - 1; i >= 0; i--) {
+                if (tArgs[i] == sArgs[i]) continue;
+                if (bump == null) bump = implicitArgPositions((Expr) tfa[0], tArgs);
+                if (!(bump[i] ? implicitArgChecker.isDefEq(tArgs[i], sArgs[i]) : isDefEq(tArgs[i], sArgs[i])))
+                    return false;
+            }
+            return true;
+        }
         while (t.tag == Expr.APP && s.tag == Expr.APP) {
             if (!isDefEq((Expr) t.o1, (Expr) s.o1)) return false;
             t = (Expr) t.o0;
             s = (Expr) s.o0;
         }
         return t.tag != Expr.APP && s.tag != Expr.APP;
+    }
+
+    // ============================================================
+    // Meta-level restricted comparison: Lean's argument transparency bump
+    // ============================================================
+
+    /**
+     * Lean v4.36.0 Meta/ExprDefEq.lean isDefEqArgs, with its defaults
+     * backward.isDefEq.respectTransparency and backward.isDefEq.implicitBump: an implicit,
+     * strict-implicit or instance-implicit argument is compared at `.implicit` transparency
+     * when the caller's transparency is lower (withImplicitConfig). A meta-level comparison at a
+     * restricted transparency installs a checker at `.implicit` here
+     * (newImplicitArgChecker); it is null for the kernel's own checking, which compares every
+     * argument alike, as Lean's kernel does.
+     */
+    private TypeChecker implicitArgChecker;
+
+    /**
+     * A checker at the restricted transparency `pred` (Lean's `.implicit`) that compares this
+     * checker's implicit arguments. It shares this checker's local context, so a binder this
+     * checker opened is in scope for it, and takes its own locals from a disjoint id range.
+     * Installed on this checker; returns it.
+     */
+    public TypeChecker newImplicitArgChecker(java.util.function.Predicate<Name> pred) {
+        TypeChecker c = new TypeChecker(env, definitionSafety);
+        c.reducer.setTransparency(0);
+        c.reducer.setDeltaAllowPredicate(pred);
+        c.lctx = this.lctx;
+        c.reducer.setLctx(this.lctx);
+        c.nextId = KERNEL_FRESH_BASE + (1L << 61);
+        this.implicitArgChecker = c;
+        return c;
+    }
+
+    // ============================================================
+    // Meta-level restricted comparison: Lean's isDefEqOffset (Meta/Offset.lean)
+    // ============================================================
+
+    /**
+     * Lean v4.36.0 Meta/ExprDefEq.lean isExprDefEqExpensive tries isDefEqOffset (Meta/Offset.lean)
+     * at every comparison before lazy delta: Nat numerals and offsets written with `OfNat.ofNat`,
+     * `HAdd.hAdd`, `Nat.add`, `Nat.succ` … are compared by value (evalNat), at every transparency,
+     * without unfolding. A meta-level comparison at a restricted transparency turns this on
+     * (setMetaOffsetCnstrs); the kernel's own checking does not use it.
+     */
+    private boolean metaOffsetCnstrs;
+
+    public void setMetaOffsetCnstrs(boolean on) {
+        this.metaOffsetCnstrs = on;
+        if (implicitArgChecker != null) implicitArgChecker.metaOffsetCnstrs = on;
+    }
+
+    private static final Name OFNAT_OFNAT = Name.fromString("OfNat.ofNat");
+    private static final Name INST_OFNAT_NAT = Name.fromString("instOfNatNat");
+    private static final Name ADD_ADD = Name.fromString("Add.add");
+    private static final Name HADD_HADD = Name.fromString("HAdd.hAdd");
+    private static final Name SUB_SUB = Name.fromString("Sub.sub");
+    private static final Name HSUB_HSUB = Name.fromString("HSub.hSub");
+    private static final Name MUL_MUL = Name.fromString("Mul.mul");
+    private static final Name HMUL_HMUL = Name.fromString("HMul.hMul");
+    private static final Name DIV_DIV = Name.fromString("Div.div");
+    private static final Name HDIV_HDIV = Name.fromString("HDiv.hDiv");
+    private static final Name MOD_MOD = Name.fromString("Mod.mod");
+    private static final Name HMOD_HMOD = Name.fromString("HMod.hMod");
+    private static final Name NATPOW_POW = Name.fromString("NatPow.pow");
+    private static final Name POW_POW = Name.fromString("Pow.pow");
+    private static final Name HPOW_HPOW = Name.fromString("HPow.hPow");
+    private static final Name INST_ADD_NAT = Name.fromString("instAddNat");
+    private static final Name INST_SUB_NAT = Name.fromString("instSubNat");
+    private static final Name INST_MUL_NAT = Name.fromString("instMulNat");
+    private static final Name INST_DIV_NAT = Name.fromString("Nat.instDiv");
+    private static final Name INST_MOD_NAT = Name.fromString("Nat.instMod");
+    private static final Name INST_NATPOW_NAT = Name.fromString("instNatPowNat");
+    private static final Name INST_POW_NAT = Name.fromString("instPowNat");
+    private static final Name INST_HADD = Name.fromString("instHAdd");
+    private static final Name INST_HSUB = Name.fromString("instHSub");
+    private static final Name INST_HMUL = Name.fromString("instHMul");
+    private static final Name INST_HDIV = Name.fromString("instHDiv");
+    private static final Name INST_HMOD = Name.fromString("instHMod");
+    private static final Name INST_HPOW = Name.fromString("instHPow");
+    private static final BigInteger EXPONENT_THRESHOLD = BigInteger.valueOf(256);   // exponentiation.threshold
+
+    /** `e` is the application of the constant `n` to exactly `nargs` arguments: its arguments. */
+    private static Expr[] appOf(Expr e, Name n, int nargs) {
+        Object[] fa = Reducer.getAppFnArgs(e);
+        Expr f = (Expr) fa[0];
+        Expr[] args = (Expr[]) fa[1];
+        return f.tag == Expr.CONST && n.equals(f.o0) && args.length == nargs ? args : null;
+    }
+
+    private static boolean isConstNamed(Expr e, Name n) {
+        return e.tag == Expr.CONST && n.equals(e.o0);
+    }
+
+    /** Lean's NatInstTesters: `inst` is `instX` (nullary) or `instHX _ instX`. */
+    private static boolean isInstNat(Expr i, Name base) { return isConstNamed(i, base); }
+
+    private static boolean isInstHNat(Expr i, Name h, Name base) {
+        Expr[] a = appOf(i, h, 2);
+        return a != null && isConstNamed(a[1], base);
+    }
+
+    private static boolean isInstPowNat(Expr i) {
+        Expr[] a = appOf(i, INST_POW_NAT, 2);
+        return a != null && isConstNamed(a[1], INST_NATPOW_NAT);
+    }
+
+    private static boolean isInstHPowNat(Expr i) {
+        Expr[] a = appOf(i, INST_HPOW, 3);
+        return a != null && isInstPowNat(a[2]);
+    }
+
+    /** Lean's evalNat (Meta/Offset.lean): the value of a simple Nat expression, or null. */
+    static BigInteger evalNat(Expr e) {
+        switch (e.tag) {
+            case Expr.LIT_NAT: return (BigInteger) e.o0;
+            case Expr.MDATA: return evalNat((Expr) e.o1);
+            case Expr.CONST: return Name.NAT_ZERO.equals(e.o0) ? BigInteger.ZERO : null;
+            case Expr.APP: break;
+            default: return null;
+        }
+        Object[] fa = Reducer.getAppFnArgs(e);
+        Expr f = (Expr) fa[0];
+        Expr[] a = (Expr[]) fa[1];
+        if (f.tag != Expr.CONST) return null;
+        Name n = (Name) f.o0;
+        int k = a.length;
+        if (n.equals(OFNAT_OFNAT) && k == 3) {
+            Expr[] i = appOf(a[2], INST_OFNAT_NAT, 1);
+            return i != null ? evalNat(a[1]) : null;
+        }
+        if (n.equals(Name.NAT_SUCC) && k == 1) {
+            BigInteger v = evalNat(a[0]);
+            return v == null ? null : v.add(BigInteger.ONE);
+        }
+        int op;   // 0 add 1 sub 2 mul 3 div 4 mod 5 pow
+        Expr x, y;
+        if (k == 2 && n.equals(Name.NAT_ADD)) { op = 0; x = a[0]; y = a[1]; }
+        else if (k == 2 && n.equals(Name.NAT_SUB)) { op = 1; x = a[0]; y = a[1]; }
+        else if (k == 2 && n.equals(Name.NAT_MUL)) { op = 2; x = a[0]; y = a[1]; }
+        else if (k == 2 && n.equals(Name.NAT_DIV)) { op = 3; x = a[0]; y = a[1]; }
+        else if (k == 2 && n.equals(Name.NAT_MOD)) { op = 4; x = a[0]; y = a[1]; }
+        else if (k == 2 && n.equals(Name.NAT_POW)) { op = 5; x = a[0]; y = a[1]; }
+        else if (k == 4 && n.equals(ADD_ADD) && isInstNat(a[1], INST_ADD_NAT)) { op = 0; x = a[2]; y = a[3]; }
+        else if (k == 4 && n.equals(SUB_SUB) && isInstNat(a[1], INST_SUB_NAT)) { op = 1; x = a[2]; y = a[3]; }
+        else if (k == 4 && n.equals(MUL_MUL) && isInstNat(a[1], INST_MUL_NAT)) { op = 2; x = a[2]; y = a[3]; }
+        else if (k == 4 && n.equals(DIV_DIV) && isInstNat(a[1], INST_DIV_NAT)) { op = 3; x = a[2]; y = a[3]; }
+        else if (k == 4 && n.equals(MOD_MOD) && isInstNat(a[1], INST_MOD_NAT)) { op = 4; x = a[2]; y = a[3]; }
+        else if (k == 4 && n.equals(NATPOW_POW) && isInstNat(a[1], INST_NATPOW_NAT)) { op = 5; x = a[2]; y = a[3]; }
+        else if (k == 5 && n.equals(POW_POW) && isInstPowNat(a[2])) { op = 5; x = a[3]; y = a[4]; }
+        else if (k == 6 && n.equals(HADD_HADD) && isInstHNat(a[3], INST_HADD, INST_ADD_NAT)) { op = 0; x = a[4]; y = a[5]; }
+        else if (k == 6 && n.equals(HSUB_HSUB) && isInstHNat(a[3], INST_HSUB, INST_SUB_NAT)) { op = 1; x = a[4]; y = a[5]; }
+        else if (k == 6 && n.equals(HMUL_HMUL) && isInstHNat(a[3], INST_HMUL, INST_MUL_NAT)) { op = 2; x = a[4]; y = a[5]; }
+        else if (k == 6 && n.equals(HDIV_HDIV) && isInstHNat(a[3], INST_HDIV, INST_DIV_NAT)) { op = 3; x = a[4]; y = a[5]; }
+        else if (k == 6 && n.equals(HMOD_HMOD) && isInstHNat(a[3], INST_HMOD, INST_MOD_NAT)) { op = 4; x = a[4]; y = a[5]; }
+        else if (k == 6 && n.equals(HPOW_HPOW) && isInstHPowNat(a[3])) { op = 5; x = a[4]; y = a[5]; }
+        else return null;
+        if (op == 5) {   // evalPow: the exponent first, guarded by checkExponent
+            BigInteger m = evalNat(y);
+            if (m == null || m.compareTo(EXPONENT_THRESHOLD) > 0) return null;
+            BigInteger b = evalNat(x);
+            return b == null ? null : b.pow(m.intValueExact());
+        }
+        BigInteger u = evalNat(x);
+        if (u == null) return null;
+        BigInteger v = evalNat(y);
+        if (v == null) return null;
+        switch (op) {
+            case 0: return u.add(v);
+            case 1: return u.compareTo(v) <= 0 ? BigInteger.ZERO : u.subtract(v);
+            case 2: return u.multiply(v);
+            case 3: return v.signum() == 0 ? BigInteger.ZERO : u.divide(v);
+            default: return v.signum() == 0 ? u : u.mod(v);
+        }
+    }
+
+    /** Lean's isOffset?: `e` as `s + k` (k > 0 unless …), or null. Instances are matched as written. */
+    private static Object[] isOffset(Expr e) {
+        Expr[] a;
+        Expr base, off;
+        if ((a = appOf(e, Name.NAT_SUCC, 1)) != null) {
+            Object[] sk = getOffset(a[0]);
+            return new Object[]{sk[0], ((BigInteger) sk[1]).add(BigInteger.ONE)};
+        }
+        if ((a = appOf(e, Name.NAT_ADD, 2)) != null) { base = a[0]; off = a[1]; }
+        else if ((a = appOf(e, ADD_ADD, 4)) != null && isInstNat(a[1], INST_ADD_NAT)) { base = a[2]; off = a[3]; }
+        else if ((a = appOf(e, HADD_HADD, 6)) != null && isInstHNat(a[3], INST_HADD, INST_ADD_NAT)) { base = a[4]; off = a[5]; }
+        else return null;
+        BigInteger v = evalNat(off);
+        if (v == null) return null;
+        Object[] sk = getOffset(base);
+        return new Object[]{sk[0], ((BigInteger) sk[1]).add(v)};
+    }
+
+    private static Object[] getOffset(Expr e) {
+        Object[] r = isOffset(e);
+        return r != null ? r : new Object[]{e, BigInteger.ZERO};
+    }
+
+    private static final Expr NAT_ADD_FN;
+    static {
+        Expr nat = Expr.mkConst(Name.NAT, new Object[0]);
+        Object[] l0 = new Object[]{Level.ZERO_LEVEL};
+        Object[] l000 = new Object[]{Level.ZERO_LEVEL, Level.ZERO_LEVEL, Level.ZERO_LEVEL};
+        Expr inst = Expr.app(Expr.app(Expr.mkConst(INST_HADD, l0), nat), Expr.mkConst(INST_ADD_NAT, new Object[0]));
+        NAT_ADD_FN = Expr.app(Expr.app(Expr.app(Expr.app(Expr.mkConst(HADD_HADD, l000), nat), nat), nat), inst);
+    }
+
+    /** Lean's mkOffset. */
+    private static Expr mkOffset(Expr e, BigInteger k) {
+        if (k.signum() == 0) return e;
+        BigInteger v = evalNat(e);
+        if (v != null && v.signum() == 0) return Expr.litNat(k);
+        return Expr.app(Expr.app(NAT_ADD_FN, e), Expr.litNat(k));
+    }
+
+    /** Lean's ifNatExpr: is `s` of type Nat? */
+    private boolean isNatTyped(Expr s) {
+        Expr ty = whnf(inferTypeOnly(s));
+        return ty.tag == Expr.CONST && Name.NAT.equals(ty.o0);
+    }
+
+    private int defEqIfNat(Expr s, Expr t) {
+        if (!isNatTyped(s)) return 0;
+        return isDefEq(s, t) ? 1 : -1;
+    }
+
+    /** Lean v4.36.0 Meta/Offset.lean isDefEqOffset: 1 / -1, or 0 (undef). */
+    private int isDefEqOffsetMeta(Expr s, Expr t) {
+        Object[] so = isOffset(s);
+        if (so != null) {
+            Expr s1 = (Expr) so[0];
+            BigInteger k1 = (BigInteger) so[1];
+            Object[] to = isOffset(t);
+            if (to != null) {
+                Expr t1 = (Expr) to[0];
+                BigInteger k2 = (BigInteger) to[1];
+                int c = k1.compareTo(k2);
+                if (c == 0) return defEqIfNat(s1, t1);
+                if (c < 0) return defEqIfNat(s1, mkOffset(t1, k2.subtract(k1)));
+                return defEqIfNat(mkOffset(s1, k1.subtract(k2)), t1);
+            }
+            BigInteger v2 = evalNat(t);
+            if (v2 == null) return 0;
+            if (v2.compareTo(k1) >= 0) return defEqIfNat(s1, Expr.litNat(v2.subtract(k1)));
+            return isNatTyped(s) ? -1 : 0;
+        }
+        BigInteger v1 = evalNat(s);
+        if (v1 == null) return 0;
+        Object[] to = isOffset(t);
+        if (to != null) {
+            Expr t1 = (Expr) to[0];
+            BigInteger k2 = (BigInteger) to[1];
+            if (v1.compareTo(k2) >= 0) return defEqIfNat(Expr.litNat(v1.subtract(k2)), t1);
+            return isNatTyped(s) ? -1 : 0;
+        }
+        BigInteger v2 = evalNat(t);
+        if (v2 == null) return 0;
+        if (!isNatTyped(s)) return 0;
+        return v1.equals(v2) ? 1 : -1;
+    }
+
+    /**
+     * Which of `args` sit at a non-explicit parameter of `fn` (Lean's getFunInfoNArgs
+     * paramInfo binderInfo): the binders of `fn`'s type, instantiated with the arguments in
+     * turn. An argument beyond the type's binders counts as explicit, as in Lean.
+     */
+    private boolean[] implicitArgPositions(Expr fn, Expr[] args) {
+        boolean[] r = new boolean[args.length];
+        Expr ty = inferTypeOnly(fn);
+        for (int i = 0; i < args.length; i++) {
+            if (ty.tag != Expr.FORALL) {
+                ty = whnf(ty);
+                if (ty.tag != Expr.FORALL) break;
+            }
+            r[i] = ExprStore.binderInfoToByte(ty.o3) != 0;
+            ty = Reducer.instantiate1((Expr) ty.o2, args[i]);
+        }
+        return r;
     }
 
     /** Lean's try_eta_expansion (both directions). */
