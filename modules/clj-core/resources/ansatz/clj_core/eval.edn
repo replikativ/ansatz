@@ -106,7 +106,9 @@
     (CljCore.Out.thrown x) (CljCore.Out.thrown x)
     (CljCore.Out.noClaim) CljCore.Out.noClaim
     (CljCore.Out.wrong) CljCore.Out.wrong
-    (CljCore.Out.call g v xs F) (CljCore.Out.call g v xs (fn [u :- CljCore.Tm] (fr (F u))))))
+    (CljCore.Out.call g v xs F) (CljCore.Out.call g v xs (fn [u :- CljCore.Tm] (fr (F u))))
+    (CljCore.Out.oalloc o k) (CljCore.Out.oalloc o (fr k))
+    (CljCore.Out.hw i o k) (CljCore.Out.hw i o (fr k))))
 
 ;; ---------------------------------------------------------------------------
 ;; Application (§1.2 fn*): the fixed arity of exactly n arguments, else the variadic arity when
@@ -229,6 +231,7 @@
 (a/defn CljCore.kindCall [H :- CljCore.Host, a :- Nat, q :- Nat, k :- CljCore.Kind, f :- CljCore.Tm, xs :- (List CljCore.Tm)] CljCore.Out
   (match k
     (CljCore.Kind.vec) (CljCore.collCall H a q CljCore.PrimOp.nth f xs)
+    (CljCore.Kind.svec) (CljCore.collCall H a q CljCore.PrimOp.nth (match f (CljCore.Tm.coll k2 zs) (CljCore.Tm.coll CljCore.Kind.vec zs) _ f) xs)
     (CljCore.Kind.set) (CljCore.collCall H a q CljCore.PrimOp.get f xs)
     _ (CljCore.notFnOut H)))
 
@@ -618,6 +621,10 @@
                                false (CljCore.Out.setd g v (CljCore.Tm.bound fr k)))
     _ (CljCore.frame o (fn [u :- CljCore.Tm] (CljCore.Tm.bound fr u)))))
 
+;; inside quiet a LazySeq's realization is not `sure` (§10.6)
+(a/defn CljCore.unsure [o :- CljCore.HObj] CljCore.HObj
+  (match o (CljCore.HObj.lazy st sure) (CljCore.HObj.lazy st false) _ o))
+
 ;; `quiet b` (eager realization of a lazy library result): a state change, a throw or output in b
 ;; would happen at a realization time the model does not track: no claim
 (a/defn CljCore.quietOut [a :- Nat, q :- Nat, b :- CljCore.Tm, o :- CljCore.Out] CljCore.Out
@@ -626,21 +633,31 @@
     (CljCore.Out.next a2 q2 e) (CljCore.Out.next a2 q2 (CljCore.Tm.quiet e))
     (CljCore.Out.call g v xs F) (CljCore.Out.call g v xs (fn [u :- CljCore.Tm] (CljCore.Tm.quiet (F u))))
     (CljCore.Out.wrong) CljCore.Out.wrong
+    ;; S4b (§10.6): a lazy object's allocation and writes pass, a LazySeq's not `sure`
+    (CljCore.Out.oalloc o k) (CljCore.Out.oalloc (CljCore.unsure o) (CljCore.Tm.quiet k))
+    (CljCore.Out.hw i o k) (CljCore.Out.hw i (CljCore.unsure o) (CljCore.Tm.quiet k))
     _ CljCore.Out.noClaim))
 
 ;; ---------------------------------------------------------------------------
 ;; S3: the heap (§1.5): atoms and volatiles. A write puts the cell's new value in front (the heap
-;; is a log, the first entry of an id is current), so its length counts the writes.
+;; is a log, the first entry of an id is current), so its cell entries count the writes to cells.
+;; S4b: lazy objects (obj entries) share the log and the id space (§10.2); a cell read skips them.
 
 (a/defn CljCore.heapGet [h :- CljCore.Heap, id :- Nat] (Option (Prod Bool CljCore.Tm))
   (match h
     (CljCore.Heap.empty) (Option.none (Prod Bool CljCore.Tm))
     (CljCore.Heap.cell i vol v r) (match (Nat.beq i id)
                                     true (Option.some (Prod Bool CljCore.Tm) (Prod.mk Bool CljCore.Tm vol v))
-                                    false (CljCore.heapGet r id))))
+                                    false (CljCore.heapGet r id))
+    (CljCore.Heap.obj i o r) (CljCore.heapGet r id)))
 
-(a/defn CljCore.heapLen [h :- CljCore.Heap] Nat
-  (match h (CljCore.Heap.empty) 0 (CljCore.Heap.cell i vol v r) (+ (CljCore.heapLen r) 1)))
+;; the writes to atom and volatile cells so far (swap!'s retry test, §10.3: writes of lazy objects
+;; do not count)
+(a/defn CljCore.cellWrites [h :- CljCore.Heap] Nat
+  (match h
+    (CljCore.Heap.empty) 0
+    (CljCore.Heap.cell i vol v r) (+ (CljCore.cellWrites r) 1)
+    (CljCore.Heap.obj i o r) (CljCore.cellWrites r)))
 
 (a/defn CljCore.heapSet [h :- CljCore.Heap, id :- Nat, v :- CljCore.Tm] CljCore.Heap
   (match (CljCore.heapGet h id)
@@ -671,13 +688,15 @@
     (List.nil) CljCore.Out.noClaim
     (List.cons x r) (match r (List.nil) (CljCore.Out.alloc vol x (CljCore.Tm.var 0)) (List.cons y r2) CljCore.Out.noClaim)))
 
-;; (deref r): a var's value (as evaluating it), a cell's current value (not read inside quiet)
+;; (deref r): a var's value (as evaluating it), a cell's current value (not read inside quiet), a
+;; Reduced box's value (S4b)
 (a/defn CljCore.derefPrim [h :- CljCore.Heap, qt :- Bool, a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
   (match xs
     (List.nil) CljCore.Out.noClaim
     (List.cons x r) (match r
                       (List.nil) (match x
                                    (CljCore.Tm.vref g) (CljCore.Out.next a q (CljCore.Tm.glob g))
+                                   (CljCore.Tm.red v) (CljCore.Out.next a q v)
                                    (CljCore.Tm.cell id) (match qt
                                                           true CljCore.Out.noClaim
                                                           false (match (CljCore.heapGet h id)
@@ -720,9 +739,10 @@
                                                                      (CljCore.Out.next a q
                                                                                        (CljCore.Tm.let_ (CljCore.Tm.app f (List.cons CljCore.Tm (Prod.snd p) ys))
                                                                                                         (CljCore.Tm.prim CljCore.PrimOp.swapEnd
-                                                                                                                         (CljCore.three x (CljCore.longTm (CljCore.heapLen h)) (CljCore.Tm.var 0))))))))))))
+                                                                                                                         (CljCore.three x (CljCore.longTm (CljCore.cellWrites h)) (CljCore.Tm.var 0))))))))))))
 
-;; JVM: swap! is a compare-and-set loop; a write to the atom by f itself makes the CAS fail
+;; JVM: swap! is a compare-and-set loop; a write to the atom by f itself (counted by cellWrites:
+;; writes of lazy objects, which f's demands may make, do not count) makes the CAS fail
 ;; unless it wrote the identical value, which the model cannot tell: no claim. cljs writes f's
 ;; result whatever happened meanwhile.
 (a/defn CljCore.swapEndPrim [H :- CljCore.Host, h :- CljCore.Heap, xs :- (List CljCore.Tm)] CljCore.Out
@@ -736,7 +756,7 @@
                                          (match (CljCore.cellOf h false x)
                                            (Option.none) CljCore.Out.noClaim
                                            (Option.some p) (match (Bool.or (match (CljCore.Host.tower H) (CljCore.Tower.jvm) false (CljCore.Tower.js) true)
-                                                                           (CljCore.isLongN n (CljCore.heapLen h)))
+                                                                           (CljCore.isLongN n (CljCore.cellWrites h)))
                                                              true (CljCore.Out.store (Prod.fst p) v (CljCore.Tm.var 0))
                                                              false CljCore.Out.noClaim))))))
 
@@ -782,18 +802,957 @@
                                              (Option.some p) (CljCore.Out.next a q (CljCore.Tm.lit (CljCore.Atom.bool (Prod.fst p)))))
                       _ (CljCore.Out.next a q (CljCore.Tm.lit (CljCore.Atom.bool false))))))
 
-;; (lazyOf v): a vector's items as a lazy seq (the eager result of a lazy library function,
-;; under quiet)
+;; (lazyOf v): a vector's items as a lazy seq: the eager result of a lazy library function under
+;; quiet (§10.6, unported producers): a LazySeq realized at a time the hosts do not agree on (done,
+;; not sure), whose cells are not known (`realized`: list? no claim on the js hosts). Unused since
+;; S4b.3 ported every lazy producer of the prelude.
 (a/defn CljCore.lazyOfPrim [a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
   (match xs
     (List.nil) CljCore.Out.noClaim
     (List.cons x r) (match x
                       (CljCore.Tm.coll k ys) (match k
-                                               (CljCore.Kind.vec) (CljCore.Out.next a q (CljCore.Tm.coll CljCore.Kind.lazy ys))
+                                               (CljCore.Kind.vec) (CljCore.Out.oalloc (CljCore.HObj.lazy (CljCore.LzSt.done (match ys
+                                                                                                                             (List.nil) CljCore.nilTm
+                                                                                                                             (List.cons y r2) (CljCore.Tm.coll CljCore.Kind.realized ys)))
+                                                                                                          false)
+                                                                                      (CljCore.Tm.var 0))
                                                _ CljCore.Out.noClaim)
                       _ CljCore.Out.noClaim)))
 
-(a/defn CljCore.primStep [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+;; ---------------------------------------------------------------------------
+;; S4b: lazy sequences (doc/clj-core-design.md §10). A LazySeq, an Iterate and a Cycle node are
+;; heap objects (`lzy id`) with a memo state (LzSt, D17); Cons cells over an unrealized rest are
+;; `scons`, ChunkedCons `chunked`, ranges and repeats the values `rng` and `rep` (they hold no user
+;; code). A primitive that needs the seq of an object answers a demand (`Hd`): the move writes the
+;; object `realizing` and runs its closure in a `forcing` frame at the demand site, then the
+;; primitive is retried (ev re-traverses from the root, so the retry is the same redex seen again,
+;; now with the object further along, §10.3).
+
+;; an object's current state (the first obj entry of its id; cells are skipped)
+(a/defn CljCore.objGet [h :- CljCore.Heap, id :- Nat] (Option CljCore.HObj)
+  (match h
+    (CljCore.Heap.empty) (Option.none CljCore.HObj)
+    (CljCore.Heap.cell i vol v r) (CljCore.objGet r id)
+    (CljCore.Heap.obj i o r) (match (Nat.beq i id)
+                               true (Option.some CljCore.HObj o)
+                               false (CljCore.objGet r id))))
+
+;; what a sequence operation needs: its result (res), or first a demand on object id (write o, its
+;; realizing state, and run the closure f in a `forcing id ran` frame), or first a new Iterate or
+;; Cycle node o, allocated and recorded as id's next (link)
+(a/inductive CljCore.Hd []
+  (res [r CljCore.PrimRes])
+  (demand [id Nat] [o CljCore.HObj] [ran Bool] [f CljCore.Tm])
+  (link [id Nat] [o CljCore.HObj]))
+
+(a/defn CljCore.okH [t :- CljCore.Tm] CljCore.Hd (CljCore.Hd.res (CljCore.PrimRes.ok t)))
+(a/defn CljCore.stuckH [] CljCore.Hd (CljCore.Hd.res CljCore.PrimRes.noClaim))
+(a/defn CljCore.emptyL [] CljCore.Tm (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))
+(a/defn CljCore.minN [m :- Nat, n :- Nat] Nat (match (Nat.ble m n) true m false n))
+(a/defn CljCore.headOr [xs :- (List CljCore.Tm)] CljCore.Tm (match xs (List.nil) CljCore.nilTm (List.cons x r) x))
+
+;; the move of answer r to redex d (§10.3): a demand writes the object's realizing state, and d
+;; becomes (do (forcing id ran (f)) d); a link allocates the node, and d becomes
+;; (do (linkNext #id node) d). d is closed, so it needs no lifting under the binder.
+(a/defn CljCore.hdOut [a :- Nat, q :- Nat, d :- CljCore.Tm, r :- CljCore.Hd] CljCore.Out
+  (match r
+    (CljCore.Hd.res x) (CljCore.primOut a q x)
+    (CljCore.Hd.demand id o ran f) (CljCore.Out.hw id o (CljCore.Tm.let_ (CljCore.Tm.forcing id ran (CljCore.Tm.app f (List.nil CljCore.Tm))) d))
+    (CljCore.Hd.link id o) (CljCore.Out.oalloc o (CljCore.Tm.let_ (CljCore.Tm.prim CljCore.PrimOp.linkNext
+                                                                                   (CljCore.two (CljCore.Tm.lzy id) (CljCore.Tm.var 0)))
+                                                                  d))))
+
+;; a closure of no parameters over the closed term b
+(a/defn CljCore.thunk0 [b :- CljCore.Tm] CljCore.Tm
+  (CljCore.Tm.fnv 0 false (List.cons CljCore.Arity (CljCore.Arity.mk 0 false b) (List.nil CljCore.Arity))))
+
+;; an Iterate node's next node: its seed is (f v), v this node's seed (Iterate.next:
+;; new Iterate(f, first(), UNREALIZED_SEED); cljs Iterate -rest)
+(a/defn CljCore.iterNext [f :- CljCore.Tm, v :- CljCore.Tm] CljCore.HObj
+  (CljCore.HObj.iter f (CljCore.LzSt.pending (CljCore.thunk0 (CljCore.Tm.app f (CljCore.one v)))) (Option.none Nat)))
+
+;; a Cycle node's next node: its current seq is (or (next c) all), c this node's current seq
+;; (Cycle.current; cljs Cycle currentval)
+(a/defn CljCore.cycNext [all :- CljCore.Tm, c :- CljCore.Tm] CljCore.HObj
+  (CljCore.HObj.cyc all
+                    (CljCore.LzSt.pending (CljCore.thunk0 (CljCore.Tm.let_ (CljCore.Tm.prim CljCore.PrimOp.next (CljCore.one c))
+                                                                           (CljCore.Tm.if_ (CljCore.Tm.var 0) (CljCore.Tm.var 0) all))))
+                    (Option.none Nat)))
+
+;; the seq of a non-empty vector: chunked (cseq: the items left in its first chunk) when it has at
+;; least Host.lz.vecChunkMin items (JVM: every vector; cljs: more than 32), else an IndexedSeq (§10.4)
+(a/defn CljCore.vecSeq [H :- CljCore.Host, ys :- (List CljCore.Tm)] CljCore.Tm
+  (match ys
+    (List.nil) CljCore.nilTm
+    (List.cons y r) (match (Nat.ble (CljCore.LzProfile.vecChunkMin (CljCore.Host.lz H)) (List.length CljCore.Tm ys))
+                      true (CljCore.Tm.coll (CljCore.Kind.cseq (CljCore.minN (CljCore.Host.chunk H) (List.length CljCore.Tm ys))) ys)
+                      false (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys))))
+
+;; the seq of a non-empty subvector: not chunked (APersistentVector.Seq; cljs Subvec -seq: a Cons
+;; cell over a lazy seq of the rest, an IList, whose rest is not)
+(a/defn CljCore.svecSeq [H :- CljCore.Host, ys :- (List CljCore.Tm)] CljCore.Tm
+  (match ys
+    (List.nil) CljCore.nilTm
+    (List.cons y r) (match (CljCore.Host.tower H)
+                      (CljCore.Tower.jvm) (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys)
+                      (CljCore.Tower.js) (CljCore.Tm.coll (CljCore.Kind.cons (CljCore.Kind.seq CljCore.Ord.ins)) ys))))
+
+;; the rest of a vector's chunked seq after its first item: the rest of its chunk, or the next
+;; chunk (chunks are aligned to the vector's index: the next one has min(chunk, left) items)
+(a/defn CljCore.cseqRest [H :- CljCore.Host, k :- Nat, ys :- (List CljCore.Tm)] CljCore.Tm
+  (match ys
+    (List.nil) CljCore.emptyL
+    (List.cons y r) (match r
+                      (List.nil) CljCore.emptyL
+                      (List.cons z r2) (CljCore.Tm.coll (CljCore.Kind.cseq (match (Nat.blt 1 k)
+                                                                             true (Nat.sub k 1)
+                                                                             false (CljCore.minN (CljCore.Host.chunk H) (List.length CljCore.Tm r))))
+                                                        r))))
+
+;; the host table's answer on one argument, a map or set seen in its iteration order
+(a/defn CljCore.tableHd [H :- CljCore.Host, orc :- CljCore.Oracle, op :- CljCore.PrimOp, t :- CljCore.Tm] CljCore.Hd
+  (CljCore.Hd.res ((CljCore.Host.prims H) op (CljCore.ordFirst H orc (CljCore.one t)))))
+
+;; does a range have an item after start
+(a/defn CljCore.rngMore [s :- Int, e :- (Option Int), st :- Int] Bool
+  (match e
+    (Option.none) true
+    (Option.some en) (match (< 0 st) true (< (+ s st) en) false (< en (+ s st)))))
+
+;; the number of items of a bounded range (LongRange.rangeCount: ceil((end - start) / step))
+(a/defn CljCore.rngCount [s :- Int, en :- Int, st :- Int] Nat
+  (Int.toNat (Int.tdiv (+ (- en s) (match (< 0 st) true (- st 1) false (+ st 1))) st)))
+
+;; is id a LazySeq (not an Iterate or Cycle node)
+(a/defn CljCore.isLazySeq [h :- CljCore.Heap, id :- Nat] Bool
+  (match (CljCore.objGet h id)
+    (Option.some o) (match o (CljCore.HObj.lazy st sure) true _ false)
+    (Option.none) false))
+
+;; the seq of LazySeq id. Its thunk's result is unwrapped (§10.3): a thunk that returned another
+;; LazySeq leaves its object done with that one (it forwards to it), and the seq is the inner
+;; one's, as LazySeq.unwrap and cljs -seq's loop do one after the other, never nested; an inner
+;; LazySeq realized so is not `sure` (u, D17: its realized? is no claim). fuel bounds the chain.
+(a/defn CljCore.lzRes [h :- CljCore.Heap, u :- Bool, id :- Nat, fuel :- Nat] CljCore.Hd
+  (match fuel
+    zero CljCore.stuckH
+    (succ m)
+    (match (CljCore.objGet h id)
+      (Option.none) CljCore.stuckH
+      (Option.some o) (match o
+                        (CljCore.HObj.lazy st sure)
+                        (match st
+                          (CljCore.LzSt.pending f) (CljCore.Hd.demand id (CljCore.HObj.lazy CljCore.LzSt.realizing (Bool.and sure (Bool.not u))) false f)
+                          (CljCore.LzSt.done s) (match s
+                                                  (CljCore.Tm.lzy j) (match (CljCore.isLazySeq h j)
+                                                                       true (CljCore.lzRes h true j m)
+                                                                       false (CljCore.okH s))
+                                                  _ (CljCore.okH s))
+                          _ CljCore.stuckH)
+                        _ CljCore.stuckH))))
+
+;; the forwarding chains a LazySeq follows (a long run of cells a filter drops)
+(a/defn CljCore.chainFuel [] Nat 100000000)
+
+;; the seq of a value: a LazySeq's (lzRes); an Iterate or Cycle node, a Cons cell, a ChunkedCons,
+;; a range or a repeat is its own seq; a vector's by vecSeq; the rest by the table
+(a/defn CljCore.hdSeq [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, u :- Bool, t :- CljCore.Tm] CljCore.Hd
+  (match t
+    (CljCore.Tm.lzy id) (match (CljCore.isLazySeq h id)
+                          true (CljCore.lzRes h u id CljCore.chainFuel)
+                          false (match (CljCore.objGet h id) (Option.none) CljCore.stuckH (Option.some o) (CljCore.okH t)))
+    (CljCore.Tm.scons x tl) (CljCore.okH t)
+    (CljCore.Tm.chunked xs tl) (CljCore.okH t)
+    (CljCore.Tm.rng s e st) (CljCore.okH t)
+    (CljCore.Tm.rep n x) (CljCore.okH t)
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.vec) (CljCore.okH (CljCore.vecSeq H ys))
+                             (CljCore.Kind.svec) (CljCore.okH (CljCore.svecSeq H ys))
+                             (CljCore.Kind.chunk) CljCore.stuckH
+                             _ (CljCore.tableHd H orc CljCore.PrimOp.seq t))
+    _ (CljCore.tableHd H orc CljCore.PrimOp.seq t)))
+
+;; first: a LazySeq through its seq; an Iterate node's seed and a Cycle node's current seq are
+;; computed on demand (Iterate.first, Cycle.current); fuel bounds the nesting of objects
+(a/defn CljCore.hdFirst [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, t :- CljCore.Tm] CljCore.Hd
+  (match fuel
+    zero CljCore.stuckH
+    (succ m)
+    (match t
+      (CljCore.Tm.lzy id)
+      (match (CljCore.objGet h id)
+        (Option.none) CljCore.stuckH
+        (Option.some o)
+        (match o
+          (CljCore.HObj.lazy st sure) (let [r (CljCore.lzRes h false id CljCore.chainFuel)]
+                                        (match r
+                                          (CljCore.Hd.res x) (match x
+                                                               (CljCore.PrimRes.ok s) (match (CljCore.truthy s)
+                                                                                        true (CljCore.hdFirst H orc h m s)
+                                                                                        false (CljCore.okH CljCore.nilTm))
+                                                               _ r)
+                                          _ r))
+          (CljCore.HObj.iter f st nxt) (match st
+                                          (CljCore.LzSt.pending g) (CljCore.Hd.demand id (CljCore.HObj.iter f CljCore.LzSt.realizing nxt) true g)
+                                          (CljCore.LzSt.done v) (CljCore.okH v)
+                                          _ CljCore.stuckH)
+          (CljCore.HObj.cyc all st nxt) (match st
+                                           (CljCore.LzSt.pending g) (CljCore.Hd.demand id (CljCore.HObj.cyc all CljCore.LzSt.realizing nxt) true g)
+                                           (CljCore.LzSt.done c) (CljCore.hdFirst H orc h m c)
+                                           _ CljCore.stuckH)))
+      (CljCore.Tm.scons x tl) (CljCore.okH x)
+      (CljCore.Tm.chunked xs tl) (CljCore.okH (CljCore.headOr xs))
+      (CljCore.Tm.rng s e st) (CljCore.okH (CljCore.Tm.lit (CljCore.Atom.long s)))
+      (CljCore.Tm.rep n x) (CljCore.okH x)
+      (CljCore.Tm.coll k ys) (match k
+                               (CljCore.Kind.cseq n) (CljCore.okH (CljCore.headOr ys))
+                               (CljCore.Kind.chunk) CljCore.stuckH
+                               _ (CljCore.tableHd H orc CljCore.PrimOp.first t))
+      _ (CljCore.tableHd H orc CljCore.PrimOp.first t))))
+
+;; rest (more): a LazySeq's through its seq (() when empty: LazySeq.more); an Iterate or Cycle
+;; node's next node, allocated once (Iterate.next, Cycle.next: they need the node's own seed or
+;; current seq first); a Cons cell's rest as it is; ChunkedCons.more; a range or repeat after its
+;; first item (re-based); a vector through its seq
+(a/defn CljCore.hdRest [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, t :- CljCore.Tm] CljCore.Hd
+  (match fuel
+    zero CljCore.stuckH
+    (succ m)
+    (match t
+      (CljCore.Tm.lzy id)
+      (match (CljCore.objGet h id)
+        (Option.none) CljCore.stuckH
+        (Option.some o)
+        (match o
+          (CljCore.HObj.lazy st sure) (let [r (CljCore.lzRes h false id CljCore.chainFuel)]
+                                        (match r
+                                          (CljCore.Hd.res x) (match x
+                                                               (CljCore.PrimRes.ok s) (match (CljCore.truthy s)
+                                                                                        true (CljCore.hdRest H orc h m s)
+                                                                                        false (CljCore.okH CljCore.emptyL))
+                                                               _ r)
+                                          _ r))
+          (CljCore.HObj.iter f st nxt) (match st
+                                          (CljCore.LzSt.pending g) (CljCore.Hd.demand id (CljCore.HObj.iter f CljCore.LzSt.realizing nxt) true g)
+                                          (CljCore.LzSt.done v) (match nxt
+                                                                  (Option.none) (CljCore.Hd.link id (CljCore.iterNext f v))
+                                                                  (Option.some j) (CljCore.okH (CljCore.Tm.lzy j)))
+                                          _ CljCore.stuckH)
+          (CljCore.HObj.cyc all st nxt) (match st
+                                           (CljCore.LzSt.pending g) (CljCore.Hd.demand id (CljCore.HObj.cyc all CljCore.LzSt.realizing nxt) true g)
+                                           (CljCore.LzSt.done c) (match nxt
+                                                                   (Option.none) (CljCore.Hd.link id (CljCore.cycNext all c))
+                                                                   (Option.some j) (CljCore.okH (CljCore.Tm.lzy j)))
+                                           _ CljCore.stuckH)))
+      (CljCore.Tm.scons x tl) (CljCore.okH tl)
+      (CljCore.Tm.chunked xs tl) (match xs
+                                   (List.nil) CljCore.stuckH
+                                   (List.cons y r) (match r
+                                                     (List.nil) (match (CljCore.truthy tl) true (CljCore.okH tl) false (CljCore.okH CljCore.emptyL))
+                                                     (List.cons z r2) (CljCore.okH (CljCore.Tm.chunked r tl))))
+      (CljCore.Tm.rng s e st) (match (CljCore.rngMore s e st)
+                                true (CljCore.okH (CljCore.Tm.rng (+ s st) e st))
+                                false (CljCore.okH CljCore.emptyL))
+      (CljCore.Tm.rep n x) (match n
+                             (Option.none) (CljCore.okH t)
+                             (Option.some k) (match (Nat.blt 1 k)
+                                               true (CljCore.okH (CljCore.Tm.rep (Option.some Nat (Nat.sub k 1)) x))
+                                               false (CljCore.okH CljCore.emptyL)))
+      (CljCore.Tm.coll k ys) (match k
+                               (CljCore.Kind.vec) (match ys
+                                                    (List.nil) (CljCore.okH CljCore.emptyL)
+                                                    (List.cons y r) (CljCore.hdRest H orc h m (CljCore.vecSeq H ys)))
+                               (CljCore.Kind.cseq n) (CljCore.okH (CljCore.cseqRest H n ys))
+                               (CljCore.Kind.svec) (match ys
+                                                     (List.nil) (CljCore.okH CljCore.emptyL)
+                                                     (List.cons y r) (CljCore.tableHd H orc CljCore.PrimOp.rest (CljCore.svecSeq H ys)))
+                               (CljCore.Kind.chunk) CljCore.stuckH
+                               _ (CljCore.tableHd H orc CljCore.PrimOp.rest t))
+      _ (CljCore.tableHd H orc CljCore.PrimOp.rest t))))
+
+;; the values the S4b layer reads through the heap (the rest go to the host table)
+(a/defn CljCore.lazyForm [t :- CljCore.Tm] Bool
+  (match t
+    (CljCore.Tm.lzy id) true
+    (CljCore.Tm.scons x tl) true
+    (CljCore.Tm.chunked xs tl) true
+    (CljCore.Tm.rng s e st) true
+    (CljCore.Tm.rep n x) true
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) true (CljCore.Kind.cseq n) true (CljCore.Kind.chunk) true (CljCore.Kind.svec) true _ false)
+    _ false))
+
+;; a lazy sequence value (not a vector or a vector's seq): what count, =, vec … must walk
+(a/defn CljCore.lazyArg [t :- CljCore.Tm] Bool
+  (match t
+    (CljCore.Tm.lzy id) true
+    (CljCore.Tm.scons x tl) true
+    (CljCore.Tm.chunked xs tl) true
+    (CljCore.Tm.rng s e st) true
+    (CljCore.Tm.rep n x) true
+    _ false))
+
+;; next: the seq of the rest (LazySeq.next, Cons.next, ChunkedCons.next, LongRange.next, …)
+(a/defn CljCore.hdNext [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, t :- CljCore.Tm] CljCore.Hd
+  (match (CljCore.lazyForm t)
+    false (CljCore.tableHd H orc CljCore.PrimOp.next t)
+    true (let [d (CljCore.hdRest H orc h fuel t)]
+           (match d
+             (CljCore.Hd.res r) (match r
+                                  (CljCore.PrimRes.ok v) (CljCore.hdSeq H orc h false v)
+                                  _ d)
+             _ d))))
+
+;; the nesting of heap objects a head operation follows (a Cycle over a LazySeq over …)
+(a/defn CljCore.hdFuel [] Nat 64)
+
+;; s after k nexts through the heap (none: a demand would be needed, or no claim)
+(a/defn CljCore.nextNH [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, k :- Nat, s :- CljCore.Tm] (Option CljCore.Tm)
+  (match k
+    zero (Option.some CljCore.Tm s)
+    (succ j) (match (CljCore.hdNext H orc h CljCore.hdFuel s)
+               (CljCore.Hd.res r) (match r
+                                    (CljCore.PrimRes.ok v) (CljCore.nextNH H orc h j v)
+                                    _ (Option.none CljCore.Tm))
+               _ (Option.none CljCore.Tm))))
+
+;; ── the spine of a sequence ────────────────────────────────────────────────────────────────
+;; The items a seq/next walk reaches (front to back), at most lim of them (none: all), read
+;; through the heap without demanding (need: the first demand, link or no claim the walk meets).
+;; A source without end (an Iterate or Cycle node, an unbounded range or repeat) has no complete
+;; spine (no claim) unless lim bounds the walk.
+(a/inductive CljCore.Sp []
+  (items [ys (List CljCore.Tm)])
+  (need [d CljCore.Hd]))
+
+(a/defn CljCore.full [lim :- (Option Nat), acc :- (List CljCore.Tm)] Bool
+  (match lim (Option.none) false (Option.some n) (Nat.ble n (List.length CljCore.Tm acc))))
+
+;; how many more items lim allows (none: unbounded)
+(a/defn CljCore.room [lim :- (Option Nat), acc :- (List CljCore.Tm)] (Option Nat)
+  (match lim
+    (Option.none) (Option.none Nat)
+    (Option.some n) (Option.some Nat (Nat.sub n (List.length CljCore.Tm acc)))))
+
+(a/defn CljCore.takeRoom [lim :- (Option Nat), acc :- (List CljCore.Tm), xs :- (List CljCore.Tm)] (List CljCore.Tm)
+  (match (CljCore.room lim acc) (Option.none) xs (Option.some k) (List.take CljCore.Tm k xs)))
+
+;; xs reversed onto acc
+(a/defn CljCore.revApp [xs :- (List CljCore.Tm), acc :- (List CljCore.Tm)] (List CljCore.Tm)
+  (match xs (List.nil) acc (List.cons x r) (CljCore.revApp r (List.cons CljCore.Tm x acc))))
+
+;; the first k items of a (non-empty) range
+(a/defn CljCore.rngTake [s :- Int, e :- (Option Int), st :- Int, k :- Nat] (List CljCore.Tm)
+  (match k
+    zero (List.nil CljCore.Tm)
+    (succ j) (List.cons CljCore.Tm (CljCore.Tm.lit (CljCore.Atom.long s))
+                        (match (CljCore.rngMore s e st) true (CljCore.rngTake (+ s st) e st j) false (List.nil CljCore.Tm)))))
+
+(a/defn CljCore.copies [k :- Nat, x :- CljCore.Tm] (List CljCore.Tm)
+  (match k zero (List.nil CljCore.Tm) (succ j) (List.cons CljCore.Tm x (CljCore.copies j x))))
+
+;; the items of a range or repeat the walk takes: none when unbounded on both sides
+(a/defn CljCore.boundedTake [room :- (Option Nat), n :- (Option Nat)] (Option Nat)
+  (match room
+    (Option.none) n
+    (Option.some r) (match n (Option.none) (Option.some Nat r) (Option.some k) (Option.some Nat (CljCore.minN r k)))))
+
+(a/defn CljCore.spineDone [acc :- (List CljCore.Tm)] CljCore.Sp (CljCore.Sp.items (List.reverse CljCore.Tm acc)))
+
+(a/defn CljCore.spine [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, lim :- (Option Nat),
+                       acc :- (List CljCore.Tm), t :- CljCore.Tm] CljCore.Sp
+  (match fuel
+    zero (CljCore.Sp.need CljCore.stuckH)
+    (succ m)
+    (match (CljCore.full lim acc)
+      true (CljCore.spineDone acc)
+      false
+      (let [d (CljCore.hdSeq H orc h false t)]
+        (match d
+          (CljCore.Hd.res r)
+          (match r
+            (CljCore.PrimRes.ok s)
+            (match s
+              (CljCore.Tm.lit x) (CljCore.spineDone acc)
+              (CljCore.Tm.scons x tl) (CljCore.spine H orc h m lim (List.cons CljCore.Tm x acc) tl)
+              (CljCore.Tm.chunked xs tl) (CljCore.spine H orc h m lim (CljCore.revApp (CljCore.takeRoom lim acc xs) acc) tl)
+              (CljCore.Tm.coll k ys) (match k
+                                       (CljCore.Kind.chunk) (CljCore.Sp.need CljCore.stuckH)
+                                       _ (CljCore.spineDone (CljCore.revApp (CljCore.takeRoom lim acc ys) acc)))
+              (CljCore.Tm.rng st e sp) (match (CljCore.boundedTake (CljCore.room lim acc)
+                                                                   (match e (Option.none) (Option.none Nat) (Option.some en) (Option.some Nat (CljCore.rngCount st en sp))))
+                                         (Option.none) (CljCore.Sp.need CljCore.stuckH)
+                                         (Option.some k) (CljCore.spineDone (CljCore.revApp (CljCore.rngTake st e sp k) acc)))
+              (CljCore.Tm.rep n x) (match (CljCore.boundedTake (CljCore.room lim acc) n)
+                                     (Option.none) (CljCore.Sp.need CljCore.stuckH)
+                                     (Option.some k) (CljCore.spineDone (CljCore.revApp (CljCore.copies k x) acc)))
+              ;; an Iterate or Cycle node: its first, then its next node
+              (CljCore.Tm.lzy id) (match lim
+                                    (Option.none) (CljCore.Sp.need CljCore.stuckH)
+                                    (Option.some n)
+                                    (let [f (CljCore.hdFirst H orc h CljCore.hdFuel s)]
+                                      (match f
+                                        (CljCore.Hd.res r1)
+                                        (match r1
+                                          (CljCore.PrimRes.ok v)
+                                          (let [nx (CljCore.hdRest H orc h CljCore.hdFuel s)]
+                                            (match nx
+                                              (CljCore.Hd.res r2) (match r2
+                                                                    (CljCore.PrimRes.ok u) (CljCore.spine H orc h m lim (List.cons CljCore.Tm v acc) u)
+                                                                    _ (CljCore.Sp.need nx))
+                                              _ (CljCore.Sp.need nx)))
+                                          _ (CljCore.Sp.need f))
+                                        _ (CljCore.Sp.need f))))
+              _ (CljCore.Sp.need CljCore.stuckH))
+            _ (CljCore.Sp.need d))
+          _ (CljCore.Sp.need d))))))
+
+;; the walk's bound on cells (an exhausted walk is no claim)
+(a/defn CljCore.spFuel [] Nat 10000000)
+
+(a/defn CljCore.seqOfItems [ys :- (List CljCore.Tm)] CljCore.Tm
+  (match ys (List.nil) CljCore.nilTm (List.cons y r) (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys)))
+
+;; ── whole-sequence primitives ──────────────────────────────────────────────────────────────
+;; count, nth, = and vec of a lazy sequence read its realized spine; when a cell is not realized
+;; yet they step to the prelude's walker (count-walk, nth-walk, eq-walk, vec-walk: loops over
+;; seq/next, as RT.countFrom, RT.nthFrom, ASeq.equiv and LazilyPersistentVector walk), which
+;; demands the cells in order. list, set, hash-map and str retry after each demand.
+
+(a/defn CljCore.coreName [u :- (List Nat)] (List Nat) (List.append Nat CljCore.coreNs u))
+
+(a/defn CljCore.walkTo [a :- Nat, q :- Nat, u :- (List Nat), xs :- (List CljCore.Tm)] CljCore.Out
+  (CljCore.Out.next a q (CljCore.Tm.app (CljCore.Tm.glob (CljCore.coreName u)) xs)))
+
+(a/defn CljCore.countWalk [] (List Nat)
+  (List.cons Nat 99 (List.cons Nat 111 (List.cons Nat 117 (List.cons Nat 110 (List.cons Nat 116 (List.cons Nat 45 (List.cons Nat 119 (List.cons Nat 97 (List.cons Nat 108 (List.cons Nat 107 (List.nil Nat))))))))))))
+(a/defn CljCore.vecWalk [] (List Nat)
+  (List.cons Nat 118 (List.cons Nat 101 (List.cons Nat 99 (List.cons Nat 45 (List.cons Nat 119 (List.cons Nat 97 (List.cons Nat 108 (List.cons Nat 107 (List.nil Nat))))))))))
+(a/defn CljCore.nthWalk [] (List Nat)
+  (List.cons Nat 110 (List.cons Nat 116 (List.cons Nat 104 (List.cons Nat 45 (List.cons Nat 119 (List.cons Nat 97 (List.cons Nat 108 (List.cons Nat 107 (List.nil Nat))))))))))
+(a/defn CljCore.eqWalk [] (List Nat)
+  (List.cons Nat 101 (List.cons Nat 113 (List.cons Nat 45 (List.cons Nat 119 (List.cons Nat 97 (List.cons Nat 108 (List.cons Nat 107 (List.nil Nat)))))))))
+
+;; the spine's answer, or the walker (a demand, a link) or no claim
+(a/defn CljCore.orWalk [a :- Nat, q :- Nat, d :- CljCore.Hd, u :- (List Nat), xs :- (List CljCore.Tm)] CljCore.Out
+  (match d (CljCore.Hd.res r) (CljCore.primOut a q r) _ (CljCore.walkTo a q u xs)))
+
+;; (count s): a bounded range or repeat by arithmetic, an unbounded one no claim (the hosts loop
+;; or give a count beyond the long range)
+(a/defn CljCore.countLazy [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, x :- CljCore.Tm] CljCore.Out
+  (match x
+    (CljCore.Tm.rng s e st) (match e
+                              (Option.none) CljCore.Out.noClaim
+                              (Option.some en) (CljCore.Out.next a q (CljCore.longTm (CljCore.rngCount s en st))))
+    (CljCore.Tm.rep n v) (match n
+                           (Option.none) CljCore.Out.noClaim
+                           (Option.some k) (CljCore.Out.next a q (CljCore.longTm k)))
+    _ (match (CljCore.spine H orc h CljCore.spFuel (Option.none Nat) (List.nil CljCore.Tm) x)
+        (CljCore.Sp.items ys) (CljCore.Out.next a q (CljCore.longTm (List.length CljCore.Tm ys)))
+        (CljCore.Sp.need d) (CljCore.orWalk a q d CljCore.countWalk (CljCore.one x)))))
+
+;; nth's answer past the end: IndexOutOfBounds (cljs: an Error), or nf
+(a/defn CljCore.nthOut [a :- Nat, q :- Nat, nf :- (Option CljCore.Tm)] CljCore.Out
+  (match nf
+    (Option.none) (CljCore.errOut CljCore.ErrKind.index)
+    (Option.some d) (CljCore.Out.next a q d)))
+
+;; (nth s i) / (nth s i nf) with a long index in the int range: the item, else IndexOutOfBounds or
+;; nf (RT.nthFrom walks i + 1 cells; a negative index takes the seq first on the JVM, RT.nthFrom's
+;; RT.seq, and nothing on cljs, whose nth checks the index first)
+(a/defn CljCore.nthLazy [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, d0 :- CljCore.Tm,
+                         x :- CljCore.Tm, i :- CljCore.Tm, nf :- (Option CljCore.Tm)] CljCore.Out
+  (match i
+    (CljCore.Tm.lit at)
+    (match at
+      (CljCore.Atom.long k)
+      (match (Bool.or (< k -2147483648) (< 2147483647 k))
+        true CljCore.Out.noClaim
+        false
+        (match (< k 0)
+         true (match (CljCore.Host.tower H)
+                (CljCore.Tower.js) (CljCore.nthOut a q nf)
+                (CljCore.Tower.jvm) (let [r (CljCore.hdSeq H orc h false x)]
+                                      (match r
+                                        (CljCore.Hd.res rr) (match rr
+                                                              (CljCore.PrimRes.ok s) (CljCore.nthOut a q nf)
+                                                              _ (CljCore.primOut a q rr))
+                                        _ (CljCore.hdOut a q d0 r))))
+         false (match (CljCore.spine H orc h CljCore.spFuel (Option.some Nat (+ (Int.toNat k) 1)) (List.nil CljCore.Tm) x)
+                (CljCore.Sp.items ys) (match (Nat.blt (Int.toNat k) (List.length CljCore.Tm ys))
+                                        true (CljCore.Out.next a q (CljCore.tmAt ys (Int.toNat k)))
+                                        false (CljCore.nthOut a q nf))
+                (CljCore.Sp.need d) (CljCore.orWalk a q d CljCore.nthWalk
+                                                    (List.cons CljCore.Tm x (List.cons CljCore.Tm i
+                                                      (match nf
+                                                        (Option.none) (CljCore.two CljCore.nilTm (CljCore.Tm.lit (CljCore.Atom.bool false)))
+                                                        (Option.some d2) (CljCore.two d2 (CljCore.Tm.lit (CljCore.Atom.bool true))))))))))
+      _ CljCore.Out.noClaim)
+    _ CljCore.Out.noClaim))
+
+;; a primitive on one seq argument (vec, list, set, hash-map's): the table on its realized items;
+;; vec walks (vec-walk) when a cell is not realized, the others demand it and retry
+(a/defn CljCore.itemsOp [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, d :- CljCore.Tm,
+                         op :- CljCore.PrimOp, x :- CljCore.Tm] CljCore.Out
+  (match (CljCore.spine H orc h CljCore.spFuel (Option.none Nat) (List.nil CljCore.Tm) x)
+    (CljCore.Sp.items ys) (CljCore.primOut a q ((CljCore.Host.prims H) op (CljCore.one (CljCore.seqOfItems ys))))
+    (CljCore.Sp.need r) (match op
+                          (CljCore.PrimOp.vecOf) (CljCore.orWalk a q r CljCore.vecWalk (CljCore.one x))
+                          _ (CljCore.hdOut a q d r))))
+
+;; ── deep realization (=, str) ──────────────────────────────────────────────────────────────
+;; A value with every lazy sequence in it replaced by the seq of its items (kind seq), once all
+;; are realized and finite; else the first demand (in print order, depth first) or no claim.
+(a/inductive CljCore.Fl []
+  (ok [t CljCore.Tm])
+  (need [d CljCore.Hd]))
+
+(a/mutual
+ (a/defn CljCore.flat [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, t :- CljCore.Tm] CljCore.Fl
+   (match fuel
+     zero (CljCore.Fl.need CljCore.stuckH)
+     (succ m)
+     (match (CljCore.lazyArg t)
+       true (match (CljCore.spine H orc h CljCore.spFuel (Option.none Nat) (List.nil CljCore.Tm) t)
+              (CljCore.Sp.items ys) (match (CljCore.flatL H orc h m ys)
+                                      (CljCore.Fl.ok u) (match u
+                                                          (CljCore.Tm.coll k zs) (CljCore.Fl.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) zs))
+                                                          _ (CljCore.Fl.need CljCore.stuckH))
+                                      (CljCore.Fl.need d) (CljCore.Fl.need d))
+              (CljCore.Sp.need d) (CljCore.Fl.need d))
+       false (match t
+               (CljCore.Tm.coll k ys) (match k
+                                        (CljCore.Kind.chunk) (CljCore.Fl.need CljCore.stuckH)
+                                        _ (match (CljCore.flatL H orc h m ys)
+                                            (CljCore.Fl.ok u) (match u
+                                                                (CljCore.Tm.coll k2 zs) (CljCore.Fl.ok (CljCore.Tm.coll k zs))
+                                                                _ (CljCore.Fl.need CljCore.stuckH))
+                                            (CljCore.Fl.need d) (CljCore.Fl.need d)))
+               (CljCore.Tm.hmap o es) (match (CljCore.flatEs H orc h m es)
+                                        (CljCore.Fl.ok u) (match u
+                                                            (CljCore.Tm.hmap o2 fs) (CljCore.Fl.ok (CljCore.Tm.hmap o fs))
+                                                            _ (CljCore.Fl.need CljCore.stuckH))
+                                        (CljCore.Fl.need d) (CljCore.Fl.need d))
+               (CljCore.Tm.ent e) (match (CljCore.flatEs H orc h m (List.cons CljCore.Entry e (List.nil CljCore.Entry)))
+                                    (CljCore.Fl.ok u) (match u
+                                                        (CljCore.Tm.hmap o2 fs) (match fs
+                                                                                  (List.cons f2 r2) (CljCore.Fl.ok (CljCore.Tm.ent f2))
+                                                                                  (List.nil) (CljCore.Fl.need CljCore.stuckH))
+                                                        _ (CljCore.Fl.need CljCore.stuckH))
+                                    (CljCore.Fl.need d) (CljCore.Fl.need d))
+               (CljCore.Tm.red x) (CljCore.Fl.need CljCore.stuckH)
+               _ (CljCore.Fl.ok t)))))
+ ;; a list of items, as a coll (its kind is the caller's)
+ (a/defn CljCore.flatL [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, xs :- (List CljCore.Tm)] CljCore.Fl
+   (match fuel
+     zero (CljCore.Fl.need CljCore.stuckH)
+     (succ m)
+     (match xs
+       (List.nil) (CljCore.Fl.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))
+       (List.cons x r) (match (CljCore.flat H orc h m x)
+                         (CljCore.Fl.ok y) (match (CljCore.flatL H orc h m r)
+                                             (CljCore.Fl.ok u) (match u
+                                                                 (CljCore.Tm.coll k zs) (CljCore.Fl.ok (CljCore.Tm.coll k (List.cons CljCore.Tm y zs)))
+                                                                 _ (CljCore.Fl.need CljCore.stuckH))
+                                             (CljCore.Fl.need d) (CljCore.Fl.need d))
+                         (CljCore.Fl.need d) (CljCore.Fl.need d)))))
+ ;; map entries, as an hmap (its order is the caller's)
+ (a/defn CljCore.flatEs [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, fuel :- Nat, es :- (List CljCore.Entry)] CljCore.Fl
+   (match fuel
+     zero (CljCore.Fl.need CljCore.stuckH)
+     (succ m)
+     (match es
+       (List.nil) (CljCore.Fl.ok (CljCore.Tm.hmap CljCore.Ord.ins (List.nil CljCore.Entry)))
+       (List.cons e r) (match e
+                         (CljCore.Entry.mk k v)
+                         (match (CljCore.flat H orc h m k)
+                           (CljCore.Fl.ok k2) (match (CljCore.flat H orc h m v)
+                                                (CljCore.Fl.ok v2) (match (CljCore.flatEs H orc h m r)
+                                                                     (CljCore.Fl.ok u) (match u
+                                                                                         (CljCore.Tm.hmap o fs) (CljCore.Fl.ok (CljCore.Tm.hmap o (List.cons CljCore.Entry (CljCore.Entry.mk k2 v2) fs)))
+                                                                                         _ (CljCore.Fl.need CljCore.stuckH))
+                                                                     (CljCore.Fl.need d) (CljCore.Fl.need d))
+                                                (CljCore.Fl.need d) (CljCore.Fl.need d))
+                           (CljCore.Fl.need d) (CljCore.Fl.need d)))))))
+
+;; the bound on the nodes flat visits
+(a/defn CljCore.flFuel [] Nat 1000000)
+
+(a/defn CljCore.isMapOrSet [t :- CljCore.Tm] Bool
+  (match t
+    (CljCore.Tm.hmap o es) true
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.set) true _ false)
+    _ false))
+
+(a/defn CljCore.eqStep [a :- Nat, q :- Nat, x :- CljCore.Tm, y :- CljCore.Tm] CljCore.Out
+  (match (Bool.or (CljCore.isMapOrSet x) (CljCore.isMapOrSet y))
+    true CljCore.Out.noClaim
+    false (CljCore.walkTo a q CljCore.eqWalk (CljCore.two x y))))
+
+;; (= x y) with a lazy sequence in an operand: the table on both realized values; when a cell is
+;; not realized (or a source has no end), the prelude's lockstep walker (eq-walk, §10.2
+;; "Equality"); a map or set holding lazy values is no claim
+(a/defn CljCore.eqLazy [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat,
+                        x :- CljCore.Tm, y :- CljCore.Tm] CljCore.Out
+  (match (CljCore.flat H orc h CljCore.flFuel x)
+    (CljCore.Fl.ok fx) (match (CljCore.flat H orc h CljCore.flFuel y)
+                         (CljCore.Fl.ok fy) (CljCore.primOut a q ((CljCore.Host.prims H) CljCore.PrimOp.eq (CljCore.two fx fy)))
+                         (CljCore.Fl.need d) (CljCore.eqStep a q x y))
+    (CljCore.Fl.need d) (CljCore.eqStep a q x y)))
+
+;; (str x …): the arguments' seq realized, then each argument deep (printing realizes it); on the
+;; JVM a LazySeq argument prints as Object.toString (its hash): no claim
+(a/defn CljCore.topLazySeq [h :- CljCore.Heap, t :- CljCore.Tm] Bool
+  (match t
+    (CljCore.Tm.lzy id) (match (CljCore.objGet h id)
+                          (Option.some o) (match o (CljCore.HObj.lazy st sure) true _ false)
+                          (Option.none) false)
+    _ false))
+
+(a/defn CljCore.anyTopLazySeq [h :- CljCore.Heap, xs :- (List CljCore.Tm)] Bool
+  (match xs (List.nil) false (List.cons x r) (Bool.or (CljCore.topLazySeq h x) (CljCore.anyTopLazySeq h r))))
+
+(a/defn CljCore.strLazy [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, d :- CljCore.Tm,
+                         x :- CljCore.Tm] CljCore.Out
+  (match (CljCore.spine H orc h CljCore.spFuel (Option.none Nat) (List.nil CljCore.Tm) x)
+    (CljCore.Sp.need r) (CljCore.hdOut a q d r)
+    (CljCore.Sp.items ys) (match (Bool.and (match (CljCore.Host.tower H) (CljCore.Tower.jvm) true (CljCore.Tower.js) false)
+                                           (CljCore.anyTopLazySeq h ys))
+                            true CljCore.Out.noClaim
+                            false (match (CljCore.flatL H orc h CljCore.flFuel ys)
+                                    (CljCore.Fl.ok u) (match u
+                                                        (CljCore.Tm.coll k zs) (CljCore.primOut a q ((CljCore.Host.prims H) CljCore.PrimOp.strAll (CljCore.one (CljCore.seqOfItems zs))))
+                                                        _ CljCore.Out.noClaim)
+                                    (CljCore.Fl.need r) (CljCore.hdOut a q d r)))))
+
+;; does a value hold a lazy sequence anywhere (r: ranges and repeats count too). The observation
+;; walks only values with a lazy seq (r false, §10.5); = and str read ranges through the S4b layer
+(a/mutual
+ (a/defn CljCore.hasLzy [r :- Bool, t :- CljCore.Tm] Bool
+   (match t
+     (CljCore.Tm.lzy id) true
+     (CljCore.Tm.scons x tl) true
+     (CljCore.Tm.chunked xs tl) true
+     (CljCore.Tm.rng s e st) r
+     (CljCore.Tm.coll k xs) (CljCore.hasLzyL r xs)
+     (CljCore.Tm.hmap o es) (CljCore.hasLzyEs r es)
+     (CljCore.Tm.ent e) (CljCore.hasLzyE r e)
+     (CljCore.Tm.rep n x) (Bool.or r (CljCore.hasLzy r x))
+     _ false))
+ (a/defn CljCore.hasLzyE [r :- Bool, e :- CljCore.Entry] Bool
+   (match e (CljCore.Entry.mk k v) (Bool.or (CljCore.hasLzy r k) (CljCore.hasLzy r v))))
+ (a/defn CljCore.hasLzyL [r :- Bool, xs :- (List CljCore.Tm)] Bool
+   (match xs (List.nil) false (List.cons x rs) (Bool.or (CljCore.hasLzy r x) (CljCore.hasLzyL r rs))))
+ (a/defn CljCore.hasLzyEs [r :- Bool, es :- (List CljCore.Entry)] Bool
+   (match es (List.nil) false (List.cons x rs) (Bool.or (CljCore.hasLzyE r x) (CljCore.hasLzyEs r rs)))))
+
+(a/defn CljCore.lazyArgs [xs :- (List CljCore.Tm)] Bool
+  (match xs (List.nil) false (List.cons x r) (Bool.or (CljCore.hasLzy true x) (CljCore.lazyArgs r))))
+
+;; ── apply's spreading (§10.2: apply demands required + 2 cells for a variadic fn, up to 22 for
+;; a fixed-arity one) ───────────────────────────────────────────────────────────────────────
+;; RestFn.applyTo counts the arguments with RT.boundedLength(args, required) and AFn.applyToHelper
+;; with RT.boundedLength(args, 20); cljs's apply with bounded-count (fixed-arity + 1), and
+;; apply-to-simple walks every argument. Leading arguments before a lazy one are no claim unless
+;; the cells needed are realized: the JVM's list* does not take the lazy one's seq, cljs's
+;; bounded-count does.
+
+;; the fixed parameter count of a closure's variadic arity
+(a/defn CljCore.variadicReq [ars :- (List CljCore.Arity)] (Option Nat)
+  (match ars
+    (List.nil) (Option.none Nat)
+    (List.cons ar r) (match ar (CljCore.Arity.mk n rest b)
+                       (match rest true (Option.some Nat n) false (CljCore.variadicReq r)))))
+
+(a/defn CljCore.isClosure [f :- CljCore.Tm] Bool
+  (match f (CljCore.Tm.fnv id s ars) true (CljCore.Tm.grp id fs i) true _ false))
+
+;; enter f's variadic arity (m fixed parameters) with the first m of zs and the rest seq
+(a/defn CljCore.enterVar [a :- Nat, q :- Nat, f :- CljCore.Tm, m :- Nat, zs :- (List CljCore.Tm), rest :- CljCore.Tm] CljCore.Out
+  (match (CljCore.varAr m (CljCore.arsOf f))
+    (Option.none) CljCore.Out.noClaim
+    (Option.some ar) (CljCore.enterRest a q (CljCore.selfsOf f) ar zs rest)))
+
+(a/defn CljCore.applyLazy [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, d :- CljCore.Tm,
+                           f :- CljCore.Tm, ps :- (List CljCore.Tm), s :- CljCore.Tm] CljCore.Out
+  (let [vr (CljCore.variadicReq (CljCore.arsOf f))
+        np (List.length CljCore.Tm ps)
+        lim (match vr (Option.none) 22 (Option.some m) (+ m 2))]
+    (match (CljCore.isClosure f)
+      false (match (CljCore.spine H orc h CljCore.spFuel (Option.none Nat) (List.nil CljCore.Tm) s)
+              (CljCore.Sp.items ys) (CljCore.Out.next a q (CljCore.Tm.app f (List.append CljCore.Tm ps ys)))
+              (CljCore.Sp.need r) CljCore.Out.noClaim)
+      true
+      (match (CljCore.spine H orc h CljCore.spFuel (Option.some Nat (Nat.sub lim np)) (List.nil CljCore.Tm) s)
+        (CljCore.Sp.need r) (match r
+                              (CljCore.Hd.res x) (CljCore.primOut a q x)
+                              _ (match ps (List.nil) (CljCore.hdOut a q d r) (List.cons p rs) CljCore.Out.noClaim))
+        (CljCore.Sp.items ys)
+        (let [zs (List.append CljCore.Tm ps ys)]
+          (match vr
+            (Option.none) (match (Nat.blt (List.length CljCore.Tm zs) lim)
+                            true (CljCore.Out.next a q (CljCore.Tm.app f zs))
+                            false CljCore.Out.noClaim)
+            (Option.some m)
+            (match (Nat.ble (List.length CljCore.Tm zs) m)
+              true (CljCore.Out.next a q (CljCore.Tm.app f zs))
+              ;; the variadic arity, its rest parameter the argument seq after m items
+              false (match (Nat.blt m np)
+                      true (match (CljCore.consAll H (List.drop CljCore.Tm m ps) s)
+                             (Option.none) CljCore.Out.noClaim
+                             (Option.some rest) (CljCore.enterVar a q f m zs rest))
+                      false (match (CljCore.hdSeq H orc h false s)
+                              (CljCore.Hd.res r0) (match r0
+                                                    (CljCore.PrimRes.ok s0) (match (CljCore.nextNH H orc h (Nat.sub m np) s0)
+                                                                              (Option.none) CljCore.Out.noClaim
+                                                                              (Option.some rest) (CljCore.enterVar a q f m zs rest))
+                                                    _ CljCore.Out.noClaim)
+                              _ CljCore.Out.noClaim)))))))))
+
+;; (apply f pre s): s is the last argument's seq (apply's one-collection arity) or the argument
+;; itself (the arities with leading arguments, whose list* does not take a lazy seq's seq on the
+;; JVM); a lazy s by applyLazy, any other by its seq (a map or set in its iteration order)
+(a/defn CljCore.applyPrimL [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, d :- CljCore.Tm,
+                            xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.cons f r) (match r
+                      (List.cons pre r2) (match r2
+                                           (List.cons s r3)
+                                           (match (CljCore.lazyArg s)
+                                             true (match (CljCore.spread pre)
+                                                    (Option.none) CljCore.Out.noClaim
+                                                    (Option.some ps) (CljCore.applyLazy H orc h a q d f ps s))
+                                             false (match (CljCore.hdSeq H orc h false s)
+                                                     (CljCore.Hd.res x) (match x
+                                                                          (CljCore.PrimRes.ok s2) (CljCore.applyPrim H a q (CljCore.three f pre s2))
+                                                                          _ CljCore.Out.noClaim)
+                                                     _ CljCore.Out.noClaim))
+                                           (List.nil) CljCore.Out.noClaim)
+                      (List.nil) CljCore.Out.noClaim)
+    (List.nil) CljCore.Out.noClaim))
+
+;; ── the forcing frame (§10.3) ──────────────────────────────────────────────────────────────
+
+;; an object's state once its computation completes with v, or throws (ran: in seqU)
+(a/defn CljCore.objDone [o :- CljCore.HObj, v :- CljCore.Tm] CljCore.HObj
+  (match o
+    (CljCore.HObj.lazy st sure) (CljCore.HObj.lazy (CljCore.LzSt.done v) sure)
+    (CljCore.HObj.iter f st nxt) (CljCore.HObj.iter f (CljCore.LzSt.done v) nxt)
+    (CljCore.HObj.cyc all st nxt) (CljCore.HObj.cyc all (CljCore.LzSt.done v) nxt)))
+
+(a/defn CljCore.objFailed [o :- CljCore.HObj, ran :- Bool] CljCore.HObj
+  (match o
+    (CljCore.HObj.lazy st sure) (CljCore.HObj.lazy (CljCore.LzSt.failed ran) sure)
+    (CljCore.HObj.iter f st nxt) (CljCore.HObj.iter f (CljCore.LzSt.failed ran) nxt)
+    (CljCore.HObj.cyc all st nxt) (CljCore.HObj.cyc all (CljCore.LzSt.failed ran) nxt)))
+
+;; `forcing id ran b` from b's outcome: a LazySeq's thunk returned v (ran false): take its seq
+;; (seqU), or, when v is a LazySeq, forward to it (write done v: lzRes unwraps it); the seq, an
+;; Iterate node's seed or a Cycle node's current seq is v (ran true): write done v (keeping
+;; sure), leaving v; a throw writes failed ran and throws from the frame's place; every other
+;; outcome passes, as through `bound`
+(a/defn CljCore.lazySeqTm [h :- CljCore.Heap, t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.lzy j) (CljCore.isLazySeq h j) _ false))
+
+(a/defn CljCore.forcingDone [h :- CljCore.Heap, id :- Nat, b :- CljCore.Tm] CljCore.Out
+  (match (CljCore.objGet h id)
+    (Option.none) CljCore.Out.noClaim
+    (Option.some x) (CljCore.Out.hw id (CljCore.objDone x b) b)))
+
+(a/defn CljCore.forcingOut [h :- CljCore.Heap, a :- Nat, q :- Nat, id :- Nat, ran :- Bool, b :- CljCore.Tm, o :- CljCore.Out] CljCore.Out
+  (match o
+    (CljCore.Out.val) (match ran
+                        false (match (CljCore.lazySeqTm h b)
+                                true (CljCore.forcingDone h id b)
+                                false (CljCore.Out.next a q (CljCore.Tm.forcing id true (CljCore.Tm.prim CljCore.PrimOp.seqU (CljCore.one b)))))
+                        true (CljCore.forcingDone h id b))
+    (CljCore.Out.thrown x) (match (CljCore.objGet h id)
+                             (Option.none) CljCore.Out.noClaim
+                             (Option.some y) (CljCore.Out.hw id (CljCore.objFailed y ran) (CljCore.Tm.throw_ x)))
+    _ (CljCore.frame o (fn [u :- CljCore.Tm] (CljCore.Tm.forcing id ran u)))))
+
+;; ── the S4b primitives ─────────────────────────────────────────────────────────────────────
+
+;; a LazySeq's done value, followed through forwarding LazySeqs, is a seq (not one still running
+;; or failed: then realized? is false on the JVM, whose lock is held, and true on cljs)
+(a/defn CljCore.chainDone [h :- CljCore.Heap, v :- CljCore.Tm, fuel :- Nat] Bool
+  (match fuel
+    zero false
+    (succ m) (match v
+               (CljCore.Tm.lzy j) (match (CljCore.objGet h j)
+                                    (Option.some o) (match o
+                                                      (CljCore.HObj.lazy st sure) (match st (CljCore.LzSt.done w) (CljCore.chainDone h w m) _ false)
+                                                      _ true)
+                                    (Option.none) false)
+               _ true)))
+
+;; (realized? x) reads the state and forces nothing (§10.2): a LazySeq is realized when done
+;; (no claim unless sure, or after its result was not seqable); an Iterate or Cycle node when its
+;; seed or current seq is; a repeat throws on the JVM (not IPending) and is false on cljs; any
+;; other value throws (not IPending: a ClassCastException on the JVM, no claim on cljs)
+(a/defn CljCore.realizedQPrim [H :- CljCore.Host, h :- CljCore.Heap, a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
+  (let [jvm (match (CljCore.Host.tower H) (CljCore.Tower.jvm) true (CljCore.Tower.js) false)
+        yes (fn [b :- Bool] (CljCore.Out.next a q (CljCore.Tm.lit (CljCore.Atom.bool b))))]
+    (match xs
+      (List.cons x r) (match r
+                        (List.nil)
+                        (match x
+                          (CljCore.Tm.lzy id) (match (CljCore.objGet h id)
+                                                (Option.none) CljCore.Out.noClaim
+                                                (Option.some o) (match o
+                                                                  (CljCore.HObj.lazy st sure) (match st
+                                                                                                (CljCore.LzSt.done v) (match (Bool.and sure (CljCore.chainDone h v CljCore.chainFuel))
+                                                                                                                        true (yes true)
+                                                                                                                        false CljCore.Out.noClaim)
+                                                                                                (CljCore.LzSt.failed ran) (match ran true CljCore.Out.noClaim false (yes false))
+                                                                                                _ (yes false))
+                                                                  (CljCore.HObj.iter f st nxt) (match st (CljCore.LzSt.done v) (yes true) _ (yes false))
+                                                                  (CljCore.HObj.cyc all st nxt) (match st (CljCore.LzSt.done v) (yes true) _ (yes false))))
+                          (CljCore.Tm.rep n v) (match jvm true (CljCore.errOut CljCore.ErrKind.type) false (yes false))
+                          _ (match jvm true (CljCore.errOut CljCore.ErrKind.type) false CljCore.Out.noClaim))
+                        (List.cons y r2) CljCore.Out.noClaim)
+      (List.nil) CljCore.Out.noClaim)))
+
+;; (linkNext #id node): record node as id's next (an Iterate or Cycle node's cached .next())
+(a/defn CljCore.linkPrim [h :- CljCore.Heap, xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.cons x r) (match r
+                      (List.cons y r2) (match x
+                                         (CljCore.Tm.lzy id) (match y
+                                                               (CljCore.Tm.lzy j) (match (CljCore.objGet h id)
+                                                                                    (Option.some o) (match o
+                                                                                                      (CljCore.HObj.iter f st nxt) (CljCore.Out.hw id (CljCore.HObj.iter f st (Option.some Nat j)) CljCore.nilTm)
+                                                                                                      (CljCore.HObj.cyc all st nxt) (CljCore.Out.hw id (CljCore.HObj.cyc all st (Option.some Nat j)) CljCore.nilTm)
+                                                                                                      _ CljCore.Out.noClaim)
+                                                                                    (Option.none) CljCore.Out.noClaim)
+                                                               _ CljCore.Out.noClaim)
+                                         _ CljCore.Out.noClaim)
+                      (List.nil) CljCore.Out.noClaim)
+    (List.nil) CljCore.Out.noClaim))
+
+;; (lazySeq f): a LazySeq over the closure f (the front end's translation of (lazy-seq body…)); an
+;; allocation, one move
+(a/defn CljCore.lazySeqPrim [xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.cons f r) (match r
+                      (List.nil) (CljCore.Out.oalloc (CljCore.HObj.lazy (CljCore.LzSt.pending f) true) (CljCore.Tm.var 0))
+                      (List.cons y r2) CljCore.Out.noClaim)
+    (List.nil) CljCore.Out.noClaim))
+
+;; (iterate f x): an Iterate node whose seed x is realized (Iterate.create; cljs Iterate.)
+(a/defn CljCore.iteratePrim [xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.cons f r) (match r
+                      (List.cons x r2) (CljCore.Out.oalloc (CljCore.HObj.iter f (CljCore.LzSt.done x) (Option.none Nat)) (CljCore.Tm.var 0))
+                      (List.nil) CljCore.Out.noClaim)
+    (List.nil) CljCore.Out.noClaim))
+
+;; (cycle s), s the coll's seq (taken at the call, Cycle.create(RT.seq(coll))): () when empty, else
+;; a Cycle node whose current seq is s
+(a/defn CljCore.cyclePrim [a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.cons s r) (match (CljCore.truthy s)
+                      false (CljCore.Out.next a q CljCore.emptyL)
+                      true (CljCore.Out.oalloc (CljCore.HObj.cyc s (CljCore.LzSt.done s) (Option.none Nat)) (CljCore.Tm.var 0)))
+    (List.nil) CljCore.Out.noClaim))
+
+;; chunk-next: the seq of chunk-rest (ChunkedCons.chunkedNext)
+(a/defn CljCore.chunkNextPrim [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat, d :- CljCore.Tm,
+                               xs :- (List CljCore.Tm)] CljCore.Out
+  (match ((CljCore.Host.prims H) CljCore.PrimOp.chunkRest xs)
+    (CljCore.PrimRes.ok v) (CljCore.hdOut a q d (CljCore.hdSeq H orc h false v))
+    (CljCore.PrimRes.fail k m) (CljCore.primOut a q (CljCore.PrimRes.fail k m))
+    (CljCore.PrimRes.noClaim) CljCore.Out.noClaim))
+
+;; is xs one argument, of the lazy forms
+(a/defn CljCore.oneLazy [xs :- (List CljCore.Tm)] Bool
+  (match xs (List.cons x r) (match r (List.nil) (CljCore.lazyArg x) (List.cons y r2) false) (List.nil) false))
+
+(a/defn CljCore.firstArg [xs :- (List CljCore.Tm)] CljCore.Tm (CljCore.headOr xs))
+
+;; a primitive that holds a chunk among its arguments, other than count, nth and the chunk
+;; primitives: no claim (a chunk is not a seq or a collection the table models)
+(a/defn CljCore.isChunk [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.coll k ys) (match k (CljCore.Kind.chunk) true _ false) _ false))
+
+(a/defn CljCore.anyChunk [xs :- (List CljCore.Tm)] Bool
+  (match xs (List.nil) false (List.cons x r) (Bool.or (CljCore.isChunk x) (CljCore.anyChunk r))))
+
+(a/defn CljCore.chunkOk [op :- CljCore.PrimOp] Bool
+  (match op
+    (CljCore.PrimOp.count) true (CljCore.PrimOp.nth) true (CljCore.PrimOp.nth3) true
+    (CljCore.PrimOp.chunkOf) true (CljCore.PrimOp.chunkCons) true
+    _ false))
+
+;; the S4b layer of a primitive: the operations that read a sequence through the heap, the
+;; allocations and the memo reads; none: the table's (and S3's) as before
+(a/defn CljCore.lazyStep [H :- CljCore.Host, orc :- CljCore.Oracle, h :- CljCore.Heap, a :- Nat, q :- Nat,
+                          op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] (Option CljCore.Out)
+  (let [d (CljCore.Tm.prim op xs)
+        x (CljCore.firstArg xs)
+        sm (fn [o :- CljCore.Out] (Option.some CljCore.Out o))]
+    (match (Bool.and (CljCore.anyChunk xs) (Bool.not (CljCore.chunkOk op)))
+      true (sm CljCore.Out.noClaim)
+      false
+      (match op
+        (CljCore.PrimOp.seq) (sm (CljCore.hdOut a q d (CljCore.hdSeq H orc h false x)))
+        (CljCore.PrimOp.seqU) (sm (CljCore.hdOut a q d (CljCore.hdSeq H orc h true x)))
+        (CljCore.PrimOp.first) (sm (CljCore.hdOut a q d (CljCore.hdFirst H orc h CljCore.hdFuel x)))
+        (CljCore.PrimOp.rest) (sm (CljCore.hdOut a q d (CljCore.hdRest H orc h CljCore.hdFuel x)))
+        (CljCore.PrimOp.next) (sm (CljCore.hdOut a q d (CljCore.hdNext H orc h CljCore.hdFuel x)))
+        (CljCore.PrimOp.lazySeq) (sm (CljCore.lazySeqPrim xs))
+        (CljCore.PrimOp.iterate) (sm (CljCore.iteratePrim xs))
+        (CljCore.PrimOp.cycle) (sm (CljCore.cyclePrim a q xs))
+        (CljCore.PrimOp.linkNext) (sm (CljCore.linkPrim h xs))
+        (CljCore.PrimOp.realizedQ) (sm (CljCore.realizedQPrim H h a q xs))
+        (CljCore.PrimOp.chunkNext) (sm (CljCore.chunkNextPrim H orc h a q d xs))
+        (CljCore.PrimOp.lazyIn) (sm (CljCore.Out.next a q (CljCore.Tm.lit (CljCore.Atom.bool (CljCore.hasLzy false x)))))
+        (CljCore.PrimOp.apply) (sm (CljCore.applyPrimL H orc h a q d xs))
+        (CljCore.PrimOp.count) (match (CljCore.oneLazy xs) true (sm (CljCore.countLazy H orc h a q x)) false (Option.none CljCore.Out))
+        (CljCore.PrimOp.nth) (match xs
+                               (List.cons c r) (match r
+                                                 (List.cons i r2) (match (CljCore.lazyArg c)
+                                                                    true (sm (CljCore.nthLazy H orc h a q d c i (Option.none CljCore.Tm)))
+                                                                    false (Option.none CljCore.Out))
+                                                 (List.nil) (Option.none CljCore.Out))
+                               (List.nil) (Option.none CljCore.Out))
+        (CljCore.PrimOp.nth3) (match xs
+                                (List.cons c r) (match r
+                                                  (List.cons i r2) (match (CljCore.lazyArg c)
+                                                                     true (sm (CljCore.nthLazy H orc h a q d c i (Option.some CljCore.Tm (CljCore.headOr r2))))
+                                                                     false (Option.none CljCore.Out))
+                                                  (List.nil) (Option.none CljCore.Out))
+                                (List.nil) (Option.none CljCore.Out))
+        (CljCore.PrimOp.eq) (match (CljCore.lazyArgs xs)
+                              true (match xs
+                                     (List.cons y r) (match r
+                                                       (List.cons z r2) (sm (CljCore.eqLazy H orc h a q y z))
+                                                       (List.nil) (Option.none CljCore.Out))
+                                     (List.nil) (Option.none CljCore.Out))
+                              false (Option.none CljCore.Out))
+        (CljCore.PrimOp.vecOf) (match (CljCore.oneLazy xs) true (sm (CljCore.itemsOp H orc h a q d op x)) false (Option.none CljCore.Out))
+        (CljCore.PrimOp.listOf) (match (CljCore.oneLazy xs) true (sm (CljCore.itemsOp H orc h a q d op x)) false (Option.none CljCore.Out))
+        (CljCore.PrimOp.setOf) (match (CljCore.oneLazy xs) true (sm (CljCore.itemsOp H orc h a q d op x)) false (Option.none CljCore.Out))
+        (CljCore.PrimOp.hashMap) (match (CljCore.oneLazy xs) true (sm (CljCore.itemsOp H orc h a q d op x)) false (Option.none CljCore.Out))
+        (CljCore.PrimOp.strAll) (match (CljCore.lazyArgs xs) true (sm (CljCore.strLazy H orc h a q d x)) false (Option.none CljCore.Out))
+        ;; conj onto a LazySeq takes its seq first on the JVM (LazySeq.cons), not on cljs (-conj is
+        ;; cons): Host.lz.conjSeqs; onto any other lazy form a Cons cell (the table)
+        (CljCore.PrimOp.conj) (match xs
+                                (List.cons c r) (match (CljCore.topLazySeq h c)
+                                                  false (Option.none CljCore.Out)
+                                                  true (match (CljCore.LzProfile.conjSeqs (CljCore.Host.lz H))
+                                                         false (sm (CljCore.primOut a q ((CljCore.Host.prims H) CljCore.PrimOp.cons (CljCore.two (CljCore.headOr r) c))))
+                                                         true (let [hs (CljCore.hdSeq H orc h false c)]
+                                                                (match hs
+                                                                  (CljCore.Hd.res rr) (match rr
+                                                                                        (CljCore.PrimRes.ok s) (sm (CljCore.primOut a q ((CljCore.Host.prims H) CljCore.PrimOp.cons (CljCore.two (CljCore.headOr r) s))))
+                                                                                        _ (sm (CljCore.primOut a q rr)))
+                                                                  _ (sm (CljCore.hdOut a q d hs))))))
+                                (List.nil) (Option.none CljCore.Out))
+        _ (Option.none CljCore.Out)))))
+
+
+;; S3's control primitives and the table (the S4b layer, lazyStep, comes first: primStep)
+(a/defn CljCore.primStep0 [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
                           dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat,
                           op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.Out
   (match op
@@ -819,6 +1778,53 @@
     (CljCore.PrimOp.next) (CljCore.primOut a q ((CljCore.Host.prims H) op (CljCore.ordFirst H orc xs)))
     (CljCore.PrimOp.cons) (CljCore.primOut a q ((CljCore.Host.prims H) op (CljCore.ordSecond H orc xs)))
     _ (CljCore.primOut a q ((CljCore.Host.prims H) op xs))))
+
+;; S4b: a subvector (Kind.svec) is a vector to every primitive but the seq operations and IDrop's
+;; test, which see it as it is; conj, assoc and pop of one give one (SubVector.cons, assocN, pop),
+;; and subvec always gives one
+(a/defn CljCore.isSvec [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.coll k ys) (match k (CljCore.Kind.svec) true _ false) _ false))
+
+(a/defn CljCore.svecAsVec [t :- CljCore.Tm] CljCore.Tm
+  (match t (CljCore.Tm.coll k ys) (match k (CljCore.Kind.svec) (CljCore.Tm.coll CljCore.Kind.vec ys) _ t) _ t))
+
+(a/defn CljCore.vecAsSvec [t :- CljCore.Tm] CljCore.Tm
+  (match t (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.Tm.coll CljCore.Kind.svec ys) _ t) _ t))
+
+(a/defn CljCore.svecArgs [xs :- (List CljCore.Tm)] (List CljCore.Tm)
+  (match xs (List.nil) xs (List.cons x r) (List.cons CljCore.Tm (CljCore.svecAsVec x) (CljCore.svecArgs r))))
+
+(a/defn CljCore.seesSvec [op :- CljCore.PrimOp] Bool
+  (match op
+    (CljCore.PrimOp.seq) true (CljCore.PrimOp.seqU) true (CljCore.PrimOp.first) true (CljCore.PrimOp.rest) true
+    (CljCore.PrimOp.next) true (CljCore.PrimOp.idropQ) true (CljCore.PrimOp.apply) true
+    _ false))
+
+;; does op's result stay a subvector: subvec always; conj, assoc, pop of one
+(a/defn CljCore.keepsSvec [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] Bool
+  (match op
+    (CljCore.PrimOp.subvec) true
+    (CljCore.PrimOp.conj) (CljCore.isSvec (CljCore.headOr xs))
+    (CljCore.PrimOp.assoc) (CljCore.isSvec (CljCore.headOr xs))
+    (CljCore.PrimOp.pop) (CljCore.isSvec (CljCore.headOr xs))
+    _ false))
+
+(a/defn CljCore.svecOut [o :- CljCore.Out] CljCore.Out
+  (match o (CljCore.Out.next a q e) (CljCore.Out.next a q (CljCore.vecAsSvec e)) _ o))
+
+(a/defn CljCore.primStep1 [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                           dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat,
+                           op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.Out
+  (match (CljCore.lazyStep H orc h a q op xs)
+    (Option.some o) o
+    (Option.none) (CljCore.primStep0 H orc w h dyn qt a q op xs)))
+
+(a/defn CljCore.primStep [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                          dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat,
+                          op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.Out
+  (let [ys (match (CljCore.seesSvec op) true xs false (CljCore.svecArgs xs))
+        o (CljCore.primStep1 H orc w h dyn qt a q op ys)]
+    (match (CljCore.keepsSvec op xs) true (CljCore.svecOut o) false o)))
 
 ;; ---------------------------------------------------------------------------
 ;; Globals: a var is dereferenced when it is evaluated (late binding); a dynamic var reads its
@@ -984,7 +1990,24 @@
      (CljCore.Tm.binding_ ps b) (CljCore.bindOut H w a q ps b)
      ;; b runs with the frame's bindings innermost
      (CljCore.Tm.bound fr b) (CljCore.boundOut a q fr b (CljCore.ev H orc w h (List.append (Prod (List Nat) CljCore.Tm) fr dyn) qt a q b))
-     (CljCore.Tm.quiet b) (CljCore.quietOut a q b (CljCore.ev H orc w h dyn true a q b))))
+     (CljCore.Tm.quiet b) (CljCore.quietOut a q b (CljCore.ev H orc w h dyn true a q b))
+     ;; S4b: lazy sequence values (their parts are values whenever a primitive builds them) and
+     ;; the forcing frame, where object id's computation runs at the demand site (§10.3)
+     (CljCore.Tm.lzy id) CljCore.Out.val
+     (CljCore.Tm.scons x tl)
+     (let [o1 (CljCore.ev H orc w h dyn qt a q x)]
+       (match o1
+         (CljCore.Out.val) (CljCore.frame (CljCore.ev H orc w h dyn qt a q tl) (fn [u :- CljCore.Tm] (CljCore.Tm.scons x u)))
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (CljCore.Tm.scons u tl)))))
+     (CljCore.Tm.chunked xs tl)
+     (let [o1 (CljCore.evL H orc w h dyn qt a q xs (fn [ys :- (List CljCore.Tm)] (CljCore.Tm.chunked ys tl)))]
+       (match o1
+         (CljCore.Out.val) (CljCore.frame (CljCore.ev H orc w h dyn qt a q tl) (fn [u :- CljCore.Tm] (CljCore.Tm.chunked xs u)))
+         _ o1))
+     (CljCore.Tm.rng s e st) CljCore.Out.val
+     (CljCore.Tm.rep n x) (CljCore.frame (CljCore.ev H orc w h dyn qt a q x) (fn [u :- CljCore.Tm] (CljCore.Tm.rep n u)))
+     (CljCore.Tm.forcing id r b) (CljCore.forcingOut h a q id r b (CljCore.ev H orc w h dyn qt a q b))
+     (CljCore.Tm.red x) (CljCore.frame (CljCore.ev H orc w h dyn qt a q x) (fn [u :- CljCore.Tm] (CljCore.Tm.red u)))))
  (a/defn CljCore.evE [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
                       dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat, e :- CljCore.Entry,
                       fr :- (=> CljCore.Entry CljCore.Tm)] CljCore.Out
@@ -1046,6 +2069,10 @@
                                                                      (CljCore.subst 0 (CljCore.Tm.cell (+ a 1)) k)))
       (CljCore.Out.thrown x) (CljCore.Move.halt (CljCore.Result.thrown x))
       (CljCore.Out.call g v xs F) (CljCore.Move.go (CljCore.Config.mk w s h a q out (F (CljCore.Tm.app v xs))))
+      ;; S4b: a lazy object takes the next id; a write puts its new state in front
+      (CljCore.Out.oalloc o k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.Heap.obj (+ a 1) o h) (+ a 1) q out
+                                                                  (CljCore.subst 0 (CljCore.Tm.lzy (+ a 1)) k)))
+      (CljCore.Out.hw i o k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.Heap.obj i o h) a q out k))
       _ (CljCore.Move.halt CljCore.Result.noClaim))))
 
 (a/defn CljCore.move [H :- CljCore.Host, orc :- CljCore.Oracle, c :- CljCore.Config] CljCore.Move

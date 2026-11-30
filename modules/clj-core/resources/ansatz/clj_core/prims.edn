@@ -305,14 +305,31 @@
 
 (a/defn CljCore.okBool [b :- Bool] CljCore.PrimRes (CljCore.PrimRes.ok (CljCore.Tm.lit (CljCore.Atom.bool b))))
 
-;; a closure, var or exception object is not a collection, number, string, … ; data by CljM
+;; S4b: a collection's shape without its items (each nil; a map without its entries): the type
+;; tests read only the kind, so a collection that holds a lazy seq or a closure is tested by it
+(a/defn CljCore.nils [xs :- (List CljCore.Tm)] (List CljCore.Tm)
+  (match xs (List.nil) xs (List.cons x r) (List.cons CljCore.Tm CljCore.nilTm (CljCore.nils r))))
+
+(a/defn CljCore.shallow [t :- CljCore.Tm] CljCore.Tm
+  (match t
+    (CljCore.Tm.coll k ys) (CljCore.Tm.coll k (CljCore.nils ys))
+    (CljCore.Tm.hmap o es) (CljCore.Tm.hmap CljCore.Ord.ins (List.nil CljCore.Entry))
+    (CljCore.Tm.ent e) (CljCore.Tm.ent (CljCore.Entry.mk CljCore.nilTm CljCore.nilTm))
+    _ t))
+
+;; a closure, var or exception object is not a collection, number, string, … ; data by CljM, a
+;; collection holding other values by its shape (S4b)
 (a/defn CljCore.predTm [f :- (=> CljM.V (Option CljM.V)), x :- CljCore.Tm] CljCore.PrimRes
   (match x
     (CljCore.Tm.fnv id s ars) (CljCore.okBool false)
     (CljCore.Tm.grp id fs i) (CljCore.okBool false)
     (CljCore.Tm.vref g) (CljCore.okBool false)
     (CljCore.Tm.exn k m d c) (CljCore.okBool false)
-    _ (match (CljCore.piMq x) (Option.none) CljCore.PrimRes.noClaim (Option.some u) (CljCore.res (f u)))))
+    _ (match (CljCore.piMq x)
+        (Option.none) (match (CljCore.piMq (CljCore.shallow x))
+                        (Option.none) CljCore.PrimRes.noClaim
+                        (Option.some u) (CljCore.res (f u)))
+        (Option.some u) (CljCore.res (f u)))))
 
 (a/defn CljCore.isFn [t :- CljCore.Tm] Bool
   (match t (CljCore.Tm.fnv id s ars) true (CljCore.Tm.grp id fs i) true _ false))
@@ -385,6 +402,14 @@
 ;; sequence was built on (a Cons cell its tail), `seq` and `next` (seq of rest) give the cells:
 ;; a lazy seq's are a seq on the JVM and `realize` (the profile's) on the js hosts.
 
+;; S4b: the kind of a vector's chunked seq after its first item (k items were left in its chunk):
+;; the rest of the chunk, or the next chunk (aligned: min(32, left) items, Host.chunk being 32 on
+;; every profile, §10.4)
+(a/defn CljCore.cseqNextKind [k :- Nat, ys :- (List CljCore.Tm)] CljCore.Kind
+  (CljCore.Kind.cseq (match (Nat.blt 1 k)
+                       true (Nat.sub k 1)
+                       false (match (Nat.ble 33 (List.length CljCore.Tm ys)) true 32 false (Nat.sub (List.length CljCore.Tm ys) 1)))))
+
 ;; the kind of a sequence's rest after its first item
 (a/defn CljCore.restKind [x :- CljCore.Tm] CljCore.Kind
   (match x
@@ -393,6 +418,7 @@
                              (CljCore.Kind.lazy) CljCore.Kind.lazy
                              (CljCore.Kind.cons t) t
                              (CljCore.Kind.realized) CljCore.Kind.realized
+                             (CljCore.Kind.cseq n) (CljCore.cseqNextKind n ys)
                              _ (CljCore.Kind.seq CljCore.Ord.ins))
     _ CljCore.Kind.list))
 
@@ -404,6 +430,7 @@
     (CljCore.Kind.lazy) realize
     (CljCore.Kind.cons t) (CljCore.Kind.cons t)
     (CljCore.Kind.realized) CljCore.Kind.realized
+    (CljCore.Kind.cseq n) (CljCore.Kind.cseq n)
     _ (CljCore.Kind.seq CljCore.Ord.ins)))
 
 ;; what a Cons cell built on c (not nil) has as its tail: c itself when it is a seq (ISeq: a
@@ -442,7 +469,12 @@
                              (CljCore.Kind.cons t) (CljCore.PrimRes.ok (CljCore.Tm.coll t (List.nil CljCore.Tm)))
                              (CljCore.Kind.lazy) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.lazy (List.nil CljCore.Tm)))
                              (CljCore.Kind.realized) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.realized (List.nil CljCore.Tm)))
-                             (CljCore.Kind.seq o) (CljCore.lift1 CljM.rest (CljCore.one x))
+                             ;; S4b: an insertion-ordered seq (an ArraySeq, a map's or a vector's seq, a
+                             ;; KeySeq, a StringSeq; cljs IndexedSeq, KeySeq) rests to () after its last
+                             ;; item (ASeq.more); ranges are rng since S4b
+                             (CljCore.Kind.seq o) (match o
+                                                    (CljCore.Ord.ins) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))
+                                                    (CljCore.Ord.hashed) (CljCore.lift1 CljM.rest (CljCore.one x)))
                              _ (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm))))
     _ (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))))
 
@@ -468,13 +500,27 @@
 
 (a/defn CljCore.seqOfTm [x :- CljCore.Tm] CljCore.PrimRes (CljCore.seqOfTmR (CljCore.Kind.seq CljCore.Ord.ins) x))
 
-;; (cons x nil) is a list; (cons x coll) a Cons cell on coll (RT.cons)
+;; S4b (§10.2): the lazy sequence values (a heap object, a Cons cell or ChunkedCons over an
+;; unrealized rest, a range, a repeat): a Cons or conj onto one is a Cons cell over it (scons)
+(a/defn CljCore.lazySeqVal [t :- CljCore.Tm] Bool
+  (match t
+    (CljCore.Tm.lzy id) true
+    (CljCore.Tm.scons x tl) true
+    (CljCore.Tm.chunked xs tl) true
+    (CljCore.Tm.rng s e st) true
+    (CljCore.Tm.rep n x) true
+    _ false))
+
+;; (cons x nil) is a list; (cons x coll) a Cons cell on coll (RT.cons): over a lazy sequence value
+;; as it is (scons), over a materialized one flat (cons t)
 (a/defn CljCore.consTm [x :- CljCore.Tm, c :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.isNilTm c)
     true (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (CljCore.one x)))
-    false (match (CljCore.seqItems c)
-            (Option.none) (CljCore.lift2v CljM.cons x c)
-            (Option.some ys) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cons (CljCore.tailKind c)) (List.cons CljCore.Tm x ys))))))
+    false (match (CljCore.lazySeqVal c)
+            true (CljCore.PrimRes.ok (CljCore.Tm.scons x c))
+            false (match (CljCore.seqItems c)
+                    (Option.none) (CljCore.lift2v CljM.cons x c)
+                    (Option.some ys) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cons (CljCore.tailKind c)) (List.cons CljCore.Tm x ys)))))))
 
 ;; conj: a vector appends, a list (or nil) prepends, an insertion-ordered seq gets a Cons cell
 ;; (ASeq.cons, LazySeq.cons); maps, sets and hash-ordered seqs by CljM
@@ -492,6 +538,13 @@
 (a/defn CljCore.conjTm [c :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
   (match c
     (CljCore.Tm.coll k ys) (CljCore.conjKind k ys c x)
+    ;; onto a Cons cell, a ChunkedCons, a range, a repeat, an Iterate or Cycle node: ASeq.cons, cljs
+    ;; -conj (cons o coll); a LazySeq is the evaluator's (Host.lz.conjSeqs)
+    (CljCore.Tm.lzy id) (CljCore.PrimRes.ok (CljCore.Tm.scons x c))
+    (CljCore.Tm.scons y tl) (CljCore.PrimRes.ok (CljCore.Tm.scons x c))
+    (CljCore.Tm.chunked ys tl) (CljCore.PrimRes.ok (CljCore.Tm.scons x c))
+    (CljCore.Tm.rng s e st) (CljCore.PrimRes.ok (CljCore.Tm.scons x c))
+    (CljCore.Tm.rep n y) (CljCore.PrimRes.ok (CljCore.Tm.scons x c))
     _ (match (CljCore.isNilTm c)
         true (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (CljCore.one x)))
         false (CljCore.lift2v CljM.conj1 c x))))
@@ -575,7 +628,8 @@
     (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) false (CljCore.Kind.set) false _ true)
     (CljCore.Tm.fnv id s ars) true
     (CljCore.Tm.grp id fs i) true
-    _ false))
+    (CljCore.Tm.red x) true
+    _ (CljCore.lazySeqVal t)))
 
 (a/defn CljCore.getTm [m :- CljCore.Tm, k :- CljCore.Tm, d :- (Option CljCore.Tm)] CljCore.PrimRes
   (match m
@@ -729,7 +783,11 @@
     (CljCore.Tm.fnv id s ars) (CljCore.PrimRes.ok CljCore.nilTm)
     (CljCore.Tm.grp id fs i) (CljCore.PrimRes.ok CljCore.nilTm)
     (CljCore.Tm.vref g) (CljCore.PrimRes.ok CljCore.nilTm)
-    _ CljCore.PrimRes.noClaim))
+    ;; S4b: LazySeq.empty, ASeq.empty (cljs -empty of LazySeq, Cons, ChunkedCons, IntegerRange,
+    ;; Repeat, Iterate, Cycle): ()
+    _ (match (CljCore.lazySeqVal x)
+        true (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))
+        false CljCore.PrimRes.noClaim)))
 
 ;; ---------------------------------------------------------------------------
 ;; Exceptions: (ex-info msg data cause) with a string (or nil) message, a map and an exception
@@ -1573,6 +1631,243 @@
     _ r))
 
 ;; ---------------------------------------------------------------------------
+;; S4b: lazy sequence values in the table (doc/clj-core-design.md §10.2, §10.4). What reads a
+;; LazySeq, Iterate or Cycle node through the heap is the evaluator's (eval.edn "S4b"); here the
+;; type tests, the chunk primitives, ranges, repeats, IDrop and Reduced, on values.
+
+;; the type tests on a lazy sequence value or a Reduced box (they force nothing): every lazy
+;; sequence value is a seq, a collection and sequential, and none is a list on the JVM (a Cons
+;; cell is on cljs: the js table); a Reduced box is none of them. none: not such a value.
+(a/defn CljCore.lazyPred [op :- CljCore.PrimOp, x :- CljCore.Tm] (Option Bool)
+  (let [isRed (match x (CljCore.Tm.red y) true _ false)]
+    (match (Bool.or isRed (CljCore.lazySeqVal x))
+      false (Option.none Bool)
+      true (match op
+             (CljCore.PrimOp.seqQ) (Option.some Bool (Bool.not isRed))
+             (CljCore.PrimOp.collQ) (Option.some Bool (Bool.not isRed))
+             (CljCore.PrimOp.sequentialQ) (Option.some Bool (Bool.not isRed))
+             (CljCore.PrimOp.listQ) (Option.some Bool false)
+             (CljCore.PrimOp.vectorQ) (Option.some Bool false)
+             (CljCore.PrimOp.mapQ) (Option.some Bool false)
+             (CljCore.PrimOp.setQ) (Option.some Bool false)
+             (CljCore.PrimOp.stringQ) (Option.some Bool false)
+             (CljCore.PrimOp.keywordQ) (Option.some Bool false)
+             (CljCore.PrimOp.symbolQ) (Option.some Bool false)
+             (CljCore.PrimOp.numberQ) (Option.some Bool false)
+             (CljCore.PrimOp.intQ) (Option.some Bool false)
+             (CljCore.PrimOp.integerQ) (Option.some Bool false)
+             (CljCore.PrimOp.booleanQ) (Option.some Bool false)
+             (CljCore.PrimOp.charQ) (Option.some Bool false)
+             (CljCore.PrimOp.fnQ) (Option.some Bool false)
+             (CljCore.PrimOp.varQ) (Option.some Bool false)
+             (CljCore.PrimOp.mapEntryQ) (Option.some Bool false)
+             (CljCore.PrimOp.volatileQ) (Option.some Bool false)
+             _ (Option.none Bool)))))
+
+;; chunked-seq? (IChunkedSeq): a vector's ChunkedSeq, a ChunkedCons, a range (LongRange; cljs
+;; IntegerRange and the unbounded Range); nothing else the model builds
+(a/defn CljCore.chunkedSeqQTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.cseq n) (CljCore.okBool true) _ (CljCore.okBool false))
+    (CljCore.Tm.chunked xs tl) (CljCore.okBool true)
+    (CljCore.Tm.rng s e st) (CljCore.okBool true)
+    _ (CljCore.okBool false)))
+
+;; counted? (Counted; cljs ICounted, which nil satisfies there): a seq of insertion order may be an
+;; ArraySeq (counted) or a KeySeq (not): no claim
+(a/defn CljCore.countedQTm [js :- Bool, x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.lit a) (match a (CljCore.Atom.nil) (CljCore.okBool js) _ (CljCore.okBool false))
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.seq o) CljCore.PrimRes.noClaim
+                             (CljCore.Kind.cons t) (CljCore.okBool false)
+                             (CljCore.Kind.lazy) (CljCore.okBool false)
+                             (CljCore.Kind.realized) (CljCore.okBool false)
+                             _ (CljCore.okBool true))
+    (CljCore.Tm.hmap o es) (CljCore.okBool true)
+    (CljCore.Tm.ent e) (CljCore.okBool true)
+    (CljCore.Tm.rng s e st) (match e (Option.none) (CljCore.okBool false) (Option.some en) (CljCore.okBool true))
+    _ (CljCore.okBool false)))
+
+;; IDrop (what drop, nthnext and nthrest test, 1.12 and cljs 1.12): a vector, its ChunkedSeq, a
+;; range, a repeat and an array map (its seq too); on cljs also an IndexedSeq, but not the unbounded
+;; Range. A seq of insertion order may be either (an ArraySeq, an IndexedSeq, a StringSeq, a KeySeq):
+;; no claim. Lists, Cons cells, lazy seqs, sets and hash maps are not.
+(a/defn CljCore.idropQTm [js :- Bool, x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.vec) (CljCore.okBool true)
+                             (CljCore.Kind.cseq n) (CljCore.okBool true)
+                             (CljCore.Kind.seq o) CljCore.PrimRes.noClaim
+                             _ (CljCore.okBool false))
+    (CljCore.Tm.rng s e st) (match e (Option.none) (CljCore.okBool (Bool.not js)) (Option.some en) (CljCore.okBool true))
+    (CljCore.Tm.rep n v) (CljCore.okBool true)
+    (CljCore.Tm.hmap o es) (match o (CljCore.Ord.ins) (CljCore.okBool true) (CljCore.Ord.hashed) (CljCore.okBool false))
+    _ (CljCore.okBool false)))
+
+;; the items left in the chunk of a vector holding index n, its chunks aligned to 32 (n < cnt)
+(a/defn CljCore.leftInChunk [cnt :- Nat, n :- Nat] Nat
+  (let [start (Nat.sub n (Nat.mod n 32))
+        end (match (Nat.ble (+ start 32) cnt) true (+ start 32) false cnt)]
+    (Nat.sub end n)))
+
+;; (drop coll n), IDrop.drop with a positive int n: PersistentVector.drop and ChunkedSeq.drop (a
+;; ChunkedSeq at index n, in its chunk), LongRange.drop (re-based), Repeat.drop, an array map's
+;; seq after n entries; nil past the end
+(a/defn CljCore.dropTm [x :- CljCore.Tm, nt :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.intArg nt)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some i) (match (< i 1)
+                      true CljCore.PrimRes.noClaim
+                      false
+                      (let [n (Int.toNat i)]
+                        (match x
+                          (CljCore.Tm.coll k ys)
+                          (let [cnt (List.length CljCore.Tm ys)]
+                            (match (Nat.blt n cnt)
+                              false (match k
+                                      (CljCore.Kind.vec) (CljCore.PrimRes.ok CljCore.nilTm)
+                                      (CljCore.Kind.cseq m) (CljCore.PrimRes.ok CljCore.nilTm)
+                                      _ CljCore.PrimRes.noClaim)
+                              true (match k
+                                     (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cseq (CljCore.leftInChunk cnt n)) (List.drop CljCore.Tm n ys)))
+                                     ;; k items left in the current chunk: dropping n < k stays in it; else
+                                     ;; the chunk of index n - k after it (chunks aligned from there)
+                                     (CljCore.Kind.cseq m) (CljCore.PrimRes.ok
+                                                             (CljCore.Tm.coll (CljCore.Kind.cseq (match (Nat.blt n m)
+                                                                                                   true (Nat.sub m n)
+                                                                                                   false (CljCore.leftInChunk (Nat.sub cnt m) (Nat.sub n m))))
+                                                                              (List.drop CljCore.Tm n ys)))
+                                     _ CljCore.PrimRes.noClaim)))
+                          (CljCore.Tm.rng s e st) (match (match e
+                                                           (Option.none) true
+                                                           (Option.some en) (Nat.blt n (CljCore.rngCount s en st)))
+                                                    true (CljCore.PrimRes.ok (CljCore.Tm.rng (+ s (* st i)) e st))
+                                                    false (CljCore.PrimRes.ok CljCore.nilTm))
+                          (CljCore.Tm.rep c v) (match c
+                                                 (Option.none) (CljCore.PrimRes.ok x)
+                                                 (Option.some m) (match (Nat.blt n m)
+                                                                   true (CljCore.PrimRes.ok (CljCore.Tm.rep (Option.some Nat (Nat.sub m n)) v))
+                                                                   false (CljCore.PrimRes.ok CljCore.nilTm)))
+                          (CljCore.Tm.hmap o es) (match o
+                                                   (CljCore.Ord.ins) (match (Nat.blt n (List.length CljCore.Entry es))
+                                                                       true (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins)
+                                                                                                                 (List.drop CljCore.Tm n (CljCore.entTms es))))
+                                                                       false (CljCore.PrimRes.ok CljCore.nilTm))
+                                                   (CljCore.Ord.hashed) CljCore.PrimRes.noClaim)
+                          _ CljCore.PrimRes.noClaim)))))
+
+;; a vector's items as an unchunked seq (a KeySeq, an ArraySeq: keys, vals, sort); nil when empty
+(a/defn CljCore.asSeqTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match ys
+                             (List.nil) (CljCore.PrimRes.ok CljCore.nilTm)
+                             (List.cons y r) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys)))
+    _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.emptyListRes [] CljCore.PrimRes (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm))))
+
+;; (repeat n x), (repeat nil x): Repeat.create, cljs repeat: () for n <= 0, infinitely many for nil
+(a/defn CljCore.repeatTm [n :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.isNilTm n)
+    true (CljCore.PrimRes.ok (CljCore.Tm.rep (Option.none Nat) x))
+    false (match (CljCore.longArg n)
+            (Option.none) CljCore.PrimRes.noClaim
+            (Option.some i) (match (< 0 i)
+                              true (CljCore.PrimRes.ok (CljCore.Tm.rep (Option.some Nat (Int.toNat i)) x))
+                              false CljCore.emptyListRes))))
+
+;; (range start end step) of longs (end nil: the unbounded js range): LongRange.create (cljs
+;; IntegerRange): () when empty, an infinite repeat of start for step 0; on the JVM a count beyond
+;; the int range is a Range (no claim); a non-long bound is a Range over doubles (no claim)
+(a/defn CljCore.rangeTm [js :- Bool, s :- CljCore.Tm, e :- CljCore.Tm, st :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.longArg s)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some a) (match (CljCore.longArg st)
+                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.some p)
+                      (match (CljCore.isNilTm e)
+                        true (match (< 0 p)
+                               true (CljCore.PrimRes.ok (CljCore.Tm.rng a (Option.none Int) p))
+                               false CljCore.PrimRes.noClaim)
+                        false
+                        (match (CljCore.longArg e)
+                          (Option.none) CljCore.PrimRes.noClaim
+                          (Option.some b)
+                          (match (== p 0)
+                            true (match (== a b)
+                                   true CljCore.emptyListRes
+                                   false (CljCore.PrimRes.ok (CljCore.Tm.rep (Option.none Nat) s)))
+                            false (match (match (< 0 p) true (<= b a) false (<= a b))
+                                    true CljCore.emptyListRes
+                                    false (match (Bool.or js (Nat.ble (CljCore.rngCount a b p) 2147483647))
+                                            true (CljCore.PrimRes.ok (CljCore.Tm.rng a (Option.some Int b) p))
+                                            false CljCore.PrimRes.noClaim))))))))
+
+;; the first min(count, 32) items of a range from its start (LongChunk, IntegerRangeChunk)
+(a/defn CljCore.rngItems32 [s :- Int, e :- (Option Int), st :- Int] (List CljCore.Tm)
+  (CljCore.rngTake s e st (match e
+                            (Option.none) 32
+                            (Option.some en) (match (Nat.ble (CljCore.rngCount s en st) 32) true (CljCore.rngCount s en st) false 32))))
+
+;; the chunk primitives (§10.4): chunk-first (ChunkedCons.chunkedFirst, ChunkedSeq's leaf from its
+;; offset, LongChunk: min(count, 32) items from start), chunk-rest (the rest after the chunk: its
+;; ChunkedCons's more, the vector's next chunk, LongRange.chunkedMore), chunk-cons (rest when the
+;; chunk is empty) and chunkOf (a vector's items as a chunk: the producers' chunk buffers)
+(a/defn CljCore.chunkFirstTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.chunked xs tl) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk xs))
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.cseq n) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk (List.take CljCore.Tm n ys)))
+                             _ CljCore.PrimRes.noClaim)
+    (CljCore.Tm.rng s e st) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk (CljCore.rngItems32 s e st)))
+    _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.chunkRestTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.chunked xs tl) (match (CljCore.isNilTm tl) true CljCore.emptyListRes false (CljCore.PrimRes.ok tl))
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.cseq n) (match (List.drop CljCore.Tm n ys)
+                                                     (List.nil) CljCore.emptyListRes
+                                                     (List.cons y r) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cseq (match (Nat.ble 32 (List.length CljCore.Tm (List.drop CljCore.Tm n ys)))
+                                                                                                                         true 32
+                                                                                                                         false (List.length CljCore.Tm (List.drop CljCore.Tm n ys))))
+                                                                                                         (List.drop CljCore.Tm n ys))))
+                             _ CljCore.PrimRes.noClaim)
+    (CljCore.Tm.rng s e st) (match (match e (Option.none) true (Option.some en) (Nat.blt 32 (CljCore.rngCount s en st)))
+                              true (CljCore.PrimRes.ok (CljCore.Tm.rng (+ s (* st 32)) e st))
+                              false CljCore.emptyListRes)
+    _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.chunkConsTm [c :- CljCore.Tm, r :- CljCore.Tm] CljCore.PrimRes
+  (match c
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.chunk) (match ys
+                                                    (List.nil) (CljCore.PrimRes.ok r)
+                                                    (List.cons y r2) (CljCore.PrimRes.ok (CljCore.Tm.chunked ys r)))
+                             _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.chunkOfTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk ys)) _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.reducedQTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x (CljCore.Tm.red y) (CljCore.okBool true) _ (CljCore.okBool false)))
+
+;; a primitive of the table with the type tests on lazy sequence values first
+(a/defn CljCore.withLazyPred [prims :- (=> CljCore.PrimOp (List CljCore.Tm) CljCore.PrimRes), op :- CljCore.PrimOp,
+                              xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (match xs
+    (List.cons x r) (match r
+                      (List.nil) (match (CljCore.lazyPred op x)
+                                   (Option.some b) (CljCore.okBool b)
+                                   (Option.none) (prims op xs))
+                      (List.cons y r2) (prims op xs))
+    (List.nil) (prims op xs)))
+
+;; ---------------------------------------------------------------------------
 ;; The JVM table, under a profile's array-map rule am (Clojure 1.12: arrayMap8)
 
 (a/defn CljCore.primsJvmA [am :- (=> Nat Bool Bool), op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
@@ -1631,7 +1926,7 @@
     (CljCore.PrimOp.exMessage) (CljCore.on1 CljCore.exMessageTm xs)
     (CljCore.PrimOp.mapLit) (CljCore.mapLitA am xs)
     (CljCore.PrimOp.setLit) (CljCore.setLitTm xs)
-    (CljCore.PrimOp.range) (CljCore.numOp (CljCore.lift3 CljM.range xs) xs)
+    (CljCore.PrimOp.range) (CljCore.on3 (CljCore.rangeTm false) xs)
     (CljCore.PrimOp.key) (CljCore.on1 CljCore.keyTm xs)
     (CljCore.PrimOp.val) (CljCore.on1 CljCore.valTm xs)
     (CljCore.PrimOp.find) (CljCore.on2 CljCore.findTm xs)
@@ -1676,11 +1971,24 @@
     (CljCore.PrimOp.jsQ) (CljCore.okBool false)
     (CljCore.PrimOp.lazyQ) (CljCore.on1 CljCore.lazyQTm xs)
     (CljCore.PrimOp.noMatch) (CljCore.PrimRes.fail CljCore.ErrKind.illegalArg CljCore.nilTm)
+    ;; S4b
+    (CljCore.PrimOp.chunkedSeqQ) (CljCore.on1 CljCore.chunkedSeqQTm xs)
+    (CljCore.PrimOp.countedQ) (CljCore.on1 (CljCore.countedQTm false) xs)
+    (CljCore.PrimOp.idropQ) (CljCore.on1 (CljCore.idropQTm false) xs)
+    (CljCore.PrimOp.drop) (CljCore.on2 CljCore.dropTm xs)
+    (CljCore.PrimOp.asSeq) (CljCore.on1 CljCore.asSeqTm xs)
+    (CljCore.PrimOp.repeat) (CljCore.on2 CljCore.repeatTm xs)
+    (CljCore.PrimOp.reduced) (CljCore.on1 (fn [x :- CljCore.Tm] (CljCore.PrimRes.ok (CljCore.Tm.red x))) xs)
+    (CljCore.PrimOp.reducedQ) (CljCore.on1 CljCore.reducedQTm xs)
+    (CljCore.PrimOp.chunkFirst) (CljCore.on1 CljCore.chunkFirstTm xs)
+    (CljCore.PrimOp.chunkRest) (CljCore.on1 CljCore.chunkRestTm xs)
+    (CljCore.PrimOp.chunkCons) (CljCore.on2 CljCore.chunkConsTm xs)
+    (CljCore.PrimOp.chunkOf) (CljCore.on1 CljCore.chunkOfTm xs)
     _ CljCore.PrimRes.noClaim))
 
 ;; The JVM 1.12 table
 (a/defn CljCore.primsJvm [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
-  (CljCore.primsJvmA CljCore.arrayMap8 op xs))
+  (CljCore.withLazyPred (CljCore.primsJvmA CljCore.arrayMap8) op xs))
 
 ;; ---------------------------------------------------------------------------
 ;; The js table (cljs, nbb): the JVM table where the two libraries agree
@@ -1732,14 +2040,18 @@
     (CljCore.PrimRes.noClaim) r))
 
 ;; list? on the js hosts: a Cons cell is an IList there (M0 :ev/recur-variadic-rest-as-seq), and
-;; the realized cells of a lazy seq may be Cons cells or not (chunking): no claim
+;; the realized cells of a lazy seq may be Cons cells or not (chunking): no claim. S4b: a Cons cell
+;; over a lazy rest too (scons); a LazySeq, ChunkedCons, range or repeat is not.
 (a/defn CljCore.listQJs [x :- CljCore.Tm] CljCore.PrimRes
   (match x
+    (CljCore.Tm.scons y tl) (CljCore.okBool true)
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.cons t) (CljCore.okBool true)
                              (CljCore.Kind.realized) CljCore.PrimRes.noClaim
                              _ (CljCore.predTm CljM.listQ x))
-    _ (CljCore.predTm CljM.listQ x)))
+    _ (match (CljCore.lazyPred CljCore.PrimOp.listQ x)
+        (Option.some b) (CljCore.okBool b)
+        (Option.none) (CljCore.predTm CljM.listQ x))))
 
 ;; nth on cljs throws for anything that is not indexed or a seq, whatever the index (the JVM
 ;; gives a negative index's default first): only nil, sequential collections and map entries
@@ -1791,6 +2103,9 @@
     (CljCore.PrimOp.subs) (CljCore.noFail (CljCore.primsJvm op xs))
     (CljCore.PrimOp.subs3) (CljCore.noFail (CljCore.primsJvm op xs))
     (CljCore.PrimOp.disj) (CljCore.on2 CljCore.disjJs xs)
+    (CljCore.PrimOp.countedQ) (CljCore.on1 (CljCore.countedQTm true) xs)
+    (CljCore.PrimOp.idropQ) (CljCore.on1 (CljCore.idropQTm true) xs)
+    (CljCore.PrimOp.range) (CljCore.on3 (CljCore.rangeTm true) xs)
     _ (match (Bool.or (CljCore.negZero op xs) (CljCore.negZeroS4 op xs)) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))))
 
 (a/defn CljCore.primsJsChecked [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
@@ -1823,43 +2138,44 @@
     _ (prims op xs)))
 
 (a/defn CljCore.primsJvm113 [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
-  (CljCore.merge113 (CljCore.primsJvmA CljCore.arrayMap113) op xs))
+  (CljCore.merge113 (CljCore.withLazyPred (CljCore.primsJvmA CljCore.arrayMap113)) op xs))
 
 (a/defn CljCore.primsNbb [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (CljCore.merge113 CljCore.primsJs op xs))
 
 ;; ---------------------------------------------------------------------------
 ;; The profiles (§3.6): jvm112, jvm113, bb, js, nbb. Fields: tower charIsStr arrayMap hashOrd prims throwAny catches
-;; defValue setRoot bindNonDyn arityCheck staticReject directLink chunk.
+;; defValue setRoot bindNonDyn arityCheck staticReject directLink chunk lz (S4b, §10.7: vecChunkMin
+;; conjSeqs; JVM 1 true, js 33 false).
 
 ;; Clojure 1.12 on the JVM (M0 clj-1.12)
 (a/defn CljCore.jvm112 [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap8 CljCore.HashOrd.any
                    CljCore.primsJvm false CljCore.catchesJvm CljCore.DefVal.var
-                   CljCore.SetRoot.throws false true true false 32))
+                   CljCore.SetRoot.throws false true true false 32 (CljCore.LzProfile.mk 1 true)))
 
 ;; Clojure 1.13.0-alpha11 on the JVM (M0 clj-1.13): the 1.12 library with 1.13's array-map
 ;; rule (arrayMap113, Q13) and merge on non-maps as no claim (merge113, below)
 (a/defn CljCore.jvm113 [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap113 CljCore.HashOrd.any
                    CljCore.primsJvm113 false CljCore.catchesJvm CljCore.DefVal.var
-                   CljCore.SetRoot.throws false true true false 32))
+                   CljCore.SetRoot.throws false true true false 32 (CljCore.LzProfile.mk 1 true)))
 
 ;; babashka: the JVM library under SCI, which does not reject statically (D11)
 (a/defn CljCore.bb [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap8 CljCore.HashOrd.any
                    CljCore.primsJvm false CljCore.catchesJvm CljCore.DefVal.var
-                   CljCore.SetRoot.throws false true false false 32))
+                   CljCore.SetRoot.throws false true false false 32 (CljCore.LzProfile.mk 1 true)))
 
 ;; ClojureScript (M0 cljs)
 (a/defn CljCore.js [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
                    CljCore.primsJs true CljCore.catchesJs CljCore.DefVal.value
-                   CljCore.SetRoot.sets true false true false 32))
+                   CljCore.SetRoot.sets true false true false 32 (CljCore.LzProfile.mk 33 false)))
 
 ;; nbb: the cljs library under SCI; def gives the var (M0 :eval/def-returns-var), and SCI
 ;; refuses to bind a non-dynamic var (M0 :dyn/binding-non-dynamic)
 (a/defn CljCore.nbb [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
                    CljCore.primsNbb true CljCore.catchesJs CljCore.DefVal.var
-                   CljCore.SetRoot.sets false false false false 32))
+                   CljCore.SetRoot.sets false false false false 32 (CljCore.LzProfile.mk 33 false)))
