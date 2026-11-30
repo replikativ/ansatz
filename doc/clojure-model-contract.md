@@ -301,7 +301,7 @@ Translation refuses what the model cannot express with `ex-info`
 
 | Reason | Meaning |
 |---|---|
-| `:destructuring` | A destructuring form Clojure itself rejects (a qualified local, an element after `&`). |
+| `:destructuring` | A destructuring form Clojure itself rejects (a qualified local, an element after `&`), or one whose `clojure.core/destructure` expansion the model does not cover (the 1.13 `:select`/`:missing`/`:keys!` directives). |
 | `:dispatch` | Protocols, multimethods and a raw `case*`: not modelled. |
 | `:dynamic-var` | A dynamic var or `var`: its value depends on the binding in force. |
 | `:escaping-fn` | A function stored in data, returned or compared: the model's values are data; functions are only called or passed to a modelled higher-order function. |

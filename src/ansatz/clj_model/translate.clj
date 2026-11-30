@@ -8,9 +8,9 @@
    expansion: its `case*` is a hash dispatch; modelled as hashed-key equality tests,
    `CljM.caseIn`). Every other macro is expanded with `macroexpand-1` in the source namespace,
    so `when`, `cond`, `and`, `or`, `->`, `if-let`, `when-some`, `cond->`, `condp` … are faithful
-   by construction. `let`, `fn` and `loop` are intercepted before expansion and destructure with
-   the model's own pass
-   (`destructure-bindings`: Clojure's, minus the keyword-argument conversion's Java interop).
+   by construction. `let` and `fn` are intercepted before expansion; their patterns are expanded
+   by `clojure.core/destructure` itself and checked (`destructure-bindings`: the keyword-argument
+   conversion's Java interop becomes no claim). `loop` is expanded by `clojure.core/loop`.
 
    Functions are a second sort `CljM.V → … → Option CljM.V`, never a value: a fn literal, a
    let-bound function, a core function, `partial`, `comp`, `complement`, `constantly` or
@@ -55,7 +55,7 @@
    :no-source "The function's source is not available: define it with `a/defmodel` (a REPL `defn` has no source file)."
    :escaping-fn "A function stored in data, returned or compared: the model's values are data; functions are only called or passed to a modelled higher-order function."
    :higher-order "A higher-order function the model does not cover yet (`apply`, `mapcat`, a comparator for `sort`, a transducer other than map/filter/remove/keep)."
-   :destructuring "A destructuring form Clojure itself rejects (a qualified local, an element after `&`)."
+   :destructuring "A destructuring form Clojure itself rejects (a qualified local, an element after `&`), or one whose `clojure.core/destructure` expansion the model does not cover (the 1.13 `:select`/`:missing`/`:keys!` directives)."
    :multi-form-body "A body with several forms: the earlier forms only run for effects."
    :multi-arity "A function with several arities translated without a parameter count to pick one (`a/foreign` picks it from the declared parameters)."
    :recursion "Recursion the model cannot express: `recur` outside a loop or a fn, a recursive function of more than 8 parameters, or a call to the `a/foreign` function being defined (name the fn literal, `(fn f [x] …)`, or use `recur`)."
@@ -333,70 +333,75 @@
               none-term))))   ;; wrong arity: clojure.core throws
 
 ;; ── Destructuring ───────────────────────────────────────────────────────────────────────
-;; Clojure's own `destructure` (1.12) would do, except that since 1.11 its map pattern converts
-;; a seq argument (keyword arguments) through Java interop. This is a port of it over the
-;; modelled clojure.core functions, with that conversion as `throw` (no claim): a vector
-;; pattern reads by `nth` (or `seq`/`first`/`next` when it has `&`), a map pattern by `get`
-;; (with the `:or` default), `:as` binds the whole value.
+;; Patterns are expanded by the host's own `clojure.core/destructure` (called, not copied), and
+;; its output is then checked binding by binding. Every init is either one of the source's own
+;; forms (a value or an `:or` default), a local bound earlier in the expansion, or a read the
+;; model covers: `seq`/`first`/`next`/`nth` (vector patterns), `get` (map patterns). The one
+;; sub-form that is not plain clojure.core is a map pattern's conversion of a seq argument
+;; (keyword arguments, Java interop since 1.11); it becomes `(if (seq? m) (throw nil) m)`: a
+;; seq destructured as a map is no claim. Anything else the expansion contains (the 1.13
+;; `:select`/`:missing`/`req!` directives, a future change of shape) is refused.
 
-(declare pattern)
+(defn- seq-to-map?
+  "Is `init` destructure's conversion of a seq bound to `g` into a map: `(if (seq? g) <interop> g)`
+   (1.11, 1.12) or `(if (instance? clojure.lang.ISeq g) <interop> g)` (1.13)?"
+  [g init]
+  (and (seq? init) (= 'if (first init)) (= 4 (count init))
+       (let [[_ test then else] init]
+         (and (= g else)
+              (seq? test)
+              (or (= test (list 'clojure.core/seq? g))
+                  (= test (list 'clojure.core/instance? 'clojure.lang.ISeq g)))
+              (seq? then)
+              (some #{'clojure.lang.PersistentArrayMap/createAsIfByAssoc 'clojure.core/seq-to-map-for-destructuring}
+                    (tree-seq coll? seq then))))))
 
-(defn- vector-pattern [form bvec b val]
-  (let [gvec (gensym "vec__") gseq (gensym "seq__") gfirst (gensym "first__")
-        has-rest (some #{'&} b)]
-    (loop [ret (cond-> (conj bvec gvec val) has-rest (conj gseq (list 'clojure.core/seq gvec)))
-           n 0, bs b, seen-rest? false]
-      (if (seq bs)
-        (let [firstb (first bs)]
-          (cond
-            (= firstb '&) (recur (pattern form ret (second bs) gseq) n (nnext bs) true)
-            (= firstb :as) (pattern form ret (second bs) gvec)
-            seen-rest? (refuse! :destructuring form "an element after & in a vector pattern")
-            :else (recur (pattern form (cond-> ret has-rest (conj gfirst (list 'clojure.core/first gseq)
-                                                                  gseq (list 'clojure.core/next gseq)))
-                                  firstb
-                                  (if has-rest gfirst (list 'clojure.core/nth gvec n nil)))
-                         (inc n) (next bs) seen-rest?)))
-        ret))))
+(defn- generated-read?
+  "Is `init` one of the reads destructure emits over a local `g` bound earlier in the expansion?"
+  [bound init]
+  (and (seq? init)
+       (let [[head g & more] init]
+         (and (contains? bound g)
+              (case head
+                (clojure.core/seq clojure.core/first clojure.core/next) (empty? more)
+                clojure.core/nth (and (= 2 (count more)) (nat-int? (first more)) (nil? (second more)))
+                clojure.core/get (<= 1 (count more) 2)
+                false)))))
 
-(defn- map-pattern [form bvec b v]
-  (let [gmap (gensym "map__")
-        defaults (:or b)
-        ret (cond-> (conj bvec gmap v
-                          ;; a seq is converted as keyword arguments (Java interop): no claim
-                          gmap (list 'if (list 'clojure.core/seq? gmap) '(throw nil) gmap))
-              (:as b) (conj (:as b) gmap))
-        transforms (reduce (fn [ts mk]
-                             (if (keyword? mk)
-                               (let [mkns (namespace mk) mkn (name mk)]
-                                 (case mkn
-                                   "keys" (assoc ts mk #(keyword (or mkns (namespace %)) (name %)))
-                                   "syms" (assoc ts mk #(list 'quote (symbol (or mkns (namespace %)) (name %))))
-                                   "strs" (assoc ts mk str)
-                                   ts))
-                               ts))
-                           {} (keys b))
-        bes (reduce (fn [bes [k f]] (reduce #(assoc %1 %2 (f %2)) (dissoc bes k) (get bes k)))
-                    (dissoc b :as :or) transforms)]
-    (reduce (fn [ret [bb bk]]
-              (let [local (if (instance? clojure.lang.Named bb) (symbol nil (name bb)) bb)
-                    bv (if (contains? defaults local)
-                         (list 'clojure.core/get gmap bk (defaults local))
-                         (list 'clojure.core/get gmap bk))]
-                (if (ident? bb) (conj ret local bv) (pattern form ret bb bv))))
-            ret bes)))
-
-(defn- pattern [form bvec b v]
-  (cond (symbol? b) (if (namespace b) (refuse! :destructuring form "a qualified local") (conj bvec b v))
-        (vector? b) (vector-pattern form bvec b v)
-        (map? b) (map-pattern form bvec b v)
-        :else (refuse! :destructuring form)))
+(defn- source-forms
+  "The forms of a binding vector the expansion may embed as they are: the inits and every
+   `:or` default (by identity)."
+  [bv]
+  (let [forms (java.util.IdentityHashMap.)]
+    (letfn [(walk [b]
+              (cond (vector? b) (run! walk b)
+                    (map? b) (do (when (map? (:or b)) (run! #(.put forms % true) (vals (:or b))))
+                                 (run! walk (keys (dissoc b :or :as)))
+                                 (run! walk (filter coll? (vals (dissoc b :or :as)))))
+                    :else nil))]
+      (doseq [[b v] (partition 2 bv)] (.put forms v true) (walk b)))
+    forms))
 
 (defn destructure-bindings
-  "A binding vector with patterns → plain symbol bindings over modelled functions."
+  "A binding vector with patterns → plain symbol bindings over modelled functions: the
+   expansion of `clojure.core/destructure`, its seq-to-map conversion as no claim."
   [form bv]
   (when-not (and (vector? bv) (even? (count bv))) (refuse! :unmodelled-form form))
-  (reduce (fn [ret [b v]] (pattern form ret b v)) [] (partition 2 bv)))
+  (let [expanded (try (destructure bv)
+                      (catch Exception e (refuse! :destructuring form (ex-message e))))
+        own (source-forms bv)]
+    (loop [out [] bound #{} pairs (partition 2 expanded)]
+      (if-let [[s init] (first pairs)]
+        (do (when-not (simple-symbol? s) (refuse! :destructuring form "a qualified local"))
+            (let [init (cond (.containsKey own init) init
+                             (and (symbol? init) (contains? bound init)) init
+                             (generated-read? bound init) init
+                             (seq-to-map? s init) (list 'if (list 'clojure.core/seq? s) '(throw nil) s)
+                             :else (refuse! :destructuring form
+                                            (str "an expansion of clojure.core/destructure the model does not cover: "
+                                                 (pr-str init))))]
+              (recur (conj out s init) (conj bound s) (rest pairs))))
+        out))))
 
 (defn- single-body [form body]
   (cond (empty? body) nil
@@ -489,7 +494,7 @@
   (let [[fixed [amp rest-pat & extra]] (split-with #(not= '& %) params)
         _ (when (or (some #{'&} fixed) (and amp (or (nil? rest-pat) (seq extra)))) (refuse! :unmodelled-form form))
         ;; a pattern parameter is a fresh symbol destructured by a let around the body (as fn does)
-        named (fn [p] (if (symbol? p) [p nil] (let [g (gensym "p__")] [g [p g]])))
+        named (fn [p] (if (symbol? p) [p nil] (let [g (gensym "param__")] [g [p g]])))
         fixed (map named fixed)
         rest (when amp (named rest-pat))
         pats (vec (mapcat second (cond-> (vec fixed) rest (conj rest))))
@@ -796,18 +801,20 @@
                                                                           :arities [{:params (vec syms) :body body}]}])]
                         (enter (first members) (mapv #(local-term inner % form) syms))))))))
 
-(defn- loop->loop*
-  "`(loop [pattern init …] body…)` as clojure.core/loop expands it: patterns are bound first,
-   then a `loop*` over plain symbols destructures again in its body."
-  [[_ bvec & body :as form]]
+(defn- expand-loop
+  "`(loop [pattern init …] body…)` expanded by the host's `clojure.core/loop` macro: with
+   patterns, `(let [g init …] (loop* [g g …] (let [pattern g …] body…)))`, whose lets the
+   translator destructures. The binding vector's metadata (`^{:fuel …}`) moves to the loop*."
+  [[_ bvec :as form]]
   (when-not (and (vector? bvec) (even? (count bvec))) (refuse! :unmodelled-form form))
-  (let [bs (take-nth 2 bvec) vs (take-nth 2 (rest bvec))]
-    (if (every? symbol? bs)
-      (list* 'loop* bvec body)
-      (let [gs (map #(if (symbol? %) % (gensym "loop__")) bs)]
-        (list 'clojure.core/let (vec (mapcat (fn [b v g] (if (symbol? b) [g v] [g v b g])) bs vs gs))
-              (list 'loop* (with-meta (vec (interleave gs gs)) (meta bvec))
-                    (list* 'clojure.core/let (vec (interleave bs gs)) body)))))))
+  (let [m (binding [*ns* (:ns *ctx*)] (macroexpand-1 form))]
+    (cond
+      (and (seq? m) (= 'loop* (first m))) m
+      (and (seq? m) (= 3 (count m)) (#{'let 'clojure.core/let} (first m))
+           (let [inner (nth m 2)] (and (seq? inner) (= 'loop* (first inner)) (vector? (second inner)))))
+      (let [[l bfs [lp gv & body]] m]
+        (list l bfs (list* lp (with-meta gv (merge (meta gv) (meta bvec))) body)))
+      :else (refuse! :unmodelled-form form "an expansion of clojure.core/loop the model does not cover"))))
 
 (defn- tr-letfn
   "`(letfn [(f [x] …) …] body)` or `(letfn* [f (fn f …) …] body)`: the functions are one group;
@@ -867,7 +874,7 @@
           throw none-term
           ;; a fn literal in value position (calls and function arguments are handled above)
           (fn* fn) (refuse! :escaping-fn form)
-          loop (tr locals (loop->loop* form))
+          loop (tr locals (expand-loop form))
           loop* (tr-loop locals form (first args) (rest args))
           recur (if-let [r (get locals ::recur)]
                   (with-atoms locals args (::fn r))
