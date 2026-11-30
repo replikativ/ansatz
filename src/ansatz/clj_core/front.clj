@@ -382,6 +382,21 @@
                              (cons 'do body)))))]
     (list* 'fn* (concat (when self [self]) (map arity arities)))))
 
+;   Copyright (c) Rich Hickey. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+;
+;   Portions Copyright (c) 2026 Christian Weilbach.
+;   Derived from clojure/core.clj (Clojure 1.12.0).
+;
+;   Applies to the `loop` branch of expand-1 below, which follows the expansion of the
+;   clojure.core/loop macro, and to desugar-fn above, which follows the parameter
+;   destructuring of clojure.core/fn (maybe-destructured). The Eclipse Public License 1.0
+;   text is in resources/ansatz/clj_core/epl-v10.html.
 (defn expand-1
   "One expansion step of a form whose head is a macro (or nil when it is not a macro call)."
   [env form]
@@ -397,7 +412,8 @@
           (list* 'let* (destructure-bv form (second form)) (nnext form))
           (and (= vname 'loop) (patterned? (second form)))
           ;; as clojure.core/loop: the inits destructured once (in order), then a loop* over
-          ;; plain symbols whose body destructures again
+          ;; plain symbols whose body destructures again (Clojure-derived: see the notice
+          ;; above expand-1)
           (let [bv (second form)
                 bs (take-nth 2 bv)
                 vs (take-nth 2 (rest bv))
