@@ -2102,7 +2102,9 @@
 ;; ── Closed comparisons at a restricted transparency ───────────────────────────────────────
 
 (def ^:private unfold-predicates
-  "env → {mode → java Predicate<Name>} (weak in the env)."
+  "env → {mode → java Predicate<Name>} (weak in the env). A predicate holds its env only weakly:
+   a WeakHashMap value that references its own key keeps the key reachable, so a predicate
+   closing over the env retained every env ever compared at a restricted transparency."
   (java.util.WeakHashMap.))
 
 (defn- unfold-predicate
@@ -2123,8 +2125,13 @@
           (let [matchers (env/get-extension env :matcher-info {})
                 memo (java.util.concurrent.ConcurrentHashMap.)
                 proj-inst? (contains? #{:instances :implicit} mode)
+                ;; The TypeChecker that consults this predicate holds the env itself.
+                env-ref (java.lang.ref.WeakReference. env)
                 decide (fn [n]
-                         (let [s (name/->string n)]
+                         (let [env (or (.get env-ref)
+                                       (throw (IllegalStateException.
+                                               "unfold predicate used after its environment was collected")))
+                               s (name/->string n)]
                            (boolean (or (can-unfold-default? env n mode)
                                         ;; a class field (`LE.le α inst a b`) reduces when its
                                         ;; instance does: Lean's unfoldProjInst? at `.instances`

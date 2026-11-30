@@ -4,9 +4,15 @@
 --inventory classifies every namespace, including the exact optional fixture.
 Committed test-data files (arena, kernel-reference, Nat.add_succ) are CI inputs.
 Mixed namespaces retain their own per-test fixture guards.
+
+Group assignment is stable: a namespace listed in bin/test-groups.json runs in
+its recorded group; any other namespace runs in the group of its name's SHA-256.
+Adding or removing a namespace therefore never moves another one. --rebalance
+rewrites the assignment from the NS-STATS lines of CI logs (bin/run-test-group.clj).
 """
 import argparse
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -49,6 +55,24 @@ REPOSITORY_FIXTURES = {
 }
 
 
+ASSIGNMENT = Path(__file__).with_name("test-groups.json")
+
+
+def load_assignment(path=ASSIGNMENT):
+    if not path.exists():
+        return {}
+    groups = json.loads(path.read_text())["groups"]
+    bad = {n: g for n, g in groups.items() if g not in range(GROUPS)}
+    if bad:
+        raise ValueError(f"{path}: group out of range 0..{GROUPS - 1}: {bad}")
+    return groups
+
+
+def hash_group(name):
+    """The group of a namespace without a recorded assignment: a pure function of its name."""
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big") % GROUPS
+
+
 def reader_command(*args, self_test=False):
     command = ["clojure", "-J-Xmx256m", "-J-Xss8m"]
     if self_test:
@@ -81,16 +105,58 @@ def verify_partition(eligible, groups):
         raise ValueError(f"Namespace partition must cover every eligible namespace exactly once: {actual}")
 
 
-def partition(names, excluded=EXCLUDED):
+def partition(names, excluded=EXCLUDED, assignment=None):
+    if assignment is None:
+        assignment = load_assignment()
     if len(set(names)) != len(names):
         raise ValueError("Duplicate discovered namespace names")
     stale = set(excluded) - set(names)
     if stale:
         raise ValueError(f"Stale fixture exclusions: {sorted(stale)}")
     eligible = [n for n in names if n not in excluded]
-    groups = [eligible[i::GROUPS] for i in range(GROUPS)]
+    stale = set(assignment) - set(eligible)
+    if stale:
+        raise ValueError(f"Stale entries in {ASSIGNMENT.name} (namespace removed or excluded; "
+                         f"delete the line): {sorted(stale)}")
+    groups = [[] for _ in range(GROUPS)]
+    for n in eligible:
+        groups[assignment[n] if n in assignment else hash_group(n)].append(n)
     verify_partition(eligible, groups)
     return eligible, groups
+
+
+STATS = re.compile(r"^NS-STATS (\S+) ms=(\d+) peak-after-gc-mb=(\d+) live-after-mb=(\d+)", re.MULTILINE)
+
+
+def read_stats(logs):
+    """{namespace: (ms, peak-mb)} from runner logs; later logs override earlier ones."""
+    stats = {}
+    for log in logs:
+        for name, ms, peak, _ in STATS.findall(Path(log).read_text(errors="replace")):
+            stats[name] = (int(ms), int(peak))
+    return stats
+
+
+def balance(eligible, stats):
+    """Longest-processing-time-first: each namespace, slowest first, joins the group with the
+    least total time. A namespace without measurements weighs the median."""
+    times = sorted(ms for ms, _ in stats.values()) or [1]
+    median = times[len(times) // 2]
+    totals = [0] * GROUPS
+    assignment = {}
+    for n in sorted(eligible, key=lambda n: (-stats.get(n, (median,))[0], n)):
+        g = min(range(GROUPS), key=lambda g: (totals[g], g))
+        assignment[n] = g
+        totals[g] += stats.get(n, (median,))[0]
+    return dict(sorted(assignment.items())), totals
+
+
+def write_assignment(assignment, path=ASSIGNMENT):
+    path.write_text(json.dumps({
+        "comment": "CI test group per namespace (bin/test-namespaces). Unlisted namespaces use the "
+                   "hash of their name, so adding one never moves another. Regenerate with "
+                   "bin/test-namespaces --rebalance <CI logs with NS-STATS lines>.",
+        "groups": assignment}, indent=1, ensure_ascii=False) + "\n")
 
 
 def check_run(expected, output):
@@ -127,6 +193,25 @@ def self_test():
                 with self.assertRaises(ValueError):
                     verify_partition(["a", "b", "c", "d"], bad)
 
+        def test_partition_is_stable_under_added_namespaces(self):
+            assignment = {"a": 3, "b": 0}
+            _, before = partition(["a", "b", "c", "d"], {}, assignment)
+            _, after = partition(["a", "new1", "b", "c", "new2", "d", "new3"], {}, assignment)
+            place = lambda groups: {n: g for g, ns in enumerate(groups) for n in ns}
+            for n, g in place(before).items():
+                self.assertEqual(g, place(after)[n])
+            self.assertEqual(3, place(after)["a"])
+            self.assertEqual(hash_group("c"), place(after)["c"])
+            with self.assertRaises(ValueError):
+                partition(["b", "c"], {}, assignment)
+
+        def test_balance_spreads_measured_time(self):
+            stats = {"a": (100, 0), "b": (90, 0), "c": (60, 0), "d": (40, 0), "e": (30, 0), "f": (10, 0)}
+            assignment, totals = balance(list(stats) + ["g"], stats)
+            self.assertEqual(set(stats) | {"g"}, set(assignment))
+            self.assertEqual(sum(ms for ms, _ in stats.values()) + 40, sum(totals))
+            self.assertLessEqual(max(totals), 100)
+
         def test_run_requires_every_namespace_once(self):
             check_run(["a", "b"], "Testing b\n\nTesting a\n")
             for output in ["Testing a\n", "Testing a\nTesting b\nTesting b\n",
@@ -154,6 +239,8 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--check-run", type=Path)
     parser.add_argument("--expected", type=Path)
+    parser.add_argument("--rebalance", type=Path, nargs="+", metavar="LOG",
+                        help="rewrite bin/test-groups.json from NS-STATS lines in these logs")
     args = parser.parse_args()
     if args.self_test:
         self_test()
@@ -168,6 +255,14 @@ def main():
         print(f"Verified every requested namespace ran exactly once: {args.check_run}")
         return
     names = list(namespaces())
+    if args.rebalance:
+        eligible = [n for n in names if n not in EXCLUDED]
+        stats = read_stats(args.rebalance)
+        assignment, totals = balance(eligible, stats)
+        write_assignment(assignment)
+        print(f"{ASSIGNMENT}: {len(assignment)} namespaces ({len(set(eligible) - set(stats))} unmeasured); "
+              f"estimated group seconds {[round(t / 1000) for t in totals]}")
+        return
     try:
         eligible, groups = partition(names)
     except ValueError as error:

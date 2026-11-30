@@ -9,7 +9,7 @@
             [clojure.test :as t])
   (:import [com.sun.management GarbageCollectionNotificationInfo]
            [java.lang.management ManagementFactory MemoryType]
-           [javax.management NotificationEmitter NotificationListener]
+           [javax.management NotificationEmitter NotificationListener ObjectName]
            [javax.management.openmbean CompositeData]))
 
 (def ^:private mb (* 1024.0 1024.0))
@@ -43,6 +43,25 @@
   (System/gc)
   (heap-used))
 
+(defn- live-constants
+  "Live kernel declarations (ConstantInfo instances) on the heap: a bundled Init Env holds ~7,300,
+   so this counts how many whole environments are still reachable."
+  []
+  (let [histogram (.invoke (ManagementFactory/getPlatformMBeanServer)
+                           (ObjectName. "com.sun.management:type=DiagnosticCommand")
+                           "gcClassHistogram" (object-array [(into-array String [])])
+                           (into-array String ["[Ljava.lang.String;"]))]
+    (or (some (fn [line]
+                (when-let [[_ n] (re-find #"^\s*\d+:\s+(\d+)\s+\d+\s+ansatz\.kernel\.ConstantInfo\s*$" line)]
+                  (parse-long n)))
+              (str/split-lines histogram))
+        0)))
+
+(def ^:private reset-session
+  "With ANSATZ_TEST_RESET_SESSION set: re-install the session captured before the first namespace
+   (nil Env, empty caches) after each namespace."
+  (atom nil))
+
 (defn- exclude-wip!
   "Hide :wip tests the way cognitect.test-runner's -e :wip does; returns a restore thunk."
   [ns]
@@ -68,14 +87,24 @@
                      (.printStackTrace e)
                      {:test 0 :pass 0 :fail 0 :error 1}))
         ms (quot (- (System/nanoTime) start) 1000000)
+        _ (when-let [reset @reset-session] (reset))
         live (live-heap)]
-    (println (format "NS-STATS %s ms=%d peak-after-gc-mb=%.0f live-after-mb=%.0f"
-                     ns ms (/ (max @peak-after-gc live) mb) (/ live mb)))
+    (println (format "NS-STATS %s ms=%d peak-after-gc-mb=%.0f live-after-mb=%.0f live-decls=%d"
+                     ns ms (/ (max @peak-after-gc live) mb) (/ live mb) (live-constants)))
     (flush)
     counters))
 
 (defn -main [& names]
   (install-gc-listener!)
+  ;; Load the code every namespace shares first, so the first namespace's time is its own.
+  (let [start (System/nanoTime)]
+    (require 'ansatz.core 'ansatz.fixtures 'ansatz.test-env 'ansatz.session)
+    (when (System/getenv "ANSATZ_TEST_RESET_SESSION")
+      (let [pristine ((resolve 'ansatz.session/capture))
+            activate! (resolve 'ansatz.session/activate!)]
+        (reset! reset-session #(activate! pristine))))
+    (println (format "RUNNER-STARTUP ms=%d live-after-mb=%.0f"
+                     (quot (- (System/nanoTime) start) 1000000) (/ (live-heap) mb))))
   (let [nses (map symbol names)
         totals (apply merge-with + {:test 0 :pass 0 :fail 0 :error 0}
                       (mapv run-namespace nses))
