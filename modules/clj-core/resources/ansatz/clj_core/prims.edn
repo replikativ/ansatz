@@ -137,13 +137,35 @@
 ;; (§3.3); vars by name; a closure or var is never `=` to a value of another type. An
 ;; exception object, a heap cell or a collection holding a closure: no claim.
 
+;; = on maps is order-free: a hashed map of at most 8 entries (hash-map, a hashed map after
+;; dissoc) has no CljM counterpart for order-dependent operations, but compares as CljM's map.
+(a/mutual
+ (a/defn CljCore.piMq [t :- CljCore.Tm] (Option CljM.V)
+   (match t
+     (CljCore.Tm.lit x) (CljCore.atomM x)
+     (CljCore.Tm.coll k xs) (CljCore.optColl k (CljCore.piMqs xs))
+     (CljCore.Tm.hmap o es) (match (CljCore.piMqes es) (Option.none) (Option.none CljM.V) (Option.some c) (Option.some CljM.V (CljM.V.vmap c)))
+     (CljCore.Tm.ent e) (CljCore.optEnt (CljCore.piMqe e))
+     _ (Option.none CljM.V)))
+ (a/defn CljCore.piMqe [e :- CljCore.Entry] (Option (Prod CljM.V CljM.V))
+   (match e (CljCore.Entry.mk k v) (CljCore.optPair (CljCore.piMq k) (CljCore.piMq v))))
+ (a/defn CljCore.piMqs [xs :- (List CljCore.Tm)] (Option CljM.V)
+   (match xs
+     (List.nil) (Option.some CljM.V CljM.V.vnil)
+     (List.cons x r) (CljCore.optCons (CljCore.piMq x) (CljCore.piMqs r))))
+ (a/defn CljCore.piMqes [es :- (List CljCore.Entry)] (Option CljM.V)
+   (match es
+     (List.nil) (Option.some CljM.V CljM.V.vnil)
+     (List.cons x r) (CljCore.optEntry (CljCore.piMqe x) (CljCore.piMqes r)))))
+
+
 ;; 1: closure, 2: var, 3: data CljM models, 0: other
 (a/defn CljCore.tag [t :- CljCore.Tm] Nat
   (match t
     (CljCore.Tm.fnv id s ars) 1
     (CljCore.Tm.grp id fs i) 1
     (CljCore.Tm.vref g) 2
-    _ (match (CljCore.piM t) (Option.none) 0 (Option.some u) 3)))
+    _ (match (CljCore.piMq t) (Option.none) 0 (Option.some u) 3)))
 
 ;; a closure's identity: fnv id ↦ (id, 0), member i of group id ↦ (id, i + 1)
 (a/defn CljCore.fnKey [t :- CljCore.Tm] (Prod Nat Nat)
@@ -160,9 +182,9 @@
   (match t (CljCore.Tm.vref g) g _ (List.nil Nat)))
 
 (a/defn CljCore.dataEq [x :- CljCore.Tm, y :- CljCore.Tm] (Option Bool)
-  (match (CljCore.piM x)
+  (match (CljCore.piMq x)
     (Option.none) (Option.none Bool)
-    (Option.some u) (match (CljCore.piM y)
+    (Option.some u) (match (CljCore.piMq y)
                       (Option.none) (Option.none Bool)
                       (Option.some v) (CljM.eqF (CljM.fuel u v) 0 u v))))
 
@@ -230,7 +252,7 @@
 (a/defn CljCore.internedA [x :- CljCore.Atom] Bool
   (match x (CljCore.Atom.nil) true (CljCore.Atom.bool b) true (CljCore.Atom.kw n u) true _ false))
 
-(a/defn CljCore.identTm [x :- CljCore.Tm, y :- CljCore.Tm] (Option Bool)
+(a/defn CljCore.identTm0 [x :- CljCore.Tm, y :- CljCore.Tm] (Option Bool)
   (match x
     (CljCore.Tm.lit a) (match y
                          (CljCore.Tm.lit b) (match (Bool.and (CljCore.internedA a) (CljCore.internedA b))
@@ -243,6 +265,33 @@
           false (match (Bool.and (Nat.beq i 2) (Nat.beq j 2))
                   true (Option.some Bool (CljCore.nameEq (CljCore.varName x) (CljCore.varName y)))
                   false (Option.none Bool))))))
+
+;; S4 stage 2: two values of different host classes are never identical (true?, false? of a
+;; number, identical? of a string and a keyword). The class as far as the model knows it, 0 when
+;; it does not (a seq's class depends on how it was built).
+(a/defn CljCore.classOf [t :- CljCore.Tm] Nat
+  (match t
+    (CljCore.Tm.lit x) (match x
+                         (CljCore.Atom.nil) 1 (CljCore.Atom.bool b) 2 (CljCore.Atom.long i) 3 (CljCore.Atom.big i) 4
+                         (CljCore.Atom.dbl b) 5 (CljCore.Atom.char c) 6 (CljCore.Atom.str u) 7 (CljCore.Atom.kw n u) 8
+                         (CljCore.Atom.sym n u) 9)
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.list) 10 (CljCore.Kind.vec) 11 (CljCore.Kind.set) 12 _ 0)
+    (CljCore.Tm.hmap o es) 13
+    (CljCore.Tm.ent e) 14
+    (CljCore.Tm.fnv id s ars) 15
+    (CljCore.Tm.grp id fs i) 15
+    (CljCore.Tm.vref g) 16
+    (CljCore.Tm.cell id) 17
+    (CljCore.Tm.exn k m d c) 18
+    _ 0))
+
+(a/defn CljCore.identTm [x :- CljCore.Tm, y :- CljCore.Tm] (Option Bool)
+  (match (CljCore.identTm0 x y)
+    (Option.some b) (Option.some Bool b)
+    (Option.none) (let [i (CljCore.classOf x) j (CljCore.classOf y)]
+                    (match (Bool.and (Bool.not (Nat.beq i 0)) (Bool.and (Bool.not (Nat.beq j 0)) (Bool.not (Nat.beq i j))))
+                      true (Option.some Bool false)
+                      false (Option.none Bool)))))
 
 (a/defn CljCore.identPrim [xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
@@ -263,7 +312,7 @@
     (CljCore.Tm.grp id fs i) (CljCore.okBool false)
     (CljCore.Tm.vref g) (CljCore.okBool false)
     (CljCore.Tm.exn k m d c) (CljCore.okBool false)
-    _ (match (CljCore.piM x) (Option.none) CljCore.PrimRes.noClaim (Option.some u) (CljCore.res (f u)))))
+    _ (match (CljCore.piMq x) (Option.none) CljCore.PrimRes.noClaim (Option.some u) (CljCore.res (f u)))))
 
 (a/defn CljCore.isFn [t :- CljCore.Tm] Bool
   (match t (CljCore.Tm.fnv id s ars) true (CljCore.Tm.grp id fs i) true _ false))
@@ -518,11 +567,22 @@
                       (Option.some y) (CljCore.PrimRes.ok y)
                       (Option.none) (CljCore.PrimRes.ok (CljCore.dflt d)))))
 
+;; S4 stage 2: what is no lookup gives the default on every host (RT.get: not a map, set,
+;; string or array; cljs: not ILookup), whatever the default is (a closure: get-in's sentinel)
+(a/defn CljCore.noLookup [t :- CljCore.Tm] Bool
+  (match t
+    (CljCore.Tm.lit x) (match x (CljCore.Atom.str u) false _ true)
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) false (CljCore.Kind.set) false _ true)
+    (CljCore.Tm.fnv id s ars) true
+    (CljCore.Tm.grp id fs i) true
+    _ false))
+
 (a/defn CljCore.getTm [m :- CljCore.Tm, k :- CljCore.Tm, d :- (Option CljCore.Tm)] CljCore.PrimRes
   (match m
     (CljCore.Tm.hmap o es) (CljCore.getMap es m k d)
-    (CljCore.Tm.coll c ys) (match c (CljCore.Kind.vec) (CljCore.getVec ys m k d) _ (CljCore.getCljM m k d))
-    _ (CljCore.getCljM m k d)))
+    (CljCore.Tm.coll c ys) (match c (CljCore.Kind.vec) (CljCore.getVec ys m k d)
+                             _ (match (CljCore.noLookup m) true (CljCore.PrimRes.ok (CljCore.dflt d)) false (CljCore.getCljM m k d)))
+    _ (match (CljCore.noLookup m) true (CljCore.PrimRes.ok (CljCore.dflt d)) false (CljCore.getCljM m k d))))
 
 ;; assoc on a vector by index (count appends; outside: IndexOutOfBounds) and on an array map by
 ;; a scalar key (replace in place, or append; a 9th entry makes it a hash map)
@@ -747,9 +807,775 @@
   (CljCore.checked (CljCore.distinctL xs) (CljCore.Tm.coll CljCore.Kind.set xs)))
 
 ;; ---------------------------------------------------------------------------
-;; The JVM 1.12 table
+;; S4 stage 2: the library (doc/clj-core-design.md §8, "S4, stage 2 as built"). Operations on
+;; terms where they must see closures or hash order, CljM through the embedding where they are
+;; first-order on data. Equality of keys and elements is `=` (eqTm), as the hosts' maps and sets
+;; use it (Util.equiv, cljs `=`); an undecidable comparison is no claim.
 
-(a/defn CljCore.primsJvm [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+(a/defn CljCore.okInt [z :- Int] CljCore.PrimRes (CljCore.PrimRes.ok (CljCore.Tm.lit (CljCore.Atom.long z))))
+(a/defn CljCore.okTm [t :- CljCore.Tm] CljCore.PrimRes (CljCore.PrimRes.ok t))
+(a/defn CljCore.arithFail [] CljCore.PrimRes (CljCore.PrimRes.fail CljCore.ErrKind.arith CljCore.nilTm))
+(a/defn CljCore.typeFail [] CljCore.PrimRes (CljCore.PrimRes.fail CljCore.ErrKind.type CljCore.nilTm))
+(a/defn CljCore.indexFail [] CljCore.PrimRes (CljCore.PrimRes.fail CljCore.ErrKind.index CljCore.nilTm))
+(a/defn CljCore.stateFail [] CljCore.PrimRes (CljCore.PrimRes.fail CljCore.ErrKind.illegalState CljCore.nilTm))
+
+;; Long operations: quot and rem are Java's truncating / and % (Numbers.quotient/remainder);
+;; quot Long/MIN_VALUE -1 wraps to Long/MIN_VALUE (Δ22); mod is clojure.core's, from rem; a zero
+;; divisor throws ArithmeticException. (/ x y) of longs is the long quotient when it is exact
+;; (Numbers.divide reduces the ratio); a Ratio is out of scope (no claim), as is Long/MIN_VALUE.
+(a/defn CljCore.onLongs [f :- (=> Int Int CljCore.PrimRes), x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.longArg x)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some i) (match (CljCore.longArg y)
+                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.some j) (f i j))))
+
+(a/defn CljCore.wrapLong [z :- Int] Int
+  (match (CljM.inLong z) true z false (- z 18446744073709551616)))
+
+(a/defn CljCore.quotL [i :- Int, j :- Int] CljCore.PrimRes
+  (match (== j 0) true CljCore.arithFail false (CljCore.okInt (CljCore.wrapLong (Int.tdiv i j)))))
+
+(a/defn CljCore.remL [i :- Int, j :- Int] CljCore.PrimRes
+  (match (== j 0) true CljCore.arithFail false (CljCore.okInt (Int.tmod i j))))
+
+(a/defn CljCore.modL [i :- Int, j :- Int] CljCore.PrimRes
+  (match (== j 0)
+    true CljCore.arithFail
+    false (let [m (Int.tmod i j)]
+            (CljCore.okInt (match (Bool.or (== m 0) (== (< 0 i) (< 0 j))) true m false (+ m j))))))
+
+(a/defn CljCore.divL [i :- Int, j :- Int] CljCore.PrimRes
+  (match (== j 0)
+    true CljCore.arithFail
+    false (match (Bool.or (== i -9223372036854775808) (== j -9223372036854775808))
+            true CljCore.PrimRes.noClaim
+            false (match (== (Int.tmod i j) 0)
+                    true (CljCore.okInt (Int.tdiv i j))
+                    false CljCore.PrimRes.noClaim))))
+
+(a/defn CljCore.maxL [i :- Int, j :- Int] CljCore.PrimRes (CljCore.okInt (match (< i j) true j false i)))
+(a/defn CljCore.minL [i :- Int, j :- Int] CljCore.PrimRes (CljCore.okInt (match (< j i) true j false i)))
+
+;; (abs Long/MIN_VALUE) is Long/MIN_VALUE (Numbers.abs, QUIRKS)
+(a/defn CljCore.absTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.longArg x)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some i) (CljCore.okInt (match (< i 0) true (CljCore.wrapLong (- 0 i)) false i))))
+
+;; ---------------------------------------------------------------------------
+;; compare (Util.compare, cljs compare): nil first; longs by value (-1, 0, 1); strings,
+;; keywords and symbols (namespace first: none before some) by UTF-16 units, the JVM giving
+;; String.compareTo's difference and cljs its sign; booleans false < true; chars (JVM) by
+;; difference; vectors by length, then item by item. Values of two different comparable types
+;; throw ClassCastException (they cannot be identical); doubles, BigInts and anything else
+;; (lists, maps, closures: compare is 0 on an identical object) are no claim.
+
+(a/defn CljCore.signI [z :- Int] Int (match (< z 0) true -1 false (match (== z 0) true 0 false 1)))
+
+(a/defn CljCore.cmpUnits [u :- (List Nat), v :- (List Nat)] Int
+  (match u
+    (List.nil) (- 0 (Int.ofNat (List.length Nat v)))
+    (List.cons a r) (match v
+                      (List.nil) (Int.ofNat (List.length Nat u))
+                      (List.cons b s) (match (Nat.beq a b) true (CljCore.cmpUnits r s) false (- (Int.ofNat a) (Int.ofNat b))))))
+
+(a/defn CljCore.cmpS [js :- Bool, u :- (List Nat), v :- (List Nat)] Int
+  (match js true (CljCore.signI (CljCore.cmpUnits u v)) false (CljCore.cmpUnits u v)))
+
+(a/defn CljCore.cmpName [js :- Bool, n :- (Option (List Nat)), u :- (List Nat), m :- (Option (List Nat)), v :- (List Nat)] Int
+  (match n
+    (Option.none) (match m (Option.none) (CljCore.cmpS js u v) (Option.some y) -1)
+    (Option.some x) (match m
+                      (Option.none) 1
+                      (Option.some y) (let [c (CljCore.cmpS js x y)] (match (== c 0) true (CljCore.cmpS js u v) false c)))))
+
+(a/defn CljCore.boolCmp [p :- Bool, q :- Bool] Int (match (== p q) true 0 false (match p true 1 false -1)))
+
+;; 0 nil, 1 number, 2 string, 3 keyword, 4 symbol, 5 boolean, 6 char, 7 vector, 8 anything else
+(a/defn CljCore.cmpCat [t :- CljCore.Tm] Nat
+  (match t
+    (CljCore.Tm.lit x) (match x
+                         (CljCore.Atom.nil) 0
+                         (CljCore.Atom.str u) 2
+                         (CljCore.Atom.kw n u) 3
+                         (CljCore.Atom.sym n u) 4
+                         (CljCore.Atom.bool b) 5
+                         (CljCore.Atom.char c) 6
+                         _ 1)
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) 7 _ 8)
+    _ 8))
+
+(a/defn CljCore.cmpMixed [x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.isNilTm y)
+    true (CljCore.okInt 1)
+    false (match (Bool.or (Nat.beq (CljCore.cmpCat x) 8) (Nat.beq (CljCore.cmpCat y) 8))
+            true CljCore.PrimRes.noClaim
+            false (match (Nat.beq (CljCore.cmpCat x) (CljCore.cmpCat y))
+                    true CljCore.PrimRes.noClaim
+                    false CljCore.typeFail))))
+
+(a/mutual
+ (a/defn CljCore.cmpTm [js :- Bool, x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes
+   (match x
+     (CljCore.Tm.lit a)
+     (match y
+       (CljCore.Tm.lit b)
+       (match a
+         (CljCore.Atom.nil) (match b (CljCore.Atom.nil) (CljCore.okInt 0) _ (CljCore.okInt -1))
+         (CljCore.Atom.long i) (match b
+                                 (CljCore.Atom.long j) (CljCore.okInt (CljCore.signI (- i j)))
+                                 (CljCore.Atom.nil) (CljCore.okInt 1)
+                                 (CljCore.Atom.dbl d) CljCore.PrimRes.noClaim
+                                 (CljCore.Atom.big k) CljCore.PrimRes.noClaim
+                                 _ CljCore.typeFail)
+         (CljCore.Atom.str u) (match b
+                                (CljCore.Atom.str v) (CljCore.okInt (CljCore.cmpS js u v))
+                                (CljCore.Atom.nil) (CljCore.okInt 1)
+                                _ CljCore.typeFail)
+         (CljCore.Atom.kw n u) (match b
+                                 (CljCore.Atom.kw m v) (CljCore.okInt (CljCore.cmpName js n u m v))
+                                 (CljCore.Atom.nil) (CljCore.okInt 1)
+                                 _ CljCore.typeFail)
+         (CljCore.Atom.sym n u) (match b
+                                  (CljCore.Atom.sym m v) (CljCore.okInt (CljCore.cmpName js n u m v))
+                                  (CljCore.Atom.nil) (CljCore.okInt 1)
+                                  _ CljCore.typeFail)
+         (CljCore.Atom.bool p) (match b
+                                 (CljCore.Atom.bool q) (CljCore.okInt (CljCore.boolCmp p q))
+                                 (CljCore.Atom.nil) (CljCore.okInt 1)
+                                 _ CljCore.typeFail)
+         (CljCore.Atom.char c) (match b
+                                 (CljCore.Atom.char d) (CljCore.okInt (- (Int.ofNat c) (Int.ofNat d)))
+                                 (CljCore.Atom.nil) (CljCore.okInt 1)
+                                 _ CljCore.typeFail)
+         _ (match b (CljCore.Atom.nil) (CljCore.okInt 1) _ CljCore.PrimRes.noClaim))
+       _ (match (CljCore.isNilTm x)
+           true (CljCore.okInt -1)
+           false (CljCore.cmpMixed x y)))
+     (CljCore.Tm.coll k xs)
+     (match k
+       (CljCore.Kind.vec) (match y
+                            (CljCore.Tm.coll l ys) (match l
+                                                     (CljCore.Kind.vec) (match (Nat.blt (List.length CljCore.Tm xs) (List.length CljCore.Tm ys))
+                                                                          true (CljCore.okInt -1)
+                                                                          false (match (Nat.blt (List.length CljCore.Tm ys) (List.length CljCore.Tm xs))
+                                                                                  true (CljCore.okInt 1)
+                                                                                  false (CljCore.cmpItems js xs ys)))
+                                                     _ CljCore.typeFail)
+                            _ (CljCore.cmpMixed x y))
+       _ (CljCore.cmpMixed x y))
+     _ (CljCore.cmpMixed x y)))
+ (a/defn CljCore.cmpItems [js :- Bool, xs :- (List CljCore.Tm), ys :- (List CljCore.Tm)] CljCore.PrimRes
+   (match xs
+     (List.nil) (CljCore.okInt 0)
+     (List.cons x r) (match ys
+                       (List.nil) (CljCore.okInt 0)
+                       (List.cons y s) (match (CljCore.cmpTm js x y)
+                                         (CljCore.PrimRes.ok c) (match c
+                                                                  (CljCore.Tm.lit a) (match a
+                                                                                       (CljCore.Atom.long i) (match (== i 0) true (CljCore.cmpItems js r s) false (CljCore.okInt i))
+                                                                                       _ CljCore.PrimRes.noClaim)
+                                                                  _ CljCore.PrimRes.noClaim)
+                                         (CljCore.PrimRes.fail k m) (CljCore.PrimRes.fail k m)
+                                         (CljCore.PrimRes.noClaim) CljCore.PrimRes.noClaim)))))
+
+(a/defn CljCore.compareJvm [x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes (CljCore.cmpTm false x y))
+(a/defn CljCore.compareJs [x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes (CljCore.cmpTm true x y))
+
+;; ---------------------------------------------------------------------------
+;; Names. A string names a keyword or symbol: without a slash it is simple; with one slash, not
+;; first, it is ns/name (the JVM's Symbol.intern splits at the first slash, cljs splits at every
+;; slash and keeps two parts); any other string is no claim. (keyword x) of anything that is not
+;; a keyword, symbol or string is nil on every host; (symbol x) of it throws on the JVM (no claim).
+
+(a/defn CljCore.countU [c :- Nat, u :- (List Nat)] Nat
+  (match u (List.nil) 0 (List.cons a r) (match (Nat.beq a c) true (+ 1 (CljCore.countU c r)) false (CljCore.countU c r))))
+
+(a/defn CljCore.beforeU [c :- Nat, u :- (List Nat)] (List Nat)
+  (match u (List.nil) (List.nil Nat) (List.cons a r) (match (Nat.beq a c) true (List.nil Nat) false (List.cons Nat a (CljCore.beforeU c r)))))
+
+(a/defn CljCore.afterU [c :- Nat, u :- (List Nat)] (List Nat)
+  (match u (List.nil) (List.nil Nat) (List.cons a r) (match (Nat.beq a c) true r false (CljCore.afterU c r))))
+
+(a/defn CljCore.splitName [u :- (List Nat)] (Option (Prod (Option (List Nat)) (List Nat)))
+  (match (CljCore.countU 47 u)
+    zero (Option.some (Prod (Option (List Nat)) (List Nat)) (Prod.mk (Option (List Nat)) (List Nat) (Option.none (List Nat)) u))
+    (succ k) (match k
+               zero (match (CljCore.beforeU 47 u)
+                      (List.nil) (Option.none (Prod (Option (List Nat)) (List Nat)))
+                      (List.cons a r) (Option.some (Prod (Option (List Nat)) (List Nat))
+                                                   (Prod.mk (Option (List Nat)) (List Nat) (Option.some (List Nat) (CljCore.beforeU 47 u)) (CljCore.afterU 47 u))))
+               (succ k2) (Option.none (Prod (Option (List Nat)) (List Nat))))))
+
+(a/defn CljCore.kwOf [p :- (Prod (Option (List Nat)) (List Nat))] CljCore.PrimRes
+  (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.kw (Prod.fst p) (Prod.snd p)))))
+
+(a/defn CljCore.symOf [p :- (Prod (Option (List Nat)) (List Nat))] CljCore.PrimRes
+  (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.sym (Prod.fst p) (Prod.snd p)))))
+
+(a/defn CljCore.nameRes [f :- (=> (Prod (Option (List Nat)) (List Nat)) CljCore.PrimRes), u :- (List Nat)] CljCore.PrimRes
+  (match (CljCore.splitName u) (Option.none) CljCore.PrimRes.noClaim (Option.some p) (f p)))
+
+(a/defn CljCore.keywordTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.lit a) (match a
+                         (CljCore.Atom.kw n u) (CljCore.okTm x)
+                         (CljCore.Atom.sym n u) (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.kw n u)))
+                         (CljCore.Atom.str u) (CljCore.nameRes CljCore.kwOf u)
+                         _ (CljCore.okTm CljCore.nilTm))
+    (CljCore.Tm.coll k ys) (CljCore.okTm CljCore.nilTm)
+    (CljCore.Tm.hmap o es) (CljCore.okTm CljCore.nilTm)
+    (CljCore.Tm.ent e) (CljCore.okTm CljCore.nilTm)
+    _ (match (CljCore.opaque x) true (CljCore.okTm CljCore.nilTm) false CljCore.PrimRes.noClaim)))
+
+(a/defn CljCore.symbolTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.lit a) (match a
+                         (CljCore.Atom.sym n u) (CljCore.okTm x)
+                         (CljCore.Atom.kw n u) (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.sym n u)))
+                         (CljCore.Atom.str u) (CljCore.nameRes CljCore.symOf u)
+                         _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+;; (keyword ns name), (symbol ns name): a string or nil namespace and a string name, taken as they are
+(a/defn CljCore.nsPart [t :- CljCore.Tm] (Option (Option (List Nat)))
+  (match t
+    (CljCore.Tm.lit a) (match a
+                         (CljCore.Atom.nil) (Option.some (Option (List Nat)) (Option.none (List Nat)))
+                         (CljCore.Atom.str u) (Option.some (Option (List Nat)) (Option.some (List Nat) u))
+                         _ (Option.none (Option (List Nat))))
+    _ (Option.none (Option (List Nat)))))
+
+(a/defn CljCore.strArg [t :- CljCore.Tm] (Option (List Nat))
+  (match t (CljCore.Tm.lit a) (match a (CljCore.Atom.str u) (Option.some (List Nat) u) _ (Option.none (List Nat))) _ (Option.none (List Nat))))
+
+(a/defn CljCore.qualTm [f :- (=> (Prod (Option (List Nat)) (List Nat)) CljCore.PrimRes), n :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.nsPart n)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some o) (match (CljCore.strArg x)
+                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.some u) (f (Prod.mk (Option (List Nat)) (List Nat) o u)))))
+
+(a/defn CljCore.keyword2Tm [n :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes (CljCore.qualTm CljCore.kwOf n x))
+(a/defn CljCore.symbol2Tm [n :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes (CljCore.qualTm CljCore.symOf n x))
+
+(a/defn CljCore.okStr [u :- (List Nat)] CljCore.PrimRes (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.str u))))
+
+(a/defn CljCore.nameTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.lit a) (match a
+                         (CljCore.Atom.str u) (CljCore.okTm x)
+                         (CljCore.Atom.kw n u) (CljCore.okStr u)
+                         (CljCore.Atom.sym n u) (CljCore.okStr u)
+                         _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.namespaceTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.lit a) (match a
+                         (CljCore.Atom.kw n u) (match n (Option.none) (CljCore.okTm CljCore.nilTm) (Option.some v) (CljCore.okStr v))
+                         (CljCore.Atom.sym n u) (match n (Option.none) (CljCore.okTm CljCore.nilTm) (Option.some v) (CljCore.okStr v))
+                         _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+;; ---------------------------------------------------------------------------
+;; Strings, as UTF-16 units (all hosts count them). subs out of range throws on the JVM
+;; (StringIndexOutOfBoundsException) and clamps on cljs (the js table: no claim). Case and
+;; whitespace on ASCII units only (Java's and JS's tables differ beyond, e.g. NBSP, ß).
+
+(a/defn CljCore.subsU [u :- (List Nat), i :- Int, j :- Int] CljCore.PrimRes
+  (match (Bool.and (<= 0 i) (Bool.and (<= i j) (<= j (Int.ofNat (List.length Nat u)))))
+    true (CljCore.okStr (List.take Nat (Int.toNat (- j i)) (List.drop Nat (Int.toNat i) u)))
+    false CljCore.indexFail))
+
+(a/defn CljCore.subs3Tm [s :- CljCore.Tm, a :- CljCore.Tm, b :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.strArg s)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some u) (match (CljCore.intArg a)
+                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.some i) (match (CljCore.intArg b)
+                                        (Option.none) CljCore.PrimRes.noClaim
+                                        (Option.some j) (CljCore.subsU u i j)))))
+
+(a/defn CljCore.subsTm [s :- CljCore.Tm, a :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.strArg s)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some u) (match (CljCore.intArg a)
+                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.some i) (CljCore.subsU u i (Int.ofNat (List.length Nat u))))))
+
+(a/defn CljCore.asciiU [u :- (List Nat)] Bool
+  (match u (List.nil) true (List.cons a r) (Bool.and (Nat.blt a 128) (CljCore.asciiU r))))
+
+(a/defn CljCore.upperU [u :- (List Nat)] (List Nat)
+  (match u (List.nil) (List.nil Nat)
+    (List.cons a r) (List.cons Nat (match (Bool.and (Nat.ble 97 a) (Nat.ble a 122)) true (Nat.sub a 32) false a) (CljCore.upperU r))))
+
+(a/defn CljCore.lowerU [u :- (List Nat)] (List Nat)
+  (match u (List.nil) (List.nil Nat)
+    (List.cons a r) (List.cons Nat (match (Bool.and (Nat.ble 65 a) (Nat.ble a 90)) true (+ a 32) false a) (CljCore.lowerU r))))
+
+(a/defn CljCore.caseTm [f :- (=> (List Nat) (List Nat)), s :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.strArg s)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some u) (match (CljCore.asciiU u) true (CljCore.okStr (f u)) false CljCore.PrimRes.noClaim)))
+
+(a/defn CljCore.upperTm [s :- CljCore.Tm] CljCore.PrimRes (CljCore.caseTm CljCore.upperU s))
+(a/defn CljCore.lowerTm [s :- CljCore.Tm] CljCore.PrimRes (CljCore.caseTm CljCore.lowerU s))
+
+;; whitespace on both hosts: \t \n \u000B \f \r and space; 28-31 (Java only) and units from 128
+;; (NBSP: JS only) are undecided; any other unit is a non-blank on both
+(a/defn CljCore.spaceU [a :- Nat] Bool (Bool.or (Nat.beq a 32) (Bool.and (Nat.ble 9 a) (Nat.ble a 13))))
+(a/defn CljCore.oddSpaceU [a :- Nat] Bool (Bool.or (Nat.ble 128 a) (Bool.and (Nat.ble 28 a) (Nat.ble a 31))))
+
+;; some b: decided; none: only whitespace and undecided units, at least one undecided
+(a/defn CljCore.blankU [u :- (List Nat)] (Option Bool)
+  (match u
+    (List.nil) (Option.some Bool true)
+    (List.cons a r) (match (CljCore.spaceU a)
+                      true (CljCore.blankU r)
+                      false (match (CljCore.oddSpaceU a)
+                              false (Option.some Bool false)
+                              true (match (CljCore.blankU r)
+                                     (Option.none) (Option.none Bool)
+                                     (Option.some b) (match b true (Option.none Bool) false (Option.some Bool false)))))))
+
+(a/defn CljCore.blankTm [s :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.isNilTm s)
+    true (CljCore.okBool true)
+    false (match (CljCore.strArg s)
+            (Option.none) CljCore.PrimRes.noClaim
+            (Option.some u) (CljCore.boolRes (CljCore.blankU u)))))
+
+(a/defn CljCore.prefixU [p :- (List Nat), u :- (List Nat)] Bool
+  (match p
+    (List.nil) true
+    (List.cons a r) (match u (List.nil) false (List.cons b s) (Bool.and (Nat.beq a b) (CljCore.prefixU r s)))))
+
+(a/defn CljCore.infixU [p :- (List Nat), u :- (List Nat)] Bool
+  (match u
+    (List.nil) (CljCore.prefixU p u)
+    (List.cons b s) (Bool.or (CljCore.prefixU p u) (CljCore.infixU p s))))
+
+(a/defn CljCore.strPred [f :- (=> (List Nat) (List Nat) Bool), s :- CljCore.Tm, t :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.strArg s)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some u) (match (CljCore.strArg t)
+                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.some v) (CljCore.okBool (f u v)))))
+
+(a/defn CljCore.startsU [u :- (List Nat), v :- (List Nat)] Bool (CljCore.prefixU v u))
+(a/defn CljCore.endsU [u :- (List Nat), v :- (List Nat)] Bool (CljCore.prefixU (List.reverse Nat v) (List.reverse Nat u)))
+(a/defn CljCore.inclU [u :- (List Nat), v :- (List Nat)] Bool (CljCore.infixU v u))
+
+(a/defn CljCore.startsTm [s :- CljCore.Tm, t :- CljCore.Tm] CljCore.PrimRes (CljCore.strPred CljCore.startsU s t))
+(a/defn CljCore.endsTm [s :- CljCore.Tm, t :- CljCore.Tm] CljCore.PrimRes (CljCore.strPred CljCore.endsU s t))
+(a/defn CljCore.inclTm [s :- CljCore.Tm, t :- CljCore.Tm] CljCore.PrimRes (CljCore.strPred CljCore.inclU s t))
+
+;; ---------------------------------------------------------------------------
+;; Maps and sets on terms, keys and elements compared by `=` (eqTm). A hashed map stays hashed
+;; (PersistentHashMap.without/assoc), an array map keeps its order; `hash-map` builds a hashed
+;; map whatever its size (PersistentHashMap.create, cljs PersistentHashMap.fromArrays).
+
+(a/defn CljCore.removeKeyEq [es :- (List CljCore.Entry), k :- CljCore.Tm] (Option (Option (List CljCore.Entry)))
+  (match es
+    (List.nil) (Option.some (Option (List CljCore.Entry)) (Option.none (List CljCore.Entry)))
+    (List.cons e r) (match (CljCore.eqTm (CljCore.Entry.k e) k)
+                      (Option.none) (Option.none (Option (List CljCore.Entry)))
+                      (Option.some b) (match b
+                                        true (Option.some (Option (List CljCore.Entry)) (Option.some (List CljCore.Entry) r))
+                                        false (match (CljCore.removeKeyEq r k)
+                                                (Option.none) (Option.none (Option (List CljCore.Entry)))
+                                                (Option.some o) (match o
+                                                                  (Option.none) (Option.some (Option (List CljCore.Entry)) (Option.none (List CljCore.Entry)))
+                                                                  (Option.some r2) (Option.some (Option (List CljCore.Entry))
+                                                                                                (Option.some (List CljCore.Entry) (List.cons CljCore.Entry e r2)))))))))
+
+(a/defn CljCore.assocEq [es :- (List CljCore.Entry), k :- CljCore.Tm, v :- CljCore.Tm] (Option (List CljCore.Entry))
+  (match es
+    (List.nil) (Option.some (List CljCore.Entry) (List.cons CljCore.Entry (CljCore.Entry.mk k v) (List.nil CljCore.Entry)))
+    (List.cons e r) (match (CljCore.eqTm (CljCore.Entry.k e) k)
+                      (Option.none) (Option.none (List CljCore.Entry))
+                      (Option.some b) (match b
+                                        true (Option.some (List CljCore.Entry) (List.cons CljCore.Entry (CljCore.Entry.mk (CljCore.Entry.k e) v) r))
+                                        false (match (CljCore.assocEq r k v)
+                                                (Option.none) (Option.none (List CljCore.Entry))
+                                                (Option.some r2) (Option.some (List CljCore.Entry) (List.cons CljCore.Entry e r2)))))))
+
+(a/defn CljCore.assocAllEq [acc :- (List CljCore.Entry), es :- (List CljCore.Entry)] (Option (List CljCore.Entry))
+  (match es
+    (List.nil) (Option.some (List CljCore.Entry) acc)
+    (List.cons e r) (match (CljCore.assocEq acc (CljCore.Entry.k e) (CljCore.Entry.v e))
+                      (Option.none) (Option.none (List CljCore.Entry))
+                      (Option.some acc2) (CljCore.assocAllEq acc2 r))))
+
+(a/defn CljCore.dissocTm [m :- CljCore.Tm, k :- CljCore.Tm] CljCore.PrimRes
+  (match m
+    (CljCore.Tm.hmap o es) (match (CljCore.removeKeyEq es k)
+                             (Option.none) CljCore.PrimRes.noClaim
+                             (Option.some r) (match r
+                                               (Option.none) (CljCore.okTm m)
+                                               (Option.some es2) (CljCore.okTm (CljCore.Tm.hmap o es2))))
+    _ (match (CljCore.isNilTm m) true (CljCore.okTm m) false CljCore.PrimRes.noClaim)))
+
+(a/defn CljCore.removeEq [ys :- (List CljCore.Tm), x :- CljCore.Tm] (Option (List CljCore.Tm))
+  (match ys
+    (List.nil) (Option.some (List CljCore.Tm) (List.nil CljCore.Tm))
+    (List.cons y r) (match (CljCore.eqTm y x)
+                      (Option.none) (Option.none (List CljCore.Tm))
+                      (Option.some b) (match b
+                                        true (Option.some (List CljCore.Tm) r)
+                                        false (match (CljCore.removeEq r x)
+                                                (Option.none) (Option.none (List CljCore.Tm))
+                                                (Option.some r2) (Option.some (List CljCore.Tm) (List.cons CljCore.Tm y r2)))))))
+
+(a/defn CljCore.disjTm [s :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (match s
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.set) (match (CljCore.removeEq ys x)
+                                                  (Option.none) CljCore.PrimRes.noClaim
+                                                  (Option.some r) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.set r)))
+                             _ CljCore.PrimRes.noClaim)
+    _ (match (CljCore.isNilTm s) true (CljCore.okTm s) false CljCore.PrimRes.noClaim)))
+
+;; contains?: a map's keys, a set's elements; a vector's (or map entry's) int indices, any
+;; other scalar key false; a string's indices by a long key; nil false; anything else no claim
+(a/defn CljCore.idxIn [n :- Nat, k :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.intArg k)
+    (Option.some i) (CljCore.okBool (Bool.and (<= 0 i) (< i (Int.ofNat n))))
+    (Option.none) (match (CljCore.longArg k)
+                    (Option.some j) CljCore.PrimRes.noClaim
+                    (Option.none) (match (CljCore.scalarOf k)
+                                    (Option.some a) (CljCore.okBool false)
+                                    (Option.none) CljCore.PrimRes.noClaim))))
+
+(a/defn CljCore.containsTm [c :- CljCore.Tm, k :- CljCore.Tm] CljCore.PrimRes
+  (match c
+    (CljCore.Tm.hmap o es) (CljCore.boolRes (CljCore.memberEq k (CljCore.keysOf es)))
+    (CljCore.Tm.coll l ys) (match l
+                             (CljCore.Kind.set) (CljCore.boolRes (CljCore.memberEq k ys))
+                             (CljCore.Kind.vec) (CljCore.idxIn (List.length CljCore.Tm ys) k)
+                             _ CljCore.PrimRes.noClaim)
+    (CljCore.Tm.ent e) (CljCore.idxIn 2 k)
+    (CljCore.Tm.lit a) (match a
+                         (CljCore.Atom.nil) (CljCore.okBool false)
+                         (CljCore.Atom.str u) (match (CljCore.intArg k)
+                                                (Option.some i) (CljCore.okBool (Bool.and (<= 0 i) (< i (Int.ofNat (List.length Nat u)))))
+                                                (Option.none) CljCore.PrimRes.noClaim)
+                         _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+;; (hash-map k v …): the prelude passes the arguments as nil or a seq; an odd count is no claim
+(a/defn CljCore.hashMapTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.seqItems x)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some ys) (match (CljCore.pairsOf ys)
+                       (Option.none) CljCore.PrimRes.noClaim
+                       (Option.some es) (match (CljCore.assocAllEq (List.nil CljCore.Entry) es)
+                                          (Option.none) CljCore.PrimRes.noClaim
+                                          (Option.some es2) (CljCore.okTm (CljCore.Tm.hmap CljCore.Ord.hashed es2))))))
+
+;; a set of the items of x (nil or a seq), the first of equal items kept (set, hash-set)
+(a/defn CljCore.dedupEq [acc :- (List CljCore.Tm), ys :- (List CljCore.Tm)] (Option (List CljCore.Tm))
+  (match ys
+    (List.nil) (Option.some (List CljCore.Tm) acc)
+    (List.cons y r) (match (CljCore.memberEq y acc)
+                      (Option.none) (Option.none (List CljCore.Tm))
+                      (Option.some b) (match b
+                                        true (CljCore.dedupEq acc r)
+                                        false (CljCore.dedupEq (List.append CljCore.Tm acc (CljCore.one y)) r)))))
+
+(a/defn CljCore.setOfTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.seqItems x)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some ys) (match (CljCore.dedupEq (List.nil CljCore.Tm) ys)
+                       (Option.none) CljCore.PrimRes.noClaim
+                       (Option.some zs) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.set zs)))))
+
+;; The array-map rule of a profile (Host.arrayMap), applied per operation (Q13): an array map
+;; assoc'd a new key k, holding n entries after it, stays an array map when (am n (keyword? k)); a
+;; literal is built as by assoc from {} (createAsIfByAssoc; 1.13's canBePAM: keys after the 8th
+;; are keywords). Clojure 1.12 and the js hosts: n <= 8 (arrayMap8); Clojure 1.13 alpha11: n <= 8,
+;; or the key a keyword and n <= 64 (arrayMap113; transients follow it in alpha11, M0
+;; :order/kw-map-into-64). An array map's entries all pass the rule at their positions, and dissoc
+;; keeps that, so the rule over all entries is the rule for the new one.
+(a/defn CljCore.kwKey [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.lit x) (match x (CljCore.Atom.kw n u) true _ false) _ false))
+
+(a/defn CljCore.amAll [am :- (=> Nat Bool Bool), i :- Nat, es :- (List CljCore.Entry)] Bool
+  (match es
+    (List.nil) true
+    (List.cons e r) (Bool.and (am i (CljCore.kwKey (CljCore.Entry.k e))) (CljCore.amAll am (+ i 1) r))))
+
+(a/defn CljCore.arrayMapA [am :- (=> Nat Bool Bool), es :- (List CljCore.Entry)] CljCore.Tm
+  (CljCore.Tm.hmap (match (CljCore.amAll am 1 es) true CljCore.Ord.ins false CljCore.Ord.hashed) es))
+
+(a/defn CljCore.assocMapA [am :- (=> Nat Bool Bool), es :- (List CljCore.Entry), m :- CljCore.Tm, k :- CljCore.Tm, v :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.scalarOf k)
+    (Option.none) (CljCore.lift3v CljM.assoc m k v)
+    (Option.some x) (match (CljCore.replaceKey es x v)
+                      (Option.none) (CljCore.lift3v CljM.assoc m k v)
+                      (Option.some o) (match o
+                                        (Option.some es2) (CljCore.PrimRes.ok (CljCore.Tm.hmap CljCore.Ord.ins es2))
+                                        (Option.none) (CljCore.PrimRes.ok (CljCore.arrayMapA am (List.append CljCore.Entry es (List.cons CljCore.Entry (CljCore.Entry.mk k v) (List.nil CljCore.Entry)))))))))
+
+(a/defn CljCore.mapLitA [am :- (=> Nat Bool Bool), xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (match (CljCore.pairsOf xs)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some es) (CljCore.checked (CljCore.distinctL (CljCore.keysOf es)) (CljCore.arrayMapA am es))))
+
+(a/defn CljCore.arrayMap113 [n :- Nat, kw :- Bool] Bool (Bool.or (Nat.ble n 8) (Bool.and kw (Nat.ble n 64))))
+
+;; assoc: an array map by `=` on its keys through assocTm (scalar keys) or CljM; a hashed map by
+;; `=` on its keys, staying hashed
+(a/defn CljCore.assocFull [am :- (=> Nat Bool Bool), m :- CljCore.Tm, k :- CljCore.Tm, v :- CljCore.Tm] CljCore.PrimRes
+  (match m
+    (CljCore.Tm.hmap o es) (match o
+                             (CljCore.Ord.hashed) (match (CljCore.assocEq es k v)
+                                                    (Option.none) CljCore.PrimRes.noClaim
+                                                    (Option.some es2) (CljCore.okTm (CljCore.Tm.hmap CljCore.Ord.hashed es2)))
+                             (CljCore.Ord.ins) (CljCore.assocMapA am es m k v))
+    _ (CljCore.assocTm m k v)))
+
+;; conj onto a map (APersistentMap.cons): a map entry or a pair vector is assoc'd, an array map's
+;; entries are assoc'd in order, nil gives the map; anything else by CljM
+(a/defn CljCore.assocEnts [am :- (=> Nat Bool Bool), m :- CljCore.Tm, es :- (List CljCore.Entry)] CljCore.PrimRes
+  (match es
+    (List.nil) (CljCore.okTm m)
+    (List.cons e r) (match (CljCore.assocFull am m (CljCore.Entry.k e) (CljCore.Entry.v e))
+                      (CljCore.PrimRes.ok m2) (CljCore.assocEnts am m2 r)
+                      (CljCore.PrimRes.fail k s) (CljCore.PrimRes.fail k s)
+                      (CljCore.PrimRes.noClaim) CljCore.PrimRes.noClaim)))
+
+(a/defn CljCore.conjPair [am :- (=> Nat Bool Bool), m :- CljCore.Tm, x :- CljCore.Tm, ys :- (List CljCore.Tm)] CljCore.PrimRes
+  (match ys
+    (List.cons a r) (match r
+                      (List.cons b r2) (match r2 (List.nil) (CljCore.assocFull am m a b) _ (CljCore.lift2v CljM.conj1 m x))
+                      _ (CljCore.lift2v CljM.conj1 m x))
+    _ (CljCore.lift2v CljM.conj1 m x)))
+
+(a/defn CljCore.conjMapTm [am :- (=> Nat Bool Bool), m :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.ent e) (CljCore.assocFull am m (CljCore.Entry.k e) (CljCore.Entry.v e))
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.conjPair am m x ys) _ (CljCore.lift2v CljM.conj1 m x))
+    (CljCore.Tm.hmap o es) (match o (CljCore.Ord.ins) (CljCore.assocEnts am m es) (CljCore.Ord.hashed) CljCore.PrimRes.noClaim)
+    _ (match (CljCore.isNilTm x) true (CljCore.okTm m) false (CljCore.lift2v CljM.conj1 m x))))
+
+;; conj onto a set: the element appended unless an equal one is there
+(a/defn CljCore.conjSetTm [s :- CljCore.Tm, ys :- (List CljCore.Tm), x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.memberEq x ys)
+    (Option.none) CljCore.PrimRes.noClaim
+    (Option.some b) (match b
+                      true (CljCore.okTm s)
+                      false (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.set (List.append CljCore.Tm ys (CljCore.one x)))))))
+
+(a/defn CljCore.conjFull [am :- (=> Nat Bool Bool), c :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (match c
+    (CljCore.Tm.hmap o es) (CljCore.conjMapTm am c x)
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.set) (CljCore.conjSetTm c ys x) _ (CljCore.conjTm c x))
+    _ (CljCore.conjTm c x)))
+
+;; one step of merge, #(conj (or %1 {}) %2)
+(a/defn CljCore.merge2Tm [am :- (=> Nat Bool Bool), a :- CljCore.Tm, b :- CljCore.Tm] CljCore.PrimRes
+  (CljCore.conjFull am (match (CljCore.truthy a) true a false (CljCore.Tm.hmap CljCore.Ord.ins (List.nil CljCore.Entry))) b))
+
+;; ---------------------------------------------------------------------------
+;; Stacks and subvectors: peek/pop on a vector (its end) and a list (its front); popping an
+;; empty one throws IllegalStateException; nil gives nil; a seq is not a stack (no claim).
+;; subvec: 0 <= start <= end <= count, else IndexOutOfBoundsException (cljs: an Error).
+
+(a/defn CljCore.lastOr [ys :- (List CljCore.Tm)] CljCore.Tm
+  (match ys (List.nil) CljCore.nilTm (List.cons y r) (match r (List.nil) y _ (CljCore.lastOr r))))
+
+(a/defn CljCore.peekTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.vec) (CljCore.okTm (CljCore.lastOr ys))
+                             (CljCore.Kind.list) (match ys (List.nil) (CljCore.okTm CljCore.nilTm) (List.cons y r) (CljCore.okTm y))
+                             _ CljCore.PrimRes.noClaim)
+    _ (match (CljCore.isNilTm x) true (CljCore.okTm x) false CljCore.PrimRes.noClaim)))
+
+(a/defn CljCore.popTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.vec) (match ys
+                                                  (List.nil) CljCore.stateFail
+                                                  (List.cons y r) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.vec (List.dropLast CljCore.Tm ys))))
+                             (CljCore.Kind.list) (match ys
+                                                   (List.nil) CljCore.stateFail
+                                                   (List.cons y r) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.list r)))
+                             _ CljCore.PrimRes.noClaim)
+    _ (match (CljCore.isNilTm x) true (CljCore.okTm x) false CljCore.PrimRes.noClaim)))
+
+(a/defn CljCore.subvecTm [v :- CljCore.Tm, s :- CljCore.Tm, e :- CljCore.Tm] CljCore.PrimRes
+  (match v
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.vec) (match (CljCore.intArg s)
+                                                  (Option.none) CljCore.PrimRes.noClaim
+                                                  (Option.some i) (match (CljCore.intArg e)
+                                                                    (Option.none) CljCore.PrimRes.noClaim
+                                                                    (Option.some j) (match (Bool.and (<= 0 i) (Bool.and (<= i j) (<= j (Int.ofNat (List.length CljCore.Tm ys)))))
+                                                                                      true (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.vec (List.take CljCore.Tm (Int.toNat (- j i)) (List.drop CljCore.Tm (Int.toNat i) ys))))
+                                                                                      false CljCore.indexFail)))
+                             _ CljCore.PrimRes.noClaim)
+    _ CljCore.PrimRes.noClaim))
+
+;; ---------------------------------------------------------------------------
+;; Type predicates. char?: a char on the JVM; on cljs a string of one unit (chars are strings
+;; there). integer?: longs and BigInts (a double is not, on either tower).
+
+(a/defn CljCore.charQJvm [x :- CljCore.Tm] CljCore.PrimRes (CljCore.predTm CljM.charQ x))
+
+(a/defn CljCore.charQJs [x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.strArg x)
+    (Option.some u) (CljCore.okBool (Nat.beq (List.length Nat u) 1))
+    (Option.none) (CljCore.predTm CljM.charQ x)))
+
+(a/defn CljCore.integerQTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.lit a) (match a (CljCore.Atom.long i) (CljCore.okBool true) (CljCore.Atom.big i) (CljCore.okBool true) _ (CljCore.okBool false))
+    (CljCore.Tm.coll k ys) (CljCore.okBool false)
+    (CljCore.Tm.hmap o es) (CljCore.okBool false)
+    (CljCore.Tm.ent e) (CljCore.okBool false)
+    _ (match (CljCore.opaque x) true (CljCore.okBool false) false CljCore.PrimRes.noClaim)))
+
+;; a lazy seq or a Cons cell (LazySeq, Cons: not IDrop on the JVM)
+(a/defn CljCore.lazyQTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.lazy) (CljCore.okBool true) (CljCore.Kind.cons t) (CljCore.okBool true) _ (CljCore.okBool false))
+    _ (CljCore.okBool false)))
+
+;; ---------------------------------------------------------------------------
+;; The js table's restrictions on the S4 stage 2 operations: subs out of range clamps on cljs
+;; (no claim); quot, mod and / give -0 for a zero result with a negative divisor (no claim, as
+;; for * and -); a set of more than 8 elements is backed by a hash map on cljs, which disj does
+;; not turn back into an array map, so its order after disj to at most 8 is unknown (no claim).
+
+(a/defn CljCore.noFail [r :- CljCore.PrimRes] CljCore.PrimRes
+  (match r (CljCore.PrimRes.fail k m) CljCore.PrimRes.noClaim _ r))
+
+(a/defn CljCore.zeroNegDiv [f :- (=> Int Int Int), xs :- (List CljCore.Tm)] Bool
+  (match xs
+    (List.nil) false
+    (List.cons x r) (match r
+                      (List.nil) false
+                      (List.cons y r2) (match (CljCore.longArg x)
+                                         (Option.none) false
+                                         (Option.some i) (match (CljCore.longArg y)
+                                                           (Option.none) false
+                                                           (Option.some j) (Bool.and (< j 0) (== (f i j) 0)))))))
+
+(a/defn CljCore.fstI [i :- Int, j :- Int] Int i)
+
+(a/defn CljCore.negZeroS4 [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] Bool
+  (match op
+    (CljCore.PrimOp.quot) (CljCore.zeroNegDiv Int.tdiv xs)
+    (CljCore.PrimOp.mod) (CljCore.zeroNegDiv Int.tmod xs)
+    (CljCore.PrimOp.div) (CljCore.zeroNegDiv CljCore.fstI xs)
+    _ false))
+
+(a/defn CljCore.setCount [t :- CljCore.Tm] Nat
+  (match t (CljCore.Tm.coll k ys) (List.length CljCore.Tm ys) _ 0))
+
+(a/defn CljCore.disjJs [s :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (match (CljCore.disjTm s x)
+    (CljCore.PrimRes.ok t) (match (Bool.and (Nat.blt 8 (CljCore.setCount s)) (Nat.ble (CljCore.setCount t) 8))
+                             true CljCore.PrimRes.noClaim
+                             false (CljCore.PrimRes.ok t))
+    (CljCore.PrimRes.fail k m) (CljCore.PrimRes.fail k m)
+    (CljCore.PrimRes.noClaim) CljCore.PrimRes.noClaim))
+
+;; ---------------------------------------------------------------------------
+;; Bit-level double comparisons (§3.2): <, <=, >, >=, ==, zero?, pos?, neg? with a double operand,
+;; computed exactly from the IEEE bits (no rounding is involved). A double's order key is (0, 0)
+;; for -Inf, (2, 0) for +Inf and (1, v) for a finite value v·2^-1074 (±0 both (1, 0)); NaN has
+;; none and compares false everywhere (Java's primitive comparisons, JS's). The JVM compares a
+;; long with a double after converting it to double, which rounds beyond 2^53: no claim there.
+
+(a/defn CljCore.dblKey [b :- UInt64] (Option (Prod Nat Int))
+  (let [n (UInt64.toNat b)
+        s (Nat.div n 9223372036854775808)
+        e (Nat.mod (Nat.div n 4503599627370496) 2048)
+        f (Nat.mod n 4503599627370496)]
+    (match (Nat.beq e 2047)
+      true (match (Nat.beq f 0)
+             true (Option.some (Prod Nat Int) (Prod.mk Nat Int (match (Nat.beq s 0) true 2 false 0) 0))
+             false (Option.none (Prod Nat Int)))
+      false (let [m (match (Nat.beq e 0) true f false (* (+ 4503599627370496 f) (Nat.pow 2 (Nat.sub e 1))))]
+              (Option.some (Prod Nat Int) (Prod.mk Nat Int 1 (match (Nat.beq s 0) true (Int.ofNat m) false (- 0 (Int.ofNat m)))))))))
+
+;; none: not a long or double (or a long beyond 2^53); some none: NaN; some (some k): its key
+(a/defn CljCore.numKey [t :- CljCore.Tm] (Option (Option (Prod Nat Int)))
+  (match t
+    (CljCore.Tm.lit x) (match x
+                         (CljCore.Atom.dbl b) (Option.some (Option (Prod Nat Int)) (CljCore.dblKey b))
+                         (CljCore.Atom.long i) (match (Bool.and (<= -9007199254740992 i) (<= i 9007199254740992))
+                                                 true (Option.some (Option (Prod Nat Int))
+                                                                   (Option.some (Prod Nat Int) (Prod.mk Nat Int 1 (* i (Int.ofNat (Nat.pow 2 1074))))))
+                                                 false (Option.none (Option (Prod Nat Int))))
+                         _ (Option.none (Option (Prod Nat Int))))
+    _ (Option.none (Option (Prod Nat Int)))))
+
+(a/defn CljCore.isDblTm [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.lit x) (match x (CljCore.Atom.dbl b) true _ false) _ false))
+
+;; the sign of comparing two keys
+(a/defn CljCore.keyCmp [p :- (Prod Nat Int), q :- (Prod Nat Int)] Int
+  (match (Nat.blt (Prod.fst p) (Prod.fst q))
+    true -1
+    false (match (Nat.blt (Prod.fst q) (Prod.fst p))
+            true 1
+            false (CljCore.signI (- (Prod.snd p) (Prod.snd q))))))
+
+;; op 0 <, 1 <=, 2 >, 3 >=, 4 ==, on the sign c of comparing the operands
+(a/defn CljCore.cmpHolds [op :- Nat, c :- Int] Bool
+  (match op
+    zero (< c 0)
+    (succ a) (match a
+               zero (<= c 0)
+               (succ b) (match b
+                          zero (< 0 c)
+                          (succ d) (match d zero (<= 0 c) (succ g) (== c 0))))))
+
+;; a binary comparison with a double operand by the keys; r (the long/CljM path) otherwise
+(a/defn CljCore.dblCmp2 [op :- Nat, r :- CljCore.PrimRes, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (match xs
+    (List.cons x t) (match t
+                      (List.cons y t2) (match t2
+                                         (List.nil) (match (Bool.or (CljCore.isDblTm x) (CljCore.isDblTm y))
+                                                      false r
+                                                      true (match (CljCore.numKey x)
+                                                             (Option.none) r
+                                                             (Option.some kx) (match (CljCore.numKey y)
+                                                                                (Option.none) r
+                                                                                (Option.some ky) (match kx
+                                                                                                   (Option.none) (CljCore.okBool false)
+                                                                                                   (Option.some p) (match ky
+                                                                                                                     (Option.none) (CljCore.okBool false)
+                                                                                                                     (Option.some q) (CljCore.okBool (CljCore.cmpHolds op (CljCore.keyCmp p q))))))))
+                                         _ r)
+                      _ r)
+    _ r))
+
+;; zero?, pos?, neg? (op 4, 2, 0 against zero) of a double
+(a/defn CljCore.dblCmp1 [op :- Nat, r :- CljCore.PrimRes, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (match xs
+    (List.cons x t) (match t
+                      (List.nil) (match (CljCore.isDblTm x)
+                                   false r
+                                   true (match (CljCore.numKey x)
+                                          (Option.none) r
+                                          (Option.some kx) (match kx
+                                                             (Option.none) (CljCore.okBool false)
+                                                             (Option.some p) (CljCore.okBool (CljCore.cmpHolds op (CljCore.keyCmp p (Prod.mk Nat Int 1 0)))))))
+                      _ r)
+    _ r))
+
+;; ---------------------------------------------------------------------------
+;; The JVM table, under a profile's array-map rule am (Clojure 1.12: arrayMap8)
+
+(a/defn CljCore.primsJvmA [am :- (=> Nat Bool Bool), op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match op
     (CljCore.PrimOp.add) (CljCore.arith2 CljM.add CljCore.addI xs)
     (CljCore.PrimOp.sub) (CljCore.arith2 CljM.sub CljCore.subI xs)
@@ -757,14 +1583,14 @@
     (CljCore.PrimOp.inc) (CljCore.arith1 CljM.inc CljCore.incI xs)
     (CljCore.PrimOp.dec) (CljCore.arith1 CljM.dec CljCore.decI xs)
     (CljCore.PrimOp.neg) (CljCore.arith1 CljM.neg CljCore.negI xs)
-    (CljCore.PrimOp.lt) (CljCore.numOp (CljCore.lift2 CljM.lt xs) xs)
-    (CljCore.PrimOp.le) (CljCore.numOp (CljCore.lift2 CljM.le xs) xs)
-    (CljCore.PrimOp.gt) (CljCore.numOp (CljCore.lift2 CljM.gt xs) xs)
-    (CljCore.PrimOp.ge) (CljCore.numOp (CljCore.lift2 CljM.ge xs) xs)
-    (CljCore.PrimOp.numEq) (CljCore.numOp (CljCore.lift2 CljM.eq xs) xs)
-    (CljCore.PrimOp.zeroQ) (CljCore.numOp (CljCore.lift1 CljM.zeroQ xs) xs)
-    (CljCore.PrimOp.posQ) (CljCore.numOp (CljCore.lift1 CljM.posQ xs) xs)
-    (CljCore.PrimOp.negQ) (CljCore.numOp (CljCore.lift1 CljM.negQ xs) xs)
+    (CljCore.PrimOp.lt) (CljCore.dblCmp2 0 (CljCore.numOp (CljCore.lift2 CljM.lt xs) xs) xs)
+    (CljCore.PrimOp.le) (CljCore.dblCmp2 1 (CljCore.numOp (CljCore.lift2 CljM.le xs) xs) xs)
+    (CljCore.PrimOp.gt) (CljCore.dblCmp2 2 (CljCore.numOp (CljCore.lift2 CljM.gt xs) xs) xs)
+    (CljCore.PrimOp.ge) (CljCore.dblCmp2 3 (CljCore.numOp (CljCore.lift2 CljM.ge xs) xs) xs)
+    (CljCore.PrimOp.numEq) (CljCore.dblCmp2 4 (CljCore.numOp (CljCore.lift2 CljM.eq xs) xs) xs)
+    (CljCore.PrimOp.zeroQ) (CljCore.dblCmp1 4 (CljCore.numOp (CljCore.lift1 CljM.zeroQ xs) xs) xs)
+    (CljCore.PrimOp.posQ) (CljCore.dblCmp1 2 (CljCore.numOp (CljCore.lift1 CljM.posQ xs) xs) xs)
+    (CljCore.PrimOp.negQ) (CljCore.dblCmp1 0 (CljCore.numOp (CljCore.lift1 CljM.negQ xs) xs) xs)
     (CljCore.PrimOp.num) (CljCore.numOp (CljCore.lift1 CljM.num xs) xs)
     (CljCore.PrimOp.eq) (CljCore.eqPrim xs)
     (CljCore.PrimOp.identical) (CljCore.identPrim xs)
@@ -777,12 +1603,12 @@
     (CljCore.PrimOp.next) (CljCore.on1 CljCore.nextTm xs)
     (CljCore.PrimOp.seq) (CljCore.on1 CljCore.seqOfTm xs)
     (CljCore.PrimOp.cons) (CljCore.on2 CljCore.consTm xs)
-    (CljCore.PrimOp.conj) (CljCore.on2 CljCore.conjTm xs)
+    (CljCore.PrimOp.conj) (CljCore.on2 (CljCore.conjFull am) xs)
     (CljCore.PrimOp.nth) (CljCore.on2 CljCore.nth2 xs)
     (CljCore.PrimOp.nth3) (CljCore.on3 CljCore.nth3 xs)
     (CljCore.PrimOp.get) (CljCore.on2 CljCore.get2 xs)
     (CljCore.PrimOp.get3) (CljCore.on3 CljCore.get3 xs)
-    (CljCore.PrimOp.assoc) (CljCore.on3 CljCore.assocTm xs)
+    (CljCore.PrimOp.assoc) (CljCore.on3 (CljCore.assocFull am) xs)
     (CljCore.PrimOp.vecOf) (CljCore.on1 CljCore.vecOfTm xs)
     (CljCore.PrimOp.listOf) (CljCore.on1 CljCore.listOfTm xs)
     (CljCore.PrimOp.strAll) (CljCore.on1 CljCore.strTm xs)
@@ -803,7 +1629,7 @@
     (CljCore.PrimOp.exInfo) (CljCore.on3 CljCore.exInfoTm xs)
     (CljCore.PrimOp.exData) (CljCore.on1 CljCore.exDataTm xs)
     (CljCore.PrimOp.exMessage) (CljCore.on1 CljCore.exMessageTm xs)
-    (CljCore.PrimOp.mapLit) (CljCore.mapLitTm xs)
+    (CljCore.PrimOp.mapLit) (CljCore.mapLitA am xs)
     (CljCore.PrimOp.setLit) (CljCore.setLitTm xs)
     (CljCore.PrimOp.range) (CljCore.numOp (CljCore.lift3 CljM.range xs) xs)
     (CljCore.PrimOp.key) (CljCore.on1 CljCore.keyTm xs)
@@ -811,7 +1637,50 @@
     (CljCore.PrimOp.find) (CljCore.on2 CljCore.findTm xs)
     (CljCore.PrimOp.mapEntryQ) (CljCore.on1 CljCore.mapEntryQTm xs)
     (CljCore.PrimOp.empty) (CljCore.on1 CljCore.emptyTm xs)
+    (CljCore.PrimOp.quot) (CljCore.on2 (CljCore.onLongs CljCore.quotL) xs)
+    (CljCore.PrimOp.rem) (CljCore.on2 (CljCore.onLongs CljCore.remL) xs)
+    (CljCore.PrimOp.mod) (CljCore.on2 (CljCore.onLongs CljCore.modL) xs)
+    (CljCore.PrimOp.div) (CljCore.on2 (CljCore.onLongs CljCore.divL) xs)
+    (CljCore.PrimOp.max2) (CljCore.on2 (CljCore.onLongs CljCore.maxL) xs)
+    (CljCore.PrimOp.min2) (CljCore.on2 (CljCore.onLongs CljCore.minL) xs)
+    (CljCore.PrimOp.abs) (CljCore.on1 CljCore.absTm xs)
+    (CljCore.PrimOp.compare) (CljCore.on2 CljCore.compareJvm xs)
+    (CljCore.PrimOp.keyword) (CljCore.on1 CljCore.keywordTm xs)
+    (CljCore.PrimOp.keyword2) (CljCore.on2 CljCore.keyword2Tm xs)
+    (CljCore.PrimOp.symbol) (CljCore.on1 CljCore.symbolTm xs)
+    (CljCore.PrimOp.symbol2) (CljCore.on2 CljCore.symbol2Tm xs)
+    (CljCore.PrimOp.name) (CljCore.on1 CljCore.nameTm xs)
+    (CljCore.PrimOp.namespace) (CljCore.on1 CljCore.namespaceTm xs)
+    (CljCore.PrimOp.subs) (CljCore.on2 CljCore.subsTm xs)
+    (CljCore.PrimOp.subs3) (CljCore.on3 CljCore.subs3Tm xs)
+    (CljCore.PrimOp.upperCase) (CljCore.on1 CljCore.upperTm xs)
+    (CljCore.PrimOp.lowerCase) (CljCore.on1 CljCore.lowerTm xs)
+    (CljCore.PrimOp.blankQ) (CljCore.on1 CljCore.blankTm xs)
+    (CljCore.PrimOp.startsWithQ) (CljCore.on2 CljCore.startsTm xs)
+    (CljCore.PrimOp.endsWithQ) (CljCore.on2 CljCore.endsTm xs)
+    (CljCore.PrimOp.includesQ) (CljCore.on2 CljCore.inclTm xs)
+    (CljCore.PrimOp.dissoc) (CljCore.on2 CljCore.dissocTm xs)
+    (CljCore.PrimOp.disj) (CljCore.on2 CljCore.disjTm xs)
+    (CljCore.PrimOp.containsQ) (CljCore.on2 CljCore.containsTm xs)
+    (CljCore.PrimOp.hashMap) (CljCore.on1 CljCore.hashMapTm xs)
+    (CljCore.PrimOp.setOf) (CljCore.on1 CljCore.setOfTm xs)
+    (CljCore.PrimOp.peek) (CljCore.on1 CljCore.peekTm xs)
+    (CljCore.PrimOp.pop) (CljCore.on1 CljCore.popTm xs)
+    (CljCore.PrimOp.subvec) (CljCore.on3 CljCore.subvecTm xs)
+    (CljCore.PrimOp.charQ) (CljCore.on1 CljCore.charQJvm xs)
+    (CljCore.PrimOp.sequentialQ) (CljCore.on1 (CljCore.predTm CljM.sequentialQ) xs)
+    (CljCore.PrimOp.integerQ) (CljCore.on1 CljCore.integerQTm xs)
+    (CljCore.PrimOp.evenQ) (CljCore.lift1 CljM.evenQ xs)
+    (CljCore.PrimOp.oddQ) (CljCore.lift1 CljM.oddQ xs)
+    (CljCore.PrimOp.merge2) (CljCore.on2 (CljCore.merge2Tm am) xs)
+    (CljCore.PrimOp.jsQ) (CljCore.okBool false)
+    (CljCore.PrimOp.lazyQ) (CljCore.on1 CljCore.lazyQTm xs)
+    (CljCore.PrimOp.noMatch) (CljCore.PrimRes.fail CljCore.ErrKind.illegalArg CljCore.nilTm)
     _ CljCore.PrimRes.noClaim))
+
+;; The JVM 1.12 table
+(a/defn CljCore.primsJvm [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.primsJvmA CljCore.arrayMap8 op xs))
 
 ;; ---------------------------------------------------------------------------
 ;; The js table (cljs, nbb): the JVM table where the two libraries agree
@@ -916,21 +1785,64 @@
     (CljCore.PrimOp.next) (CljCore.on1 (CljCore.nextTmR CljCore.Kind.realized) xs)
     (CljCore.PrimOp.nth) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false CljCore.PrimRes.noClaim)
     (CljCore.PrimOp.nth3) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false CljCore.PrimRes.noClaim)
-    _ (match (CljCore.negZero op xs) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))))
+    (CljCore.PrimOp.compare) (CljCore.on2 CljCore.compareJs xs)
+    (CljCore.PrimOp.charQ) (CljCore.on1 CljCore.charQJs xs)
+    (CljCore.PrimOp.jsQ) (CljCore.okBool true)
+    (CljCore.PrimOp.subs) (CljCore.noFail (CljCore.primsJvm op xs))
+    (CljCore.PrimOp.subs3) (CljCore.noFail (CljCore.primsJvm op xs))
+    (CljCore.PrimOp.disj) (CljCore.on2 CljCore.disjJs xs)
+    _ (match (Bool.or (CljCore.negZero op xs) (CljCore.negZeroS4 op xs)) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))))
 
-(a/defn CljCore.primsJs [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+(a/defn CljCore.primsJsChecked [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match (Bool.and (CljCore.jsArgsOk xs) (Bool.not (CljCore.strAsColl op xs)))
     true (CljCore.jsResult (CljCore.primsJsOn op xs))
     false CljCore.PrimRes.noClaim))
 
+;; case without a match throws a js/Error on cljs too (its kind is caught only by :default)
+(a/defn CljCore.primsJs [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (match op
+    (CljCore.PrimOp.noMatch) (CljCore.PrimRes.fail CljCore.ErrKind.illegalArg CljCore.nilTm)
+    _ (CljCore.primsJsChecked op xs)))
+
 ;; ---------------------------------------------------------------------------
-;; The profiles (§3.6). Fields: tower charIsStr arrayMap hashOrd prims throwAny catches
+;; merge on arguments that are not maps (or nil) changed in Clojure 1.13 (as on nbb, whose
+;; SCI follows it: M0 :lib/merge-*): no claim there
+(a/defn CljCore.mapOrNil [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.hmap o es) true _ (CljCore.isNilTm t)))
+
+(a/defn CljCore.merge113 [prims :- (=> CljCore.PrimOp (List CljCore.Tm) CljCore.PrimRes), op :- CljCore.PrimOp,
+                          xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (match op
+    (CljCore.PrimOp.merge2) (match xs
+                              (List.cons a r) (match r
+                                                (List.cons b r2) (match (Bool.and (CljCore.mapOrNil a) (CljCore.mapOrNil b))
+                                                                   true (prims op xs)
+                                                                   false CljCore.PrimRes.noClaim)
+                                                _ CljCore.PrimRes.noClaim)
+                              _ CljCore.PrimRes.noClaim)
+    _ (prims op xs)))
+
+(a/defn CljCore.primsJvm113 [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.merge113 (CljCore.primsJvmA CljCore.arrayMap113) op xs))
+
+(a/defn CljCore.primsNbb [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.merge113 CljCore.primsJs op xs))
+
+;; ---------------------------------------------------------------------------
+;; The profiles (§3.6): jvm112, jvm113, bb, js, nbb. Fields: tower charIsStr arrayMap hashOrd prims throwAny catches
 ;; defValue setRoot bindNonDyn arityCheck staticReject directLink chunk.
 
 ;; Clojure 1.12 on the JVM (M0 clj-1.12)
 (a/defn CljCore.jvm112 [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap8 CljCore.HashOrd.any
                    CljCore.primsJvm false CljCore.catchesJvm CljCore.DefVal.var
+                   CljCore.SetRoot.throws false true true false 32))
+
+;; Clojure 1.13.0-alpha11 on the JVM (M0 clj-1.13): the 1.12 library with 1.13's array-map
+;; rule (arrayMap113, Q13) and merge on non-maps as no claim (merge113, below)
+(a/defn CljCore.jvm113 [] CljCore.Host
+  (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap113 CljCore.HashOrd.any
+                   CljCore.primsJvm113 false CljCore.catchesJvm CljCore.DefVal.var
                    CljCore.SetRoot.throws false true true false 32))
 
 ;; babashka: the JVM library under SCI, which does not reject statically (D11)
@@ -949,5 +1861,5 @@
 ;; refuses to bind a non-dynamic var (M0 :dyn/binding-non-dynamic)
 (a/defn CljCore.nbb [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
-                   CljCore.primsJs true CljCore.catchesJs CljCore.DefVal.var
+                   CljCore.primsNbb true CljCore.catchesJs CljCore.DefVal.var
                    CljCore.SetRoot.sets false false false false 32))

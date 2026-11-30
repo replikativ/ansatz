@@ -26,13 +26,12 @@ for group in "${groups[@]}"; do
   [[ -n "$discovered" ]] || { echo "No test namespaces discovered" >&2; exit 1; }
   printf '%s\n' "$discovered" > "$run_dir/expected"
   mapfile -t namespaces <<< "$discovered"
-  args=()
-  for ns in "${namespaces[@]}"; do args+=(-n "$ns"); done
   echo "Running CI group $group: ${namespaces[*]}"
   SECONDS=0
   # Match the contract JVMs so deep expressions reach the named recursion guards.
   runner_status=0
-  clojure -J-Xmx1g -J-Xss8m -M:ci -e :wip "${args[@]}" | tee "$run_dir/output" || runner_status=$?
+  # One namespace at a time, with a NS-STATS line (time, peak and live heap) after each.
+  clojure -J-Xmx1g -J-Xss8m -M:ci:test-group "${namespaces[@]}" | tee "$run_dir/output" || runner_status=$?
   python3 bin/test-namespaces --check-run "$run_dir/output" --expected "$run_dir/expected"
   (( runner_status == 0 )) || exit "$runner_status"
   echo "CI group $group completed in ${SECONDS}s"

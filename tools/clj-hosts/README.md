@@ -133,8 +133,9 @@ line per contract row. `results/results.edn` is the full data, one map per probe
 
 ## CljCore as a harness host
 
-The CljCore model (modules/clj-core/doc/clj-core-design.md §7) runs the corpus as four model profiles,
-`model-jvm112`, `model-bb`, `model-js` (cljs) and `model-nbb`, each compared with its host:
+The CljCore model (modules/clj-core/doc/clj-core-design.md §7) runs the corpus as five model profiles,
+`model-jvm112`, `model-jvm113` (since S4 stage 2), `model-bb`, `model-js` (cljs) and `model-nbb`,
+each compared with its host:
 
 ```bash
 bb cljcore              # model profiles on the model corpus (model-corpus.edn)
@@ -143,7 +144,7 @@ bb cljcore-compare      # claim-level comparison with the hosts -> results/cljco
 ```
 
 `clj-hosts.cljcore-runner` reads each probe with the 1.12 reader (features `:clj` for
-jvm112/bb, `:cljs` for js/nbb), sends the `:setup` forms and `(fn [] FORM)` through the CljCore
+jvm112/jvm113/bb, `:cljs` for js/nbb), sends the `:setup` forms and `(fn [] FORM)` through the CljCore
 front end (macroexpanded by Clojure 1.12) and runs the model under the default oracle; where the
 host's claim differs and the run consulted the oracle, it searches for an oracle that produces
 the host's claim (§7.2, bounded). It prints the hosts' line format; where the model makes no
@@ -156,7 +157,18 @@ runner reads them too, for the search). The gate since S3: no `model-bug` on any
 model corpus, the review probes (`corpus/16-review.cljc`) included; since S4 the model corpus
 (`model-corpus.edn`) includes the two contract corpora and `corpus/21-entries-seqs.cljc`, and
 the CljCore module test `clj-core-model-corpus-gate` checks it in CI against the committed host
-claims, with the verdict rule of `clj-hosts.verdict` that `bb cljcore-compare` uses.
+claims, with the verdict rule of `clj-hosts.verdict` that `bb cljcore-compare` uses. Since S4
+stage 2 the model corpus is the full M0 corpus except the hosts-only files
+`17-review-resource.cljc` (a caught stack overflow) and `22-laziness.cljc` (S4b).
+
+Resource limits (D14). A host result that hit a resource limit (a `StackOverflowError`, an
+`OutOfMemoryError`, a JS `RangeError` for the call stack) is outside the claim: the comparison
+reads it as `{:resource-limit true}` and the verdict is `no-claim` (`clj-hosts.verdict/host-claim`).
+The model has no stack; its runs end `exhausted` (no claim) when the evaluation context nests more
+than `cljcore-runner/max-depth` (1500) control terms, which a non-tail recursion about 1400 deep
+reaches. The module gate also runs each form with 4M moves (`cljcore-runner/*fuel*`) instead of
+the report's 50M, which leaves two probes (a million-step loop, a 5000-deep lazy nesting)
+exhausted there.
 
 ## Findings (run of 2026-11-29)
 

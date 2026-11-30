@@ -11,10 +11,27 @@
      unresolved the run consulted the oracle and the search was cut off before finding h:
                 neither agreement nor a bug (reported)
      host-bug   (H, probe) on the known-host-deviation list (empty so far)
-     model-bug  anything else")
+     model-bug  anything else
+   A host result that hit a resource limit (a stack overflow, out of memory) is outside the
+   claim (D14): `host-claim` marks it {:resource-limit true}, and the verdict is no-claim.")
+
+(defn resource-limit?
+  "Did the host run hit a resource limit? `detail` is the host's result detail (:class
+   :message)."
+  [detail]
+  (let [c (str (:class detail)) m (str (:message detail))]
+    (boolean (or (re-find #"StackOverflowError|OutOfMemoryError" c)
+                 (and (re-find #"RangeError" c) (re-find #"call stack" m))))))
+
+(defn host-claim
+  "The host's claim as the comparison reads it: {:resource-limit true} for a run that hit a
+   resource limit, else the claim."
+  [claim detail]
+  (if (and claim (resource-limit? detail)) {:resource-limit true} claim))
 
 (def profiles
   [{:profile "model-jvm112" :host "clj-1.12" :static-reject true}
+   {:profile "model-jvm113" :host "clj-1.13" :static-reject true}
    {:profile "model-bb" :host "bb" :static-reject false}
    {:profile "model-js" :host "cljs" :static-reject true}
    {:profile "model-nbb" :host "nbb" :static-reject false}])
@@ -31,6 +48,7 @@
     (nil? model) :missing
     (:no-claim model) :no-claim
     (nil? host-claim) :no-host
+    (:resource-limit host-claim) :no-claim
     (= model host-claim) :agree
     (and (:rejected model) (not static-reject)) :no-claim
     (contains? host-bugs [host id]) :host-bug

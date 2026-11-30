@@ -159,6 +159,7 @@
   "Front-end facts per model profile: chars as strings and doubles (no claim) on the js hosts,
    and which catch class names select what."
   {:jvm112 {:host :jvm}
+   :jvm113 {:host :jvm}
    :bb {:host :jvm}
    :js {:host :js}
    :nbb {:host :js}})
@@ -188,8 +189,13 @@
                     ;; CljM folds a BigInt in long range into a long: no claim (§1.3)
                     (no-claim! "a BigInt in long range" x)
                     (a-big b)))
+    ;; on the js tower a number is a double; an integral one in the safe range is the same
+    ;; number as the integer (cljs reads 1.0 as 1); -0.0 and the others are no claim there
     (double? x) (if (js? env)
-                  (no-claim! "a double on the js tower" x)
+                  (if (and (== x (Math/rint x)) (<= (Math/abs x) 9007199254740991.0)
+                           (not (and (zero? x) (neg? (Math/copySign 1.0 x)))))
+                    (a-long (long x))
+                    (no-claim! "a double on the js tower" x))
                   (a-dbl (emb/float-bits x)))
     (char? x) (if (js? env) (a-str (str x)) (a-char (int x)))
     (string? x) (a-str x)
@@ -209,7 +215,7 @@
 
 (defn- map-ord [n] (if (<= n 8) ord-ins ord-hashed))
 
-(declare js-set-lit)
+(declare js-set-lit map-lit-perm)
 
 (defn const-tm
   "The term of a datum (a quoted form, or an evaluated constant). On the js hosts a set of 2+
@@ -219,6 +225,10 @@
     (seq? x) (coll k-list (map #(const-tm env %) x))
     (map-entry? x) (ent (entry (const-tm env (key x)) (const-tm env (val x))))
     (vector? x) (coll k-vec (map #(const-tm env %) x))
+    ;; Clojure 1.13 keeps a literal of 9-64 entries an array map in source order (canBePAM), which
+    ;; the 1.12 reader of the model loses: its insertion order is the oracle's (litPerm)
+    (and (map? x) (= :jvm113 (:profile env)) (> (count x) 8))
+    (map-lit-perm (map (fn [[k v]] (coll k-vec [(const-tm env k) (const-tm env v)])) x))
     (map? x) (hmap (map-ord (count x)) (map (fn [[k v]] (entry (const-tm env k) (const-tm env v))) x))
     (and (set? x) (js? env) (> (count x) 1)) (js-set-lit (map #(const-tm env %) x))
     (set? x) (coll k-set (map #(const-tm env %) x))
@@ -240,8 +250,10 @@
 ;; :ns       the namespace the forms are in (a string)
 ;; :profile  :jvm112 :bb :js :nbb
 ;; :interned atom: #{"ns/name" …} the namespace's vars interned so far
-;; :core     #{sym …} the clojure.core names the prelude defines
-;; :prelude? compiling the prelude: defs go to clojure.core, `prim*` is available
+;; :core     #{sym …} the library names the prelude defines, qualified (clojure.core/map,
+;;           clojure.string/join)
+;; :prelude? compiling the prelude: defs go to :lib-ns (clojure.core, or the namespace an in-ns
+;;           of the prelude selected), `prim*` is available
 ;; :locals   [sym …], innermost last
 ;; :recur    {:self sym :n count :used atom} the innermost loop or fn arity, or nil
 ;; :tail?    in tail position of the recur target
@@ -260,28 +272,40 @@
   (or (find-ns (symbol (:ns env)))
       (let [n (create-ns (symbol (:ns env)))] (binding [*ns* n] (refer-clojure)) n)))
 
-(defn- def-ns [env] (if (:prelude? env) "clojure.core" (:ns env)))
+(defn- def-ns [env] (if (:prelude? env) (or (:lib-ns env) "clojure.core") (:ns env)))
 
-(defn- core-var [sym]
-  (let [v (ns-resolve (find-ns 'clojure.core) sym)]
-    (when (and (var? v) (= "clojure.core" (str (:ns (meta v))))) v)))
+(def library-nss
+  "The namespaces the prelude defines vars in (S4 stage 2: clojure.string besides clojure.core)."
+  #{"clojure.core" "clojure.string"})
+
+(defn- lib-var
+  "The host's var `ns`/`sym` when it is that namespace's own (not one it refers)."
+  [ns sym]
+  (when-let [n (find-ns (symbol ns))]
+    (let [v (ns-resolve n sym)]
+      (when (and (var? v) (= ns (str (:ns (meta v))))) v))))
+
+(defn- core-var [sym] (lib-var "clojure.core" sym))
 
 (defn resolve-global
-  "The global a symbol names: {:user name-string} | {:core sym :var v} (a public clojure.core
-   var; in the prelude also a private one, or a prelude name without a host var), or nil
-   (unresolvable). Throws no-claim for names outside the modelled namespaces."
+  "The global a symbol names: {:user name-string} | {:core qualified-sym :var v} (a public var of
+   a library namespace, clojure.core or clojure.string; in the prelude also a private one, or a
+   prelude name without a host var), or nil (unresolvable). Throws no-claim for names outside the
+   modelled namespaces. In the prelude an unqualified name is first the current library
+   namespace's own, then clojure.core's."
   [env sym]
   (let [ns (namespace sym) nm (name sym)
         user (str (def-ns env) "/" nm)
-        core (fn [s] (let [v (core-var s)]
-                       (cond
-                         (and v (or (:prelude? env) (not (:private (meta v))))) {:core s :var v}
-                         (and (:prelude? env) (contains? (:core env) s)) {:core s})))]
+        lib (fn [lns] (let [q (symbol lns nm) v (lib-var lns (symbol nm))]
+                        (cond
+                          (and v (or (:prelude? env) (not (:private (meta v))))) {:core q :var v}
+                          (and (:prelude? env) (contains? (:core env) q)) {:core q})))]
     (cond
       (and (nil? ns) (not (:prelude? env)) (contains? @(:interned env) user)) {:user user}
-      (nil? ns) (core (symbol nm))
+      (nil? ns) (or (when (and (:prelude? env) (not= (def-ns env) "clojure.core")) (lib (def-ns env)))
+                    (lib "clojure.core"))
       (and (= ns (def-ns env)) (not (:prelude? env))) (when (contains? @(:interned env) user) {:user user})
-      (= ns "clojure.core") (core (symbol nm))
+      (contains? library-nss ns) (lib ns)
       :else (no-claim! (str "a name outside the modelled namespaces: " sym) sym))))
 
 ;; A form the model makes no claim on may still define names on the host (defrecord, defprotocol,
@@ -303,12 +327,10 @@
     (no-claim! (str "a name a form outside the model may define: " s) form)
     (reject! msg form)))
 
-(defn- core-name [sym] (name-units "clojure.core" (name sym)))
-
 (defn- global-units [g]
   (if-let [u (:user g)]
     (let [[ns nm] (str/split u #"/" 2)] (name-units ns nm))
-    (core-name (:core g))))
+    (name-units (namespace (:core g)) (name (:core g)))))
 
 ;; ── Macroexpansion ──────────────────────────────────────────────────────────────────────────
 
@@ -322,7 +344,7 @@
 (def ^:private unmodelled-macros
   "Core macros whose expansion is state, laziness or host interop the model leaves to later
    steps: no claim."
-  '#{case with-redefs-fn doseq for dotimes lazy-seq delay future
+  '#{with-redefs-fn doseq for dotimes lazy-seq delay future
      defmacro defmulti defmethod defprotocol defrecord deftype reify extend-type extend-protocol
      ns in-ns import require use refer locking time with-out-str with-open io! sync dosync
      defonce definterface proxy gen-class memfn assert swap-vals! with-local-vars
@@ -336,6 +358,7 @@
 (def ^:private binding-head (gensym "cljcore-binding__"))
 (def ^:private with-redefs-head (gensym "cljcore-with-redefs__"))
 (def ^:private vswap-head (gensym "cljcore-vswap__"))
+(def ^:private case-head (gensym "cljcore-case__"))
 (def ^:private prim-head (gensym "cljcore-prim__"))
 
 (defn- prim-form [op & args] (list* prim-head op args))
@@ -445,6 +468,7 @@
           (= vname 'binding) (list* binding-head (rest form))
           (= vname 'with-redefs) (list* with-redefs-head (rest form))
           (= vname 'vswap!) (list* vswap-head (rest form))
+          (= vname 'case) (list* case-head (rest form))
           ;; an expansion to nil or false ((cond), (or), (and false)) is that constant, not
           ;; "no expansion"
           :else (let [x (binding [*ns* (the-ns-obj env)] (macroexpand-1 form))]
@@ -757,6 +781,32 @@
                        (list 'try (cons 'do (concat (set-roots news) [(list (list* 'fn* [] body))]))
                              (cons 'finally (set-roots olds)))))))))
 
+;; case: the expression once, then its value compared with `=` to each test constant (a list
+;; groups alternatives; constants are not evaluated); no match throws IllegalArgumentException
+;; (cljs: an Error). The JVM's case* dispatch (:int, :hash-equiv, :hash-identity) and cljs's
+;; switch/cond agree with `=` wherever `=` makes a claim (a double or BigInt expression against an
+;; integer test is no claim through `=`). A duplicate constant is rejected at expansion on both.
+;; cljs compiles a list inside a group as a call (M0 :case/list-test-vector-value): no claim there.
+(defn- tr-case [env form]
+  (let [[_ e & clauses] form
+        default (if (odd? (count clauses)) (last clauses) ::no-match)
+        pairs (partition 2 clauses)
+        tests (mapcat (fn [[t _]] (if (seq? t) t [t])) pairs)]
+    (when (< (count form) 2) (reject-shared! "Wrong number of args passed to macro: clojure.core/case" form))
+    ;; nbb's reader reads \a as "a" before case sees it; cljs's case runs on the JVM
+    (when (not= (count tests) (count (distinct (map (if (= :nbb (:profile env)) #(if (char? %) (str %) %) identity) tests))))
+      (reject-shared! "Duplicate case test constant" form))
+    (when (and (= :js (:profile env)) (some (fn [[t _]] (and (seq? t) (some seq? t))) pairs))
+      (no-claim! "cljs: a list in a case group is compiled as a call" form))
+    (let [g (gensym "case__")
+          test-of (fn [t] (if (seq? t)
+                            (cons 'or (map (fn [x] (prim-form :eq g (list 'quote x))) t))
+                            (prim-form :eq g (list 'quote t))))
+          body (reduce (fn [acc [t then]] (list 'if (test-of t) then acc))
+                       (if (= default ::no-match) (prim-form :noMatch g) default)
+                       (reverse pairs))]
+      (tr-form env (list 'let* [g e] body)))))
+
 (defn- tr-vswap [env form]
   (let [[_ vol f & args] form]
     (when-not (and vol f) (reject! "Wrong number of args passed to macro: clojure.core/vswap!" form))
@@ -771,14 +821,17 @@
     < {2 :lt} > {2 :gt} <= {2 :le} >= {2 :ge} == {2 :numEq} = {2 :eq}
     inc {1 :inc} dec {1 :dec} zero? {1 :zeroQ} pos? {1 :posQ} neg? {1 :negQ} nil? {1 :nilQ}
     num {1 :num} boolean {1 :boolean} count {1 :count} identical? {2 :identical}
-    nth {2 :nth 3 :nth3} get {2 :get 3 :get3}})
+    nth {2 :nth 3 :nth3} get {2 :get 3 :get3}
+    max {2 :max2 :fold :max2} min {2 :min2 :fold :min2} / {2 :div :fold :div} abs {1 :abs}
+    compare {2 :compare} quot {2 :quot} rem {2 :rem}})
 
 (defn- inline-call
   "The term of a core call where the var's :inline applies at this arity, nil where it does not
    apply. An inline function that does not take the arguments is the compiler's error."
-  [env v sym args]
+  [env v qsym args]
   (let [m (meta v)
-        n (count args)]
+        n (count args)
+        sym (symbol (name qsym))]
     (when-let [inl (:inline m)]
       (when (or (nil? (:inline-arities m)) ((:inline-arities m) n))
         (try (apply inl args)
@@ -796,7 +849,7 @@
 (def ^:private cljs-missing
   "Prelude functions cljs.core does not have (cljs compiles a call with a warning and fails at
    run time; nbb's SCI has them)."
-  '#{bound? alter-var-root})
+  '#{clojure.core/bound? clojure.core/alter-var-root})
 
 (defn- tr-symbol [env s]
   (if-let [i (local-index env s)]
@@ -812,11 +865,19 @@
         (cond
           (nil? g) (unresolved! env (str "Unable to resolve symbol: " s " in this context") s s)
           (:user g) (glob (global-units g))
-          (:macro (meta (:var g))) (reject! (str "Can't take value of a macro: #'clojure.core/" (name s)) s)
+          (:macro (meta (:var g))) (reject! (str "Can't take value of a macro: #'" (:core g)) s)
           (and (= :js (:profile env)) (cljs-missing (:core g)))
-          (no-claim! (str "clojure.core/" (name s) " is not in cljs.core") s)
+          (no-claim! (str (:core g) " is not in cljs.core") s)
           (contains? (:core env) (:core g)) (glob (global-units g))
-          :else (no-claim! (str "clojure.core/" (name s) " is not in the prelude") s))))))
+          :else (no-claim! (str (:core g) " is not in the prelude") s))))))
+
+;; cljs's hash-map is a macro over PersistentHashMap.fromArrays: a direct call evaluates all the
+;; keys, then all the values (M0 :order/hash-map-fn-args); nbb calls the function
+(defn- tr-cljs-hash-map [env f args]
+  (when (odd? (count args)) (no-claim! "cljs: hash-map with an odd number of arguments" args))
+  (let [ks (take-nth 2 args) vs (take-nth 2 (rest args))
+        kg (map (fn [_] (gensym "hmk__")) ks) vg (map (fn [_] (gensym "hmv__")) vs)]
+    (tr-form env (list 'let* (vec (concat (interleave kg ks) (interleave vg vs))) (list* f (interleave kg vg))))))
 
 (defn- tr-call [env form]
   (let [[f & args] form]
@@ -825,6 +886,9 @@
       (and (symbol? f) (nil? (local-index env f)))
       (let [g (resolve-global env f)]
         (or (when-let [v (:var g)] (inline-call env v (:core g) args))
+            (when (and (= :js (:profile env)) (= 'clojure.core/hash-map (:core g))
+                       (some #(not (or (symbol? %) (constant-form? %))) args))
+              (tr-cljs-hash-map env f args))
             (app (tr-symbol (non-tail env) f) (map #(tr-form (non-tail env) %) args))))
       :else (app (tr-form (non-tail env) f) (map #(tr-form (non-tail env) %) args)))))
 
@@ -856,18 +920,25 @@
     (prim (prim-op :litPerm) (cons (fnv false [(arity n false (build (fn [j] (tvar (- n 1 j)))))])
                                    (map thunk parts)))))
 
+(defn- map-lit-perm
+  "A map literal of [k v] part terms built in the oracle's order (litPerm): mapLit of the parts
+   in the order they are evaluated."
+  [parts]
+  (lit-perm parts
+            (fn [part] (prim (prim-op :mapLit)
+                             (mapcat (fn [j] [(prim (prim-op :nth) [(part j) (lit (a-long 0))])
+                                              (prim (prim-op :nth) [(part j) (lit (a-long 1))])])
+                                     (range (count parts)))))))
+
 (defn- tr-map [env form]
   (check-fragment! form)
   (cond
     (constant-form? form) (const-tm env (unquote-const form))
     ;; 9+ entries: the reader's map is a hash map, whose entries the compiler evaluates in its
-    ;; hash order (key, then value): the oracle's litOrder
+    ;; hash order (key, then value): the oracle's litOrder (1.13: in source order, which the
+    ;; oracle covers)
     (> (count form) 8)
-    (lit-perm (map (fn [[k v]] (coll k-vec [(tr-form (non-tail env) k) (tr-form (non-tail env) v)])) form)
-              (fn [part] (prim (prim-op :mapLit)
-                               (mapcat (fn [j] [(prim (prim-op :nth) [(part j) (lit (a-long 0))])
-                                                (prim (prim-op :nth) [(part j) (lit (a-long 1))])])
-                                       (range (count form))))))
+    (map-lit-perm (map (fn [[k v]] (coll k-vec [(tr-form (non-tail env) k) (tr-form (non-tail env) v)])) form))
     (every? constant-form? (keys form))
     (hmap ord-ins (map (fn [[k v]] (entry (const-tm env (unquote-const k)) (tr-form (non-tail env) v))) form))
     :else (prim (prim-op :mapLit) (mapcat (fn [[k v]] [(tr-form (non-tail env) k) (tr-form (non-tail env) v)]) form))))
@@ -921,6 +992,7 @@
         (= head binding-head) (tr-binding env form)
         (= head with-redefs-head) (tr-with-redefs env form)
         (= head vswap-head) (tr-vswap env form)
+        (= head case-head) (tr-case env (cons 'case (rest form)))
         (= head 'set!) (tr-set! env form)
         (special head) (no-claim! (str "the special form " head) form)
         (and (symbol? head) (local-index env head)) (tr-call env form)
