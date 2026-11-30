@@ -382,37 +382,42 @@
    Returns a vector of lemma maps. Handles Eq, Iff, Not P (→ P = False),
    Ne a b (→ (a = b) = False), And P Q (split into separate lemmas),
    and general prop→True.
-   Lean 4: SimpTheorems.lean:324-359 — preprocess + shouldPreprocess."
-  [env cname level-params num-params rfl-flag priority ty]
-  (with-inc-rec-depth 1 ty
-    (let [[head args] (e/get-app-fn-args ty)]
-      (cond
+   Lean 4: SimpTheorems.lean:324-359 — preprocess + shouldPreprocess.
+   `prop?` says the conclusion is known to be a proposition (a preprocessed proof's leaf,
+   Lean's checkTypeIsProp of the whole type): its `P = True` rule then needs no constant head
+   (`h : B`, `h : q x` for local `B`, `q`)."
+  ([env cname level-params num-params rfl-flag priority ty]
+   (extract-from-conclusion env cname level-params num-params rfl-flag priority ty false))
+  ([env cname level-params num-params rfl-flag priority ty prop?]
+   (with-inc-rec-depth 1 ty
+     (let [[head args] (e/get-app-fn-args ty)]
+       (cond
       ;; Eq: standard rewrite lemma (lhs = rhs)
-        (and (e/const? head) (= (e/const-name head) eq-name) (= 3 (count args)))
-        (let [lhs (nth args 1) rhs (nth args 2)
-              [lhs-head _] (e/get-app-fn-args lhs)
-              lhs-nargs (count (e/get-app-args lhs))
-              head-name (when (e/const? lhs-head) (e/const-name lhs-head))
+         (and (e/const? head) (= (e/const-name head) eq-name) (= 3 (count args)))
+         (let [lhs (nth args 1) rhs (nth args 2)
+               [lhs-head _] (e/get-app-fn-args lhs)
+               lhs-nargs (count (e/get-app-args lhs))
+               head-name (when (e/const? lhs-head) (e/const-name lhs-head))
             ;; Detect perm: LHS and RHS are identical modulo variable permutation
             ;; Lean 4: isPerm (SimpTheorems.lean:261-273)
-              perm (is-perm? lhs rhs)]
-          [{:name cname :level-params level-params :num-params num-params
-            :lhs-pattern lhs :rhs rhs :eq-type (nth args 0)
-            :kind :eq :priority priority :perm perm :rfl rfl-flag
-            :head-name head-name :lhs-nargs lhs-nargs}])
+               perm (is-perm? lhs rhs)]
+           [{:name cname :level-params level-params :num-params num-params
+             :lhs-pattern lhs :rhs rhs :eq-type (nth args 0)
+             :kind :eq :priority priority :perm perm :rfl rfl-flag
+             :head-name head-name :lhs-nargs lhs-nargs}])
 
       ;; Iff: bidirectional rewrite (P ↔ Q)
-        (and (e/const? head) (= (e/const-name head) iff-name) (= 2 (count args)))
-        (let [lhs (nth args 0) rhs (nth args 1)
-              [lhs-head _] (e/get-app-fn-args lhs)
-              lhs-nargs (count (e/get-app-args lhs))
-              head-name (when (e/const? lhs-head) (e/const-name lhs-head))
+         (and (e/const? head) (= (e/const-name head) iff-name) (= 2 (count args)))
+         (let [lhs (nth args 0) rhs (nth args 1)
+               [lhs-head _] (e/get-app-fn-args lhs)
+               lhs-nargs (count (e/get-app-args lhs))
+               head-name (when (e/const? lhs-head) (e/const-name lhs-head))
             ;; Detect perm: Lean 4's isPerm
-              perm (is-perm? lhs rhs)]
-          [{:name cname :level-params level-params :num-params num-params
-            :lhs-pattern lhs :rhs rhs :eq-type nil
-            :kind :iff :priority priority :perm perm :rfl false
-            :head-name head-name :lhs-nargs lhs-nargs}])
+               perm (is-perm? lhs rhs)]
+           [{:name cname :level-params level-params :num-params num-params
+             :lhs-pattern lhs :rhs rhs :eq-type nil
+             :kind :iff :priority priority :perm perm :rfl false
+             :head-name head-name :lhs-nargs lhs-nargs}])
 
       ;; Not P → P = False
       ;; In Ansatz, Not P = ∀ _ : P, False. After stripping all outer foralls,
@@ -421,90 +426,92 @@
       ;; num-params stays as the outer forall count — the Not-forall is NOT a
       ;; matchable param. raw-proof applied to outer params yields ¬P, then
       ;; we wrap with eq_false.
-        (and (e/forall? ty)
-             (let [body (e/forall-body ty)]
-               (and (e/const? body) (= (e/const-name body) false-name))))
-        (let [p (e/forall-type ty)
-              [p-head p-args] (e/get-app-fn-args p)]
-          (if (and (e/const? p-head) (= (e/const-name p-head) eq-name) (= 3 (count p-args)))
+         (and (e/forall? ty)
+              (let [body (e/forall-body ty)]
+                (and (e/const? body) (= (e/const-name body) false-name))))
+         (let [p (e/forall-type ty)
+               [p-head p-args] (e/get-app-fn-args p)]
+           (if (and (e/const? p-head) (= (e/const-name p-head) eq-name) (= 3 (count p-args)))
           ;; Ne a b → (a = b) = False
           ;; P is @Eq α a b, so lhs = @Eq α a b, rhs = False
-            (let [lhs p  ;; @Eq α a b
-                  rhs (e/const' false-name [])
-                  [lhs-head _] (e/get-app-fn-args lhs)
-                  lhs-nargs (count (e/get-app-args lhs))
-                  head-name (when (e/const? lhs-head) (e/const-name lhs-head))]
-              [{:name cname :level-params level-params
-                :num-params num-params
-                :lhs-pattern lhs :rhs rhs
-                :eq-type (e/sort' lvl/zero)
-                :kind :ne-false :priority priority :perm false :rfl false
-                :head-name head-name :lhs-nargs lhs-nargs}])
+             (let [lhs p  ;; @Eq α a b
+                   rhs (e/const' false-name [])
+                   [lhs-head _] (e/get-app-fn-args lhs)
+                   lhs-nargs (count (e/get-app-args lhs))
+                   head-name (when (e/const? lhs-head) (e/const-name lhs-head))]
+               [{:name cname :level-params level-params
+                 :num-params num-params
+                 :lhs-pattern lhs :rhs rhs
+                 :eq-type (e/sort' lvl/zero)
+                 :kind :ne-false :priority priority :perm false :rfl false
+                 :head-name head-name :lhs-nargs lhs-nargs}])
           ;; General Not P → P = False
-            (let [lhs p
-                  rhs (e/const' false-name [])
-                  [lhs-head _] (e/get-app-fn-args lhs)
-                  lhs-nargs (count (e/get-app-args lhs))
-                  head-name (when (e/const? lhs-head) (e/const-name lhs-head))]
-              [{:name cname :level-params level-params
-                :num-params num-params
-                :lhs-pattern lhs :rhs rhs
-                :eq-type (e/sort' lvl/zero)
-                :kind :not-false :priority priority :perm false :rfl false
-                :head-name head-name :lhs-nargs lhs-nargs}])))
+             (let [lhs p
+                   rhs (e/const' false-name [])
+                   [lhs-head _] (e/get-app-fn-args lhs)
+                   lhs-nargs (count (e/get-app-args lhs))
+                   head-name (when (e/const? lhs-head) (e/const-name lhs-head))]
+               [{:name cname :level-params level-params
+                 :num-params num-params
+                 :lhs-pattern lhs :rhs rhs
+                 :eq-type (e/sort' lvl/zero)
+                 :kind :not-false :priority priority :perm false :rfl false
+                 :head-name head-name :lhs-nargs lhs-nargs}])))
 
       ;; And P Q: split into two lemmas by recursing on each conjunct
       ;; Lean 4: SimpTheorems.lean:337-344 (preprocess And)
       ;; Proof wrapping: And.left {P} {Q} proof / And.right {P} {Q} proof
       ;; We store :and-proj — a vector of {:side :left/:right, :args [P Q]}
       ;; steps to support nested And (e.g. And (And P Q) R).
-        (and (e/const? head) (= (e/const-name head) and-name) (= 2 (count args)))
-        (let [p (nth args 0)
-              q (nth args 1)
-              proj-step-left {:side :left :args [p q]}
-              proj-step-right {:side :right :args [p q]}
-              left-lemmas (extract-from-conclusion env cname level-params num-params
-                                                   rfl-flag priority p)
-              right-lemmas (extract-from-conclusion env cname level-params num-params
-                                                    rfl-flag priority q)
+         (and (e/const? head) (= (e/const-name head) and-name) (= 2 (count args)))
+         (let [p (nth args 0)
+               q (nth args 1)
+               proj-step-left {:side :left :args [p q]}
+               proj-step-right {:side :right :args [p q]}
+               left-lemmas (extract-from-conclusion env cname level-params num-params
+                                                    rfl-flag priority p prop?)
+               right-lemmas (extract-from-conclusion env cname level-params num-params
+                                                     rfl-flag priority q prop?)
             ;; Prepend this level's projection step to any existing :and-proj chain
-              add-proj (fn [step lemma]
-                         (update lemma :and-proj #(into [step] %)))]
-          (into (vec (map #(add-proj proj-step-left %) left-lemmas))
-                (map #(add-proj proj-step-right %)) right-lemmas))
+               add-proj (fn [step lemma]
+                          (update lemma :and-proj #(into [step] %)))]
+           (into (vec (map #(add-proj proj-step-left %) left-lemmas))
+                 (map #(add-proj proj-step-right %)) right-lemmas))
 
       ;; General proposition P (not Eq/Iff/Not/Ne/And): preprocess to P = True
       ;; Lean 4: SimpTheorems.lean:353-359 (preprocess else branch)
       ;; Guard: only for Prop-typed conclusions (not Type like Bool, List, etc.)
       ;; Without this guard, functions returning Bool (like sorted) generate
       ;; Bool → True rewrites that corrupt motive bodies.
-        (and (e/const? head)
-             (not= (e/const-name head) true-name)
-             (not= (e/const-name head) false-name)
+         (if (e/const? head)
+           (and (not= (e/const-name head) true-name)
+                (not= (e/const-name head) false-name)
+                (or prop?
            ;; Check the conclusion lives in Prop: look up head constant,
            ;; if it IS a type (its own type is Sort u, u > 0), skip it.
-             (not (when-let [^ConstantInfo ci-head (env/lookup env (e/const-name head))]
-                    (let [ht (.type ci-head)]
-                      (or (e/sort? ht)
+                    (not (when-let [^ConstantInfo ci-head (env/lookup env (e/const-name head))]
+                           (let [ht (.type ci-head)]
+                             (or (e/sort? ht)
                         ;; If head type starts with a forall, check result sort
                         ;; (e.g., List : Type → Type is NOT Prop)
-                          (and (e/forall? ht)
-                               (let [result-type (loop [t ht]
-                                                   (if (e/forall? t) (recur (e/forall-body t)) t))]
-                                 (and (e/sort? result-type)
-                                      (not= (e/sort-level result-type) lvl/zero)))))))))
-        (let [lhs ty  ;; The whole proposition becomes the LHS
-              rhs (e/const' true-name [])
-              [lhs-head _] (e/get-app-fn-args lhs)
-              lhs-nargs (count (e/get-app-args lhs))
-              head-name (when (e/const? lhs-head) (e/const-name lhs-head))]
-          [{:name cname :level-params level-params :num-params num-params
-            :lhs-pattern lhs :rhs rhs
-            :eq-type (e/sort' lvl/zero)  ;; Prop = Sort 0
-            :kind :prop-true :priority priority :perm false :rfl false
-            :head-name head-name :lhs-nargs lhs-nargs}])
+                                 (and (e/forall? ht)
+                                      (let [result-type (loop [t ht]
+                                                          (if (e/forall? t) (recur (e/forall-body t)) t))]
+                                        (and (e/sort? result-type)
+                                             (not= (e/sort-level result-type) lvl/zero))))))))))
+           prop?)
+         (let [lhs ty  ;; The whole proposition becomes the LHS
+               rhs (e/const' true-name [])
+               [lhs-head _] (e/get-app-fn-args lhs)
+               lhs-nargs (count (e/get-app-args lhs))
+               head-name (when (e/const? lhs-head) (e/const-name lhs-head))]
+           [{:name cname :level-params level-params :num-params num-params
+             :lhs-pattern lhs :rhs rhs
+             :eq-type (e/sort' lvl/zero)  ;; Prop = Sort 0
+             :kind :prop-true :priority priority :perm false :rfl false
+             :head-name head-name :lhs-nargs lhs-nargs}])
 
-        :else nil))))
+         :else nil)))))
 
 (defn- reducible-whnf
   "`whnfR` for simp's theorem preprocessing (Lean `withSimpGlobalConfig`, reducible
@@ -608,6 +615,47 @@
                  (catch clojure.lang.ExceptionInfo _ false))
     (tactic-error! "Invalid simp theorem: Expected a proposition" {:name n})))
 
+(defn- not-forall?
+  "`¬ P` in its unfolded spelling `P → False`: rule extraction keeps it a leaf (`P = False`)."
+  [t]
+  (and (e/forall? t) (let [b (e/forall-body t)] (and (e/const? b) (= (e/const-name b) false-name)))))
+
+(defn- preprocess-forward
+  "Lean SimpTheorems.lean:319-390 `preprocess e type (inv := false)`, the splitting part of
+   `go`: the proof `e : type` as closed [proof type] pairs, one per conjunct. Each step weak-head
+   reduces at reducible transparency (:328) and then
+     opens a ∀-telescope, re-abstracting proof and type (:329-334),
+     And `p ∧ q` → both conjuncts, via `And.left/right e` (:380-383),
+   so a conjunct under binders, or binders under a conjunct (`h : (A → B) ∧ C`), becomes the
+   rule `fun xs => (h xs).1 : ∀ xs, B`: projection before the conjunct's own parameters. Every
+   other type is a leaf, kept as written; extract-from-conclusion turns it into the rule for
+   Eq/Iff/Ne/Not/`P = True`. A telescope without a conjunct below it returns `e` unchanged."
+  [st proof type]
+  (letfn [(go [st e t]
+              (let [w (reducible-whnf st t)
+                    [head args] (e/get-app-fn-args w)]
+                (cond
+                  (and (e/forall? w) (not (not-forall? w)))
+                  (let [id (swap! (:next-id st) inc)
+                        x (e/fvar id)
+                        st' (assoc st :lctx (red/lctx-add-local (:lctx st) id (e/forall-name w) (e/forall-type w)))
+                        body (e/instantiate1 (e/forall-body w) x)
+                        inner (go st' (e/app e x) body)]
+                    (if (= inner [[(e/app e x) body]])
+                      [[e t]]
+                      (mapv (fn [[p ty]]
+                              [(e/lam (e/forall-name w) (e/forall-type w) (e/abstract1 p id) (e/forall-info w))
+                               (e/forall' (e/forall-name w) (e/forall-type w) (e/abstract1 ty id) (e/forall-info w))])
+                            inner)))
+
+                  (and (e/const? head) (= (e/const-name head) and-name) (= 2 (count args)))
+                  (let [[p q] args]
+                    (into (go st (e/app* (e/const' and-left-name []) p q e) p)
+                          (go st (e/app* (e/const' and-right-name []) p q e) q)))
+
+                  :else [[e t]])))]
+    (go st proof type)))
+
 (defn- preprocess-inverse
   "Lean SimpTheorems.lean:319-390 `preprocess e type (inv := true)`: the converse rules of the
    proof `e : type`, as closed [proof type] pairs with type `∀ xs, rhs = lhs`. Each step
@@ -663,7 +711,7 @@
                   (inverse-error! "Cannot be applied to a rule that rewrites to `True`" n))))]
     (go st proof type)))
 
-(declare extract-simp-lemma-term)
+(declare extract-simp-lemma-term is-prop-type?)
 
 (defn- inverse-rules
   "Lean mkSimpTheoremFromConst/mkSimpTheoremFromExpr with `inv` (SimpTheorems.lean:453-502):
@@ -676,7 +724,7 @@
   (vec (mapcat (fn [[proof ty]]
                  (map #(assoc % :name name :inv true :post (boolean post)
                               :level-params (or level-params []) :rfl (boolean rfl))
-                      (extract-simp-lemma-term (:env st) ty priority proof)))
+                      (extract-simp-lemma-term (:env st) ty priority proof {:st st})))
                (preprocess-inverse st value type (some-> name name/->string) global?))))
 
 (defn- preprocess-rules
@@ -742,18 +790,23 @@
        (check-type-is-prop! st ty nil)
        (mapv #(assoc % :name nil)
              (inverse-rules st proof-term ty priority {:post (:post opts true)})))
-     (let [mk (fn [t np]
-                (preprocess-rules
-                 (mapv #(assoc % :proof-term proof-term :name nil)
-                       (extract-from-conclusion env nil [] np false priority t))
-                 opts))]
-       (loop [t ty np 0]
-         (if (e/forall? t)
-           (let [body (e/forall-body t)]
-             (if (and (e/const? body) (= (e/const-name body) false-name))
-               (mk t np)
-               (recur body (inc np))))
-           (mk t np)))))))
+     ;; Lean preprocessProof (SimpTheorems.lean:486-490): one rule per preprocessed proof.
+     ;; Every leaf of a proposition is one (a ∀ over a Prop body, a conjunct), so a known
+     ;; proposition's leaves all get their rule (Lean's `type = True` branch, :384-389).
+     (let [st (or (:st opts) (tc/mk-tc-state env))
+           prop? (boolean (when (:st opts)
+                            (try (is-prop-type? st ty) (catch clojure.lang.ExceptionInfo _ false))))]
+       (vec (mapcat (fn [[proof t]]
+                      (let [mk (fn [t np]
+                                 (preprocess-rules
+                                  (mapv #(assoc % :proof-term proof :name nil)
+                                        (extract-from-conclusion env nil [] np false priority t prop?))
+                                  opts))]
+                        (loop [t t np 0]
+                          (if (and (e/forall? t) (not (not-forall? t)))
+                            (recur (e/forall-body t) (inc np))
+                            (mk t np)))))
+                    (preprocess-forward st proof-term ty)))))))
 
 ;; ============================================================
 ;; Discrimination tree index — Lean 4's DiscrTree
@@ -4465,102 +4518,21 @@
             (tactic-error! "dsimp made no progress" {}))
           ps)))))
 
-(defn- hyp-type->lemmas
-  "Extract simp lemma(s) from a single hypothesis type.
-   Following Lean 4's preprocess (SimpTheorems.lean:288):
-   - Eq/Iff: direct rewrite
-   - And P Q: split into sub-lemmas (using And.left/And.right projections)
-   - Implications P → Q: conditional rewrite (num-params > 0)
-   - General propositions: → P = True
-   Returns a vector of lemma maps. st is used for is-prop checks."
-  [st hyp-type hyp-fvar-id]
-  (with-inc-rec-depth 1 hyp-type
-    (let [;; Strip non-dependent arrows (propositional implications)
-          [num-params conclusion]
-          (loop [ty hyp-type n 0]
-            (if (and (e/forall? ty)
-                     (not (e/has-loose-bvars? (e/forall-type ty)))
-                   ;; Only peel Prop-typed domains (not Type params like Nat)
-                     (is-prop-type? st (e/forall-type ty)))
-              (recur (e/forall-body ty) (inc n))
-              [n ty]))
-          [head args] (e/get-app-fn-args conclusion)]
-      (cond
-      ;; Eq α a b → direct rewrite: a → b
-        (and (e/const? head) (= (e/const-name head) eq-name) (= 3 (count args)))
-        (let [lhs (nth args 1) rhs (nth args 2)
-              [lh _] (e/get-app-fn-args lhs)
-              hn (when (e/const? lh) (e/const-name lh))]
-          [{:name nil :level-params [] :num-params num-params
-            :lhs-pattern lhs :rhs rhs
-            :eq-type (nth args 0) :kind :eq
-            :priority 2000 :head-name hn
-            :lhs-nargs (count (e/get-app-args lhs))
-            :hyp-fvar-id hyp-fvar-id}])
-
-      ;; Iff P Q → rewrite via propext
-        (and (e/const? head) (= (e/const-name head) iff-name) (= 2 (count args)))
-        (let [lhs (nth args 0) rhs (nth args 1)
-              [lh _] (e/get-app-fn-args lhs)
-              hn (when (e/const? lh) (e/const-name lh))]
-          [{:name nil :level-params [] :num-params num-params
-            :lhs-pattern lhs :rhs rhs
-            :eq-type nil :kind :iff
-            :priority 2000 :head-name hn
-            :lhs-nargs (count (e/get-app-args lhs))
-            :hyp-fvar-id hyp-fvar-id}])
-
-      ;; And P Q → split into two sub-lemmas (Lean 4: preprocess And branch)
-        (and (e/const? head) (= (e/const-name head) and-name) (= 2 (count args)))
-        (let [left-lemmas (hyp-type->lemmas st (nth args 0) hyp-fvar-id)
-              right-lemmas (hyp-type->lemmas st (nth args 1) hyp-fvar-id)]
-        ;; Add And.left/And.right projection chains
-          (into (mapv #(update % :and-proj (fnil conj [])
-                               {:side :left :args [(nth args 0) (nth args 1)]})
-                      left-lemmas)
-                (mapv #(update % :and-proj (fnil conj [])
-                               {:side :right :args [(nth args 0) (nth args 1)]})
-                      right-lemmas)))
-
-      ;; General proposition → P = True (only for Prop-typed hypotheses)
-      ;; Lean 4: preprocess else branch + isProp guard
-        (and (e/const? head)
-             (not= (e/const-name head) true-name)
-             (is-prop-type? st conclusion))
-        (let [[lh _] (e/get-app-fn-args conclusion)
-              hn (when (e/const? lh) (e/const-name lh))]
-          [{:name nil :level-params [] :num-params num-params
-            :lhs-pattern conclusion :rhs (e/const' true-name [])
-            :eq-type nil :kind :prop-true
-            :priority 2000 :head-name hn
-            :lhs-nargs (count (e/get-app-args conclusion))
-            :hyp-fvar-id hyp-fvar-id}])
-
-        :else nil))))
-
 (defn- make-hyp-lemmas
-  "Extract contextual rewrite lemmas from hypotheses in lctx.
-   Handles Eq, Iff, And (splitting), Not, implications (conditional rewrites),
-   and general propositions (→ True).
-   Optionally excludes a specific hypothesis (by fvar id) to prevent self-rewrite.
-   Lean 4: SimpAll.lean + SimpTheorems.lean preprocess."
+  "Contextual rewrite rules from the Prop hypotheses in lctx, each preprocessed like a proof
+   term (Lean `mkSimpTheoremFromExpr` → `preprocessProof`, SimpTheorems.lean:486-502, as
+   SimpAll.lean initEntries and `simp [*]` do): binders become parameters, conjunctions split
+   into one rule per conjunct with the projection applied before the conjunct's own parameters,
+   and Eq/Iff/Ne/Not/`P = True` rules come from each leaf. Every rule keeps the origin `.fvar h`.
+   Optionally excludes a specific hypothesis (by fvar id) to prevent self-rewrite."
   [st lctx & {:keys [exclude-id]}]
   (let [env (:env st)]
     (vec (mapcat (fn [[id decl]]
                    (when (and (= :local (:tag decl))
-                              (not= id exclude-id))
-                     (let [ty (:type decl)]
-                       (if (and (e/forall? ty)
-                                (not (is-prop-type? st (e/forall-type ty))))
-                           ;; QUANTIFIED-rewrite hypothesis — a `∀ (a : T), lhs = rhs` whose T is a
-                           ;; Type (not a Prop implication), e.g. an accumulator-generalized IH
-                           ;; `∀ acc, foldl f acc xs = …`. Peel the FULL ∀-telescope (the bound vars
-                           ;; become pattern vars) via the proof-TERM path, with the hyp fvar as the
-                           ;; proof — so the IH fires at any accumulator. hyp-type->lemmas only peels
-                           ;; Prop implications, so it mis-classifies this as a general prop (`→ True`).
-                         (mapv #(assoc % :hyp-fvar-id id)  ; Lean origin `.fvar h` for every contextual entry
-                               (extract-simp-lemma-term env ty 2000 (e/fvar id)))
-                         (hyp-type->lemmas st ty id)))))
+                              (not= id exclude-id)
+                              (is-prop-type? st (:type decl)))
+                     (mapv #(assoc % :hyp-fvar-id id)
+                           (extract-simp-lemma-term env (:type decl) 2000 (e/fvar id) {:st st}))))
                  lctx))))
 
 (def ^:private ^:dynamic *simp-all-superseded*
