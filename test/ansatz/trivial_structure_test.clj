@@ -34,11 +34,13 @@
 
 (deftest lean-trivial-structure-classification
   (testing "one relevant field: represented by it"
+    ;; Lean v4.36.0's Decidable is the structure `intro (decide : Bool) (reflects_decide : …)`:
+    ;; a decision runs as its Bool
     (doseq [[t i] {"Fin" 0 "Char" 0 "BitVec" 0 "String.Pos.Raw" 0 "Subtype" 0
-                   "ULift" 0 "PLift" 0 "Inhabited" 0 "Add" 0 "HAdd" 0}]
+                   "ULift" 0 "PLift" 0 "Inhabited" 0 "Add" 0 "HAdd" 0 "Decidable" 0}]
       (is (= i (field t)) t)))
   (testing "not trivial"
-    (doseq [t ["Prod" "Option" "PUnit" "Decidable" "Monad" "Sigma" "PSigma"
+    (doseq [t ["Prod" "Option" "PUnit" "Monad" "Sigma" "PSigma"
                "Nat" "List"                ; recursive / several constructors
                "Exists" "And" "Eq"         ; propositions are erased already
                "String" "Array" "UInt32"]] ; runtime builtin types

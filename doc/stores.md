@@ -134,7 +134,7 @@ different capabilities. A future release manifest will coordinate their exact
 producer identities and hashes. Kernel PSS data alone does not reconstruct missing
 macro implementations or persistent Lean extensions. Bundled Init, custom preludes,
 attributes, matchers, and instances must form one generated cohort before being
-advertised as matching a frontend release. The bundled cohort's Lean 4.33.1 producer
+advertised as matching a frontend release. The bundled cohort's Lean 4.36.0 producer
 record is not by itself evidence of compatibility with the experimental frontend.
 
 The optional `:artifact/cohort` field is an exact matching constraint, not a signature
@@ -151,10 +151,12 @@ bundled environment's cohort, and JAR/uberjar builds verify the copied staging
 resources before archiving them.
 
 The shipped manifest is schema 2 (`ansatz-bundle/2`, `:bundle/status :generated`): all
-six resources were generated together by `scripts/generate-bundle.py` from Lean 4.33.1
-and lean4export `15f6055`, and the manifest records the producer, the captured generation
-inputs and the companion dumpers (promoted in #230, replacing the earlier schema-1 byte
-inventory of Lean 4.29.0-rc2 exports). Hash agreement does not establish proof validity,
+six resources were generated together by `scripts/generate-bundle.py` from Lean 4.36.0
+and lean4export `df81913` (tag `v4.36.0-rc1`, built on the 4.36.0 release), and the manifest
+records the producer, the captured generation inputs and the companion dumpers. The Init role
+holds 7,257 declarations. Schema 2 was promoted in #230 with a Lean 4.33.1 cohort (6,619 Init
+declarations), replacing the earlier schema-1 byte inventory of Lean 4.29.0-rc2 exports; the
+reader accepts exactly the Lean producer it ships with, so a jar and its bundle move together. Hash agreement does not establish proof validity,
 authenticity, or frontend compatibility. The former individual regeneration scripts fail
 before writing anything; changing resource bytes without updating a valid inventory is
 rejected.
@@ -166,7 +168,7 @@ python3 scripts/generate-bundle.py --exporter-source /path/to/lean4export \
   --lean-root /path/to/pinned/lean/toolchain --output target/bundle-candidate
 ```
 
-It pins Lean 4.33.1 and the exporter commit, captures their actual generation
+It pins Lean 4.36.0 and the exporter commit, captures their actual generation
 inputs, rebuilds the exporter and Java checker in staging, checks public roots,
 replays each kernel closure, compares overlapping declarations, and validates
 selected companion rows. The final manifest is written last. Each role must close its own global
@@ -216,7 +218,16 @@ Historical note: the first 4.33 candidate passed all three kernel replays and ex
 overlap checks, then failed companion closure (selected compiler replacements referenced
 declarations outside the seed closures). Generation now realizes Lean's equation lemmas
 and closes compiler replacement references before validation; the resulting 4.33.1
-candidate is the bundle shipped since #230.
+candidate was the bundle shipped from #230 until the 4.36.0 regeneration.
+
+The 4.36.0 roots continue the 4.33.1 roots through a second receipt,
+`scripts/bundle-root-migrations-4.36.0.json` (profile `ansatz-bundle-root-migration/2`): it
+names its predecessor's result by Lean version, count and digest, renames or retires the roots
+Lean 4.36 removed (renumbered `_proof_N`/`match_N` auxiliaries, `Bool.and'_eq_and` and the
+`Bool.and.match_1` that went with Lean's kernel-efficient `Bool.and`, `Nat.instLawfulBEq`,
+`Option.instBEq` → `instBEqOption`), and adds `List.set`, `List.getD`, `String.ofList_toList`,
+`String.toList_ofList` and `Float.toBits`. The generator replays the whole chain from the legacy
+inventory and requires its result to equal `scripts/bundle-init-roots.txt`.
 
 ## Scoped proof sessions
 
@@ -255,7 +266,7 @@ namespace Vars, host registries, arbitrary IO, or external effects. They are als
 separate from the experimental guest Lean runtime contexts.
 
 Reducibility attributes are separate from the kernel's definition hints. The
-Lean 4.33.1 attribute producer exports a `reducibility` row for every constant,
+Lean attribute producer (4.33.1 and later) exports a `reducibility` row for every constant,
 with `status` equal to `reducible`, `semireducible`, `irreducible`,
 `implicitReducible`, or `instanceReducible` (`Lean/ReducibilityAttrs.lean`,
 `getReducibilityStatus`). Import persists these in the existing derived `:attrs`
@@ -279,7 +290,7 @@ live store's derived attributes: simp/instance indices must be rebuilt together.
 
 Bundled Init is regenerated as a complete candidate using
 `python3 scripts/generate-bundle.py --exporter-source /path/to/lean4export
---lean-root /path/to/leanprover--lean4---v4.33.1 --output /tmp/bundle-candidate`.
+--lean-root /path/to/leanprover--lean4---v4.36.0 --output /tmp/bundle-candidate`.
 Validate the candidate and promote all six resources and `bundle.edn` together;
 the manifest records the dumper input hash and new attrs resource hash.
 Ordinary ansatz definitions have the semireducible default. Declarations Ansatz

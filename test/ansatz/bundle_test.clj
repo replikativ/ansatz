@@ -45,14 +45,14 @@
     (is (= :generated (:bundle/status manifest)))
     (is (= :recorded (:bundle/co-generation manifest)))
     (is (= :kernel-exports-and-companions (:producer/scope manifest)))
-    (is (= "4.33.1" (get-in manifest [:producer :lean :version])))
-    (is (= "819816b2e0a3bf405af45ae5c7af2491d8f5bee6"
+    (is (= "4.36.0" (get-in manifest [:producer :lean :version])))
+    (is (= "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"
            (get-in manifest [:producer :lean :githash])))
     (is (= #{:init :lex :sizeof :attrs :matchers :instances} (set (map :role (:resources manifest)))))
     (is (= bundle/role-resources (into {} (map (juxt :role :resource)) (:resources manifest))))
     (doseq [row (:resources manifest) :when (contains? #{:attrs :matchers :instances} (:role row))]
       (is (= :generated (:provenance/status row)))
-      (is (= "4.33.1" (get-in row [:producer :lean :version]))))))
+      (is (= "4.36.0" (get-in row [:producer :lean :version]))))))
 
 (deftest requirements-distinguish-legacy-producer-from-frontend-release
   (let [{:keys [manifest resources]} (fixture)
@@ -60,8 +60,8 @@
     (is (= manifest (bundle/verify! (assoc options :requirements
                                            {:producer {:lean {:version "4.29.0-rc2"}}
                                             :artifact/cohort (:artifact/cohort manifest)}))))
-    (doseq [requirements [{:producer {:lean {:version "4.33.1"}}}
-                          {:producer {:lean {:githash "819816b2e0a3bf405af45ae5c7af2491d8f5bee6"}}}
+    (doseq [requirements [{:producer {:lean {:version "4.36.0"}}}
+                          {:producer {:lean {:githash "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"}}}
                           {:artifact/cohort "frontend-release"}
                           {:bundle/co-generation :recorded}]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"do not match requirements"
@@ -70,7 +70,7 @@
                           (bundle/verify! (assoc options :requirements {:verified true})))))
   (testing "the shipped bundle matches its recorded Lean producer"
     (is (= :recorded (:bundle/co-generation
-                      (bundle/verify! {:requirements {:producer {:lean {:version "4.33.1"}}
+                      (bundle/verify! {:requirements {:producer {:lean {:version "4.36.0"}}
                                                       :bundle/co-generation :recorded}}))))))
 
 (deftest checksum-and-missing-resource-fail-before-caller-activation
@@ -223,14 +223,14 @@
 (defn generated-fixture []
   ;; Header-only kernel exports exercise the inventory boundary, not replay or
   ;; kernel validity. Companion payloads exercise the real strict parser.
-  (let [lean {:version "4.33.1" :githash "819816b2e0a3bf405af45ae5c7af2491d8f5bee6"}
+  (let [lean {:version "4.36.0" :githash "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"}
         producer {:exporter {:name "lean4export" :version "3.1.0"}
                   :format {:version "3.1.0"} :lean lean}
         generation {:profile "ansatz-bundle-generator/1" :lean lean
                     :exporter {:commit (apply str (repeat 40 "a"))
                                :binary-sha256 (apply str (repeat 64 "b"))
                                :source-sha256 (apply str (repeat 64 "c"))
-                               :toolchain "leanprover/lean4:v4.33.1"}
+                               :toolchain "leanprover/lean4:v4.36.0"}
                     :inputs (mapv (fn [path] {:path path :sha256 (apply str (repeat 64 "d"))})
                                   ["scripts/dump_attrs.lean" "scripts/dump_matchers.lean"
                                    "scripts/dump_instances.lean" "scripts/generate-bundle.py"])
@@ -291,7 +291,7 @@
                  (assoc-in generation [:exporter :commit] "unrecorded")
                  (assoc-in generation [:exporter :binary-sha256] "bad")
                  (assoc-in generation [:exporter :source-sha256] "bad")
-                 (assoc-in generation [:exporter :toolchain] "leanprover/lean4:v4.33.0")
+                 (assoc-in generation [:exporter :toolchain] "leanprover/lean4:v4.36.0-rc1")
                  (assoc generation :metadata-profile "unknown")
                  (update generation :inputs #(vec (rest %)))
                  (update generation :inputs conj (first (:inputs generation)))

@@ -263,14 +263,17 @@
                 (e/app* (e/const' (name/from-string "Bool.rec") [motive-level])
                         motive false-lam true-lam cond rfl-proof))
 
-    :by-cases-dec (let [{:keys [cond inst motive motive-level not-c
+    ;; Lean v4.36.0 Meta/Tactic/Cases.lean MVarId.byCasesDec: `dite goalType p dec then else`.
+    ;; (v4.36's Decidable is a structure, so its casesOn has a single minor; dite is the same
+    ;; term over the inductive Decidable of older stores.)
+    :by-cases-dec (let [{:keys [cond inst goal-type motive-level not-c
                                 h-false-id h-true-id false-goal true-goal]} assignment
                         false-lam (e/lam "h" not-c
                                          (meta/abstract-fvars (e/mvar false-goal) [h-false-id]) :default)
                         true-lam (e/lam "h" cond
                                         (meta/abstract-fvars (e/mvar true-goal) [h-true-id]) :default)]
-                    (e/app* (e/const' (name/from-string "Decidable.casesOn") [motive-level])
-                            cond motive inst false-lam true-lam))
+                    (e/app* (e/const' (name/from-string "dite") [motive-level])
+                            goal-type cond inst true-lam false-lam))
 
     :split-matcher
     (let [{:keys [match-name us params discrs discr-types eq-lvls hetero? motive alts]} assignment

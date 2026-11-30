@@ -49,12 +49,27 @@
       (with-open [in (java.util.zip.GZIPInputStream. (.openStream res))]
         (slurp in)))))
 
-(defn- replay-bundled-init [verify?]
+(defn- replay-bundled
+  "Replay the bundled Init declarations `keep?` accepts, streamed from the resource: no caller
+   retains the export's text."
+  [verify? keep?]
   (parser/with-parser-state
-    (parser/parse-ndjson-string @bundled-init-text)
+    (with-open [in (java.util.zip.GZIPInputStream. (.openStream (io/resource "ansatz/init-medium.ndjson.gz")))]
+      (parser/parse-ndjson-file in))
     (fn [parsed]
-      (with-bundled-metadata
-        (:env (replay/replay (:decls parsed) :verify? verify? :stop-on-error? true))))))
+      (:env (replay/replay (filterv keep? (:decls parsed)) :verify? verify? :stop-on-error? true)))))
+
+(defn- replay-bundled-init [verify?]
+  (with-bundled-metadata (replay-bundled verify? (constantly true))))
+
+(defn bundled-init-without
+  "A fresh TRUST replay of the bundled Init without the declarations named in `names` (as a
+   dependency closure may omit them), with the bundled metadata unless `metadata?` is false.
+   Not cached: a test holds it only while it runs (each is a whole Init environment)."
+  ([names] (bundled-init-without names true))
+  ([names metadata?]
+   (cond-> (replay-bundled false #(not (contains? names (str (.name ^ansatz.kernel.ConstantInfo %)))))
+     metadata? with-bundled-metadata)))
 
 (def bundled-init-env
   "Shared bundled Init in TRUST mode, as used by core/load-init!. Never nil."

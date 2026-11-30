@@ -168,10 +168,30 @@
    "Int.ediv" 'ansatz.codegen.numeric/ediv "Int.emod" 'ansatz.codegen.numeric/emod
    "Int.fdiv" 'ansatz.codegen.numeric/fdiv "Int.fmod" 'ansatz.codegen.numeric/fmod})
 
-;; Lean 4.33.1 Init/Prelude.lean Nat.decEq/decLe/decLt are extern primitives returning
-;; Decidable.isTrue/isFalse. Keep the generic tagged-constructor representation:
-;; constructor index plus an erased proof field, rather than a bare Bool.
+;; Init/Prelude.lean Nat.decEq/decLe/decLt (and the Int, String and Bool decisions) are extern
+;; primitives. Their result takes the environment's representation of `Decidable`: Lean v4.36's
+;; structure `Decidable.intro b r` is a trivial structure and runs as the Bool `b`; the
+;; inductive `isFalse | isTrue` of Lean ≤ 4.35 keeps the generic tagged-constructor
+;; representation, constructor index plus an erased proof field.
+(clojure.core/defn- bool-decisions? [env]
+  (some? (native/trivial-structure-field env "Decidable")))
+
+(clojure.core/defn- decided
+  "The decision whose `decide` is the Bool form `c`, in `env`'s representation."
+  [env c]
+  (if (bool-decisions? env) c (list 'if c [1 nil] [0 nil])))
+
+(clojure.core/defn- decision-op2
+  "App handler for a binary decision primitive comparing its two runtime operands with `op`."
+  [op]
+  (fn [env _ _ ca _] (nary-op2 (fn [x y] (decided env (list op x y))) ca)))
+
+(def ^:private decision-ops
+  {"Nat.decEq" '== "Nat.decLe" '<= "Nat.decLt" '<
+   "Int.decEq" '== "Int.decLt" '< "Int.decLe" '<=})
+
 (def ^:private nat-decisions
+  ;; value position, tagged representation; `builtin-value-form` selects the environment's.
   (into {} (map (fn [[head op]]
                   [head (nary-op2 (fn [x y] (list 'if (list op x y) [1 nil] [0 nil])) [])])
                 {"Nat.decEq" '== "Nat.decLe" '<= "Nat.decLt" '<})))
@@ -197,7 +217,8 @@
 
 (clojure.core/defn- decision-test
   "The Bool test of a `Decidable p` argument: a native comparison on its raw operands, or else
-   the constructor of the compiled decision (`isTrue` has index 1; the value is [cidx proof])."
+   the compiled decision itself (a Bool, for v4.36's structure) or its constructor (`isTrue` has
+   index 1; the value is [cidx proof])."
   [env dec-arg dec-compiled names]
   (let [[dec-head dec-args] (e/get-app-fn-args (decidable-head env dec-arg))]
     (if (and (e/const? dec-head)
@@ -205,7 +226,9 @@
       (list (get decidable-comparisons (name/->string (e/const-name dec-head)))
             (ansatz->clj env (nth dec-args 0) names)
             (ansatz->clj env (nth dec-args 1) names))
-      (list 'clojure.core/== 1 (list 'clojure.core/nth dec-compiled 0)))))
+      (if (bool-decisions? env)
+        dec-compiled
+        (list 'clojure.core/== 1 (list 'clojure.core/nth dec-compiled 0))))))
 
 (clojure.core/defn- erase-eq-rec [ca]
   ;; ToLCNF.visitEqRec eta-expands partial applications before erasing them.
@@ -246,8 +269,8 @@
     (reduce (fn [body arg] (list 'fn [arg] body)) body (reverse missing))))
 (def ^:private decidable-equality
   ;; Init/Prelude.lean:Nat.decEq/String.decEq; Init/Data/Int/Basic.lean:Int.decEq.
-  ;; Native externs retain Decidable's constructor tag and erase its proof payload.
-  (bi-nary2 (fn [x y] (list 'if (list '= x y) [1 nil] [0 nil]))))
+  ;; Native externs erase the proof payload (see `decided`).
+  (decision-op2 '=))
 
 (clojure.core/defn- inhabited-default
   "The `default` field of an `Inhabited α` instance argument, lowered like any projection."
@@ -277,7 +300,10 @@
 (def ^:private native-extern-app
   ;; Lean @[extern] fast paths (ansatz.codegen.native); hand-written entries below take precedence.
   (merge
-   (into {} (map (fn [[n en]] [n (fn [_ _ _ ca _] (native/app-form en ca))]) native/extern-lowerings))
+   (into {} (map (fn [[n en]] [n (fn [env _ _ ca _]
+                                   (binding [native/*bool-decisions* (bool-decisions? env)]
+                                     (native/app-form en ca)))])
+                 native/extern-lowerings))
    ;; Init/Prelude.lean panicCore / Array.get!Internal: report, then continue with the default.
    {"panicCore" (default-taking 1 1 (fn [d msg] (list 'ansatz.codegen.lean-runtime/panic! msg d)))
     "Array.get!Internal" (default-taking 1 2 (fn [d a i] (list 'ansatz.codegen.lean-runtime/array-get! d a i)))
@@ -304,8 +330,8 @@
     "Bool.and" (bi-nary2 (fn [x y] (list 'and x y)))
     "Float.pow" (bi-nary2 (fn [x y] (list 'Math/pow x y)))
     "Nat.decEq" decidable-equality "Int.decEq" decidable-equality
-    "Int.decLt" (bi-nary2 (fn [x y] (list 'if (list '< x y) [1 nil] [0 nil])))
-    "Int.decLe" (bi-nary2 (fn [x y] (list 'if (list '<= x y) [1 nil] [0 nil])))
+    "Int.decLt" (decision-op2 '<)
+    "Int.decLe" (decision-op2 '<=)
     "String.decEq" decidable-equality
     ;; heterogeneous H* ops carry [α β γ inst …] — drop the 4-arg type/instance prefix
     "HAdd.hAdd" (hop) "HMul.hMul" (hop) "HSub.hSub" (hop)
@@ -442,9 +468,8 @@
         ;; Partial application (shouldn't happen normally)
         (list 'apply (ansatz->clj env head names) ca)))}
    (into {} (map (fn [[n op]] [n (bi-nary op)]) integer-binary))
-   (into {} (map (fn [[n value]]
-                   [n (fn [_ _ _ ca _] (decl/apply-args {:arity 2 :erased 0} value ca))])
-                 nat-decisions))))
+   (into {} (map (fn [[n op]] [n (decision-op2 op)])
+                 (select-keys decision-ops ["Nat.decEq" "Nat.decLe" "Nat.decLt"])))))
 
 (def ^:private builtin-value
   "head → clj-form for an op in VALUE position (a fold step `+`, a passed comparator)."
@@ -467,6 +492,17 @@
                          "Nat.beq" '== "Nat.ble" '<= "Nat.blt" '<
                          "Int.add" '+' "Int.mul" '*' "Int.sub" '-'}
                         integer-binary)))))
+
+(clojure.core/defn- builtin-value-form
+  "`builtin-value` of `cn`, with a decision primitive in `env`'s representation of Decidable."
+  [env cn]
+  (if (bool-decisions? env)
+    (if-let [op (get decision-ops cn)]
+      (nary-op2 (fn [x y] (list op x y)) [])
+      (if-let [en (get native/extern-lowerings cn)]
+        (binding [native/*bool-decisions* true] (native/value-form en))
+        (get builtin-value cn)))
+    (get builtin-value cn)))
 
 (clojure.core/defn native-extern?
   "Whether this backend implements an externally implemented constant natively."
@@ -1450,36 +1486,39 @@
                             (if eta-major? (list 'fn [eta-major-sym] applied) applied))))))
             ;; @[extern] native primitive with no builtin/registry lowering: emit a clear throw
             ;; rather than a bare symbol applied to args (opaque ClassNotFoundException).
-                  (or (when (contains? (env/get-extension env :extern #{}) h)
-                        (if (extern-body-sym env h)
-                          (decl/apply-args (get @arity-registry h) (:sym (get @arity-registry h)) @ca)
-                          (extern-unhandled-form env h)))
+                  ;; Each applicable lowering answers a one-element vector: a lowered form may
+                  ;; itself be nil or false (Decidable.isFalse p h is `false` under v4.36).
+                  (first
+                   (or (when (contains? (env/get-extension env :extern #{}) h)
+                         [(if (extern-body-sym env h)
+                            (decl/apply-args (get @arity-registry h) (:sym (get @arity-registry h)) @ca)
+                            (extern-unhandled-form env h))])
             ;; Unfold a match auxiliary / casesOn: beta-apply its definition to args and recurse,
             ;; so it lands on the `.rec` path codegen already compiles (instead of a bare symbol).
-                      (when (or (match-aux? h) (matcher-info/is-matcher-core env h))
-                        (when-let [ci (env/lookup env (e/const-name head))]
-                          (when-let [v (.value ^ConstantInfo ci)]
-                            (ansatz->clj env (or (inline-matcher env ci head args) (beta-apply v args))
-                                         names))))
+                       (when (or (match-aux? h) (matcher-info/is-matcher-core env h))
+                         (when-let [ci (env/lookup env (e/const-name head))]
+                           (when-let [v (.value ^ConstantInfo ci)]
+                             [(ansatz->clj env (or (inline-matcher env ci head args) (beta-apply v args))
+                                           names)])))
             ;; Structure OWN-field projection {Struct}.{field}: keyword access on the self argument,
             ;; applied FLAT to any extra args. This is the Lean-faithful instance-projection lowering
             ;; (mirrors the e/proj? path) — a binary op field like `add` lowers to `((:add rec) x y)`
             ;; = `(+ x y)`, NOT the broken curried `(((:add rec) x) y)`. With < self+1 args it lowers
             ;; the op as a VALUE (`(:add rec)` → the fn), so passing `add` as a fold step also works.
-                      (when-let [{:keys [strukt np fidx]} (own-proj-info env h)]
-                        (when (> (count args) np)                       ; self argument present
-                          (let [self  (resolve-mk env (nth args np))    ; collapse projection chains
-                                margs (mk-args strukt self)
-                                op-code
-                                (if (and margs (> (count margs) (+ np fidx)))
+                       (when-let [{:keys [strukt np fidx]} (own-proj-info env h)]
+                         (when (> (count args) np)                       ; self argument present
+                           (let [self  (resolve-mk env (nth args np))    ; collapse projection chains
+                                 margs (mk-args strukt self)
+                                 op-code
+                                 (if (and margs (> (count margs) (+ np fidx)))
                                   ;; concrete instance literal: project the field DIRECTLY to the
                                   ;; carrier op — Lean-style monomorphization. NEVER builds the record,
                                   ;; so erased Prop/proof fields never reach the output.
-                                  (ansatz->clj env (nth margs (+ np fidx)) names)
+                                   (ansatz->clj env (nth margs (+ np fidx)) names)
                                   ;; symbolic instance: keyword access on the lowered record.
-                                  (list (keyword (subs h (inc (.lastIndexOf ^String h ".")))) (nth @ca np)))
-                                extra (subvec @ca (inc np))]
-                            (if (seq extra) (apply list op-code extra) op-code))))
+                                   (list (keyword (subs h (inc (.lastIndexOf ^String h ".")))) (nth @ca np)))
+                                 extra (subvec @ca (inc np))]
+                             [(if (seq extra) (apply list op-code extra) op-code)])))
             ;; Reducible (:abbrev) def with no runtime lowering — a structure projection or an
             ;; inherited instance accessor (a/structure generates these `:abbrev`). INLINE it
             ;; (Lean's compiler specializes reducible / instance-method defs): beta-apply the body
@@ -1490,25 +1529,25 @@
             ;; regular def (e.g. `Nat.add`, which lowers normally). Guarded `not arity-registry` so a
             ;; runtime-compiled fn is still CALLED, not inlined. Lets the optimizer emit
             ;; `[inst : WSemiring S]`-parameterized laws whose rhs stays executable.
-                      (when-not (get @arity-registry h)
-                        (when-let [ci (env/lookup env (e/const-name head))]
-                          (when (and (= ConstantInfo/HINTS_ABBREV (.getHints ^ConstantInfo ci))
-                                     (some? (.value ^ConstantInfo ci)))
-                            (ansatz->clj env (beta-apply (.value ^ConstantInfo ci) args) names))))
+                       (when-not (get @arity-registry h)
+                         (when-let [ci (env/lookup env (e/const-name head))]
+                           (when (and (= ConstantInfo/HINTS_ABBREV (.getHints ^ConstantInfo ci))
+                                      (some? (.value ^ConstantInfo ci)))
+                             [(ansatz->clj env (beta-apply (.value ^ConstantInfo ci) args) names)])))
             ;; Plain (non-abbrev) recursive/wrapper store def: compile it from its exported
             ;; equation lemma (f.eq_def) or non-recursive value (ansatz.codegen.storedef),
             ;; which interns + registers {:arity :erased :sym}, then re-dispatch (hits the
             ;; :sym-aware registry path below). All builtin/numeric/instance-field
             ;; lowerings above are exhausted here, so this is a terminal request;
             ;; optional replacement probes use storedef-compile? instead.
-                      (when (and *compile-store-defs* (not (contains? @arity-registry h)))
-                        (when (storedef-compile! env h)
-                          (ansatz->clj env expr names)))
+                       (when (and *compile-store-defs* (not (contains? @arity-registry h)))
+                         (when (storedef-compile! env h)
+                           [(ansatz->clj env expr names)]))
             ;; User-defined function: arity-aware compilation (Lean 4 FAP/PAP).
             ;; Check the arity registry to determine call style.
-                      (if-let [cc (when-not (contains? *raw-constants* h) (get @arity-registry h))]
-                        (decl/apply-args cc (or (:sym cc) (symbol h)) @ca)
-                        (reduce (fn [f a] (list f a)) (symbol h) @ca))))))))
+                       [(if-let [cc (when-not (contains? *raw-constants* h) (get @arity-registry h))]
+                          (decl/apply-args cc (or (:sym cc) (symbol h)) @ca)
+                          (reduce (fn [f a] (list f a)) (symbol h) @ca))])))))))
 
         (let [compiled (mapv #(ansatz->clj env % names) (cons head args))
               cc (when (e/bvar? head)
@@ -1525,12 +1564,22 @@
                       ;; false/0 lowering isn't mistaken for "absent".
                       (record-value-head cn
                                          (cond
-                                           (contains? builtin-value cn) (get builtin-value cn)
+                                           (contains? builtin-value cn) (builtin-value-form env cn)
                                            (contains? @codegen-registry cn) ((get @codegen-registry cn) env expr names)
                                            ;; Lean ToLCNF.visit / etaIfUnderApplied: expose the
                                            ;; projection's binders before lowering its Expr.proj.
                                            (own-proj-info env cn)
                                            (ansatz->clj env (.value ^ConstantInfo (env/lookup env (e/const-name expr))) names)
+                                           ;; A reducible (:abbrev) constant in value position, as in
+                                           ;; app position: inline its body (Init's `USize.size`
+                                           ;; := 2 ^ System.Platform.numBits, which Nat.reprFast reads).
+                                           (and (not (get @arity-registry cn))
+                                                (when-let [^ConstantInfo ci (env/lookup env (e/const-name expr))]
+                                                  (and (= ConstantInfo/HINTS_ABBREV (.getHints ci)) (some? (.value ci)))))
+                                           (let [^ConstantInfo ci (env/lookup env (e/const-name expr))]
+                                             (ansatz->clj env (e/instantiate-level-params
+                                                               (.value ci) (zipmap (.levelParams ci) (e/const-levels expr)))
+                                                          names))
                                            :else
                         ;; Check if it's a constructor
                                            (if-let [ci (env/lookup env (e/const-name expr))]

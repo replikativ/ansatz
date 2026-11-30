@@ -1,0 +1,201 @@
+{
+  "profile": "ansatz-bundle-root-migration/2",
+  "from-lean": "4.33.1",
+  "to-lean": "4.36.0",
+  "base": {
+    "from-lean": "4.33.1",
+    "sha256": "95d58613ead1b7cb5c15ad398975173f631b877277c14d6c51cc0b7446600ab5",
+    "count": 2925
+  },
+  "changes": [
+    {
+      "from": "Array.forIn'._proof_2",
+      "to": "Array.forIn'._proof_1",
+      "action": "rename",
+      "reason": "Generated auxiliary renumbered",
+      "lean-source": "src/Init/Data/Array/Basic.lean"
+    },
+    {
+      "from": "Bool.and'_eq_and",
+      "to": "Bool.and'",
+      "action": "retire",
+      "reason": "Lemma removed: Bool.and is now the kernel-efficient definition and Bool.and' a deprecated abbreviation of it; retain Bool.and'",
+      "lean-source": "src/Init/Data/Bool.lean"
+    },
+    {
+      "from": "Bool.or'_eq_or",
+      "to": "Bool.or'",
+      "action": "retire",
+      "reason": "Lemma removed: Bool.or is now the kernel-efficient definition and Bool.or' a deprecated abbreviation of it; retain Bool.or'",
+      "lean-source": "src/Init/Data/Bool.lean"
+    },
+    {
+      "from": "Bool.not'_eq_not",
+      "to": "Bool.not'",
+      "action": "retire",
+      "reason": "Lemma removed: Bool.not is now the kernel-efficient definition and Bool.not' a deprecated abbreviation of it; retain Bool.not'",
+      "lean-source": "src/Init/Data/Bool.lean"
+    },
+    {
+      "from": "Bool.and.match_1",
+      "to": "Bool.and",
+      "action": "retire",
+      "reason": "Bool.and is now Bool.rec false y x (no matcher); retain Bool.and",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "Bool.instDecidableForallOfDecidablePred._proof_2",
+      "to": "Bool.instDecidableForallOfDecidablePred",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Data/Bool.lean"
+    },
+    {
+      "from": "Bool.instDecidableForallOfDecidablePred._proof_3",
+      "to": "Bool.instDecidableForallOfDecidablePred",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Data/Bool.lean"
+    },
+    {
+      "from": "Classical.decidable_of_decidable_not._proof_1",
+      "to": "Classical.decidable_of_decidable_not",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Classical.lean"
+    },
+    {
+      "from": "Classical.decidable_of_decidable_not.match_1",
+      "to": "Classical.decidable_of_decidable_not",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Classical.lean"
+    },
+    {
+      "from": "List.hasDecEq._proof_2",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq._proof_3",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq._proof_4",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq._proof_5",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq._proof_6",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq.match_1",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq.match_3",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "List.hasDecEq.match_5",
+      "to": "List.hasDecEq",
+      "action": "retire",
+      "reason": "Generated auxiliary removed: List.hasDecEq now recurses through List.hasDecEq.go; retain List.hasDecEq",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "Nat.instLawfulBEq",
+      "to": "instLawfulBEq",
+      "action": "retire",
+      "reason": "Nat's own LawfulBEq instance removed; Nat's LawfulBEq is the DecidableEq instance instLawfulBEq; retain it",
+      "lean-source": "src/Init/Data/Nat/Basic.lean"
+    },
+    {
+      "from": "Option.instBEq",
+      "to": "instBEqOption",
+      "action": "rename",
+      "reason": "Derived instance renamed (deriving instance BEq for Option)",
+      "lean-source": "src/Init/Core.lean"
+    },
+    {
+      "from": "Option.instBEq.beq",
+      "to": "instBEqOption.beq",
+      "action": "rename",
+      "reason": "Derived instance renamed (deriving instance BEq for Option)",
+      "lean-source": "src/Init/Core.lean"
+    },
+    {
+      "from": "Option.instBEq.beq.match_1",
+      "to": "instBEqOption.beq.match_1",
+      "action": "rename",
+      "reason": "Derived instance renamed (deriving instance BEq for Option)",
+      "lean-source": "src/Init/Core.lean"
+    },
+    {
+      "from": "instDecidableAnd._proof_2",
+      "to": "instDecidableAnd",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Prelude.lean"
+    },
+    {
+      "from": "instDecidableEqOfIff.match_1",
+      "to": "instDecidableEqOfIff",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Core.lean"
+    },
+    {
+      "from": "instDecidableIff._proof_2",
+      "to": "instDecidableIff",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Core.lean"
+    },
+    {
+      "from": "instDecidableIff._proof_3",
+      "to": "instDecidableIff",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Core.lean"
+    },
+    {
+      "from": "instDecidableIff._proof_4",
+      "to": "instDecidableIff",
+      "action": "retire",
+      "reason": "Generated auxiliary removed in Lean 4.36.0; retain its existing public owner root",
+      "lean-source": "src/Init/Core.lean"
+    }
+  ],
+  "added-roots": [
+    "List.set",
+    "List.getD",
+    "String.ofList_toList",
+    "String.toList_ofList",
+    "Float.toBits"
+  ]
+}

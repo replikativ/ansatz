@@ -13,9 +13,7 @@
             [ansatz.tactic.discr-tree :as dt]
             [ansatz.tactic.proof :as proof]
             [ansatz.tactic.basic :as basic]
-            [ansatz.simp-index :as si]
-            [ansatz.export.parser :as parser]
-            [ansatz.export.replay :as replay]))
+            [ansatz.simp-index :as si]))
 
 (defn- require-env []
   (or @test-env/checked-bundled-init-env (throw (ex-info "bundled Init unavailable" {}))))
@@ -412,19 +410,16 @@
           (is (= (c "True") (:expr r)))
           (is (checks? env goal r)))))))
 
-(def ^:private no-congr-fun-env
-  ;; the bundled Init without congrFun (trust replay: what depends on it is admitted unchecked)
-  (delay
-    (parser/with-parser-state
-      (parser/parse-ndjson-string @test-env/bundled-init-text)
-      (fn [parsed]
-        (:env (replay/replay (remove #(= "congrFun" (str (.name ^ansatz.kernel.ConstantInfo %))) (:decls parsed))
-                             :verify? false :stop-on-error? true))))))
+(defn- no-congr-fun-env []
+  ;; the bundled Init without congrFun (trust replay: what depends on it is admitted unchecked),
+  ;; with its metadata: v4.36's `Decidable.isTrue` is a reducible abbreviation simp unfolds at
+  ;; instances transparency
+  (test-env/bundled-init-without #{"congrFun"}))
 
 (deftest function-valued-ite-without-congrFun-selects-definitionally
   ;; the helper theorem is present but congrFun (for the extra argument) is not: the step must
   ;; not emit an undeclared constant; the instance is decided, so the selection is definitional
-  (let [env (-> @no-congr-fun-env
+  (let [env (-> (no-congr-fun-env)
                 (ax "SimpPre.f1" (e/arrow nat nat)) (ax "SimpPre.g1" (e/arrow nat nat)) (ax "SimpPre.x1" nat))
         _ (is (nil? (env/lookup env (name/from-string "congrFun"))))
         nn (e/arrow nat nat)
@@ -436,23 +431,21 @@
     (is (= (e/app (c "SimpPre.f1") (c "SimpPre.x1")) (:expr r)))
     (is (checks? env goal r))))
 
-(deftest helper-free-ite-selection-needs-a-decidable-constructor
-  ;; v4.36 Decidable is a structure, `Decidable.intro b r`; a constant of that name that is no
-  ;; constructor of Decidable (here an opaque axiom, bundled Init predates 4.36) is stuck, so the
-  ;; branch is not selected: the step would claim a false definitional equality
-  (let [env (-> (pre-env)
-                (ax "Decidable.intro" (e/forall' "p" prop (e/arrow (c "Bool") (e/arrow (e/bvar 1) (e/app (c "Decidable") (e/bvar 2))))
-                                                 :implicit))
-                (ax "SimpPre.u" nat))
+(deftest helper-free-ite-selection-of-a-decidable-structure
+  ;; v4.36 Decidable is a structure, `Decidable.intro b r` (the bundled Init is v4.36): without
+  ;; the helper theorems the selection is definitional, `ite` reducing through the projection
+  ;; `Decidable.decide` of the constructor application
+  (let [env (-> (pre-env) (ax "SimpPre.u" nat))
         missing #{"ite_eq_left_of_eq_true" "ite_cond_eq_true"}
         inst (e/app* (c "Decidable.intro") (c "True") (c "Bool.true") (c "True.intro"))
         goal (e/app* (e/const' (name/from-string "ite") [(lvl/succ lvl/zero)]) nat (c "True") inst
                      (e/lit-nat 0) (c "SimpPre.u"))
         lookup env/lookup]
-    (is (not (checks? env goal {:expr (e/lit-nat 0)})) "Eq.refl does not justify the selection")
+    (is (.isCtor ^ansatz.kernel.ConstantInfo (env/lookup env (name/from-string "Decidable.intro"))))
+    (is (checks? env goal {:expr (e/lit-nat 0)}) "Eq.refl justifies the selection")
     (with-redefs [env/lookup (fn [en n] (when-not (contains? missing (name/->string n)) (lookup en n)))]
       (let [r (run env [] goal {})]
-        (is (not= (e/lit-nat 0) (:expr r)))
+        (is (= (e/lit-nat 0) (:expr r)))
         (is (checks? env goal r))))))
 
 (deftest eta-lookup-does-not-walk-a-discarded-argument
@@ -711,21 +704,15 @@
     (is (= (c "False") (:expr r)))
     (is (checks? env goal r))))
 
-(def ^:private no-ctor-idx-env
+(defn- no-ctor-idx-env []
   ;; the bundled Init without Nat.ctorIdx and Bool.ctorIdx, as a dependency closure of Nat,
   ;; eq_false, Nat.noConfusion and noConfusion_of_Nat omits them (trust replay)
-  (delay
-    (parser/with-parser-state
-      (parser/parse-ndjson-string @test-env/bundled-init-text)
-      (fn [parsed]
-        (:env (replay/replay (remove #(#{"Nat.ctorIdx" "Bool.ctorIdx"} (str (.name ^ansatz.kernel.ConstantInfo %)))
-                                     (:decls parsed))
-                             :verify? false :stop-on-error? true))))))
+  (test-env/bundled-init-without #{"Nat.ctorIdx" "Bool.ctorIdx"} false))
 
 (deftest a-nat-constructor-clash-needs-no-ctor-idx
   ;; 0 = 1 is closed by Nat.noConfusion; a clash of another inductive uses ctorIdx only when the
   ;; environment declares it
-  (let [env @no-ctor-idx-env
+  (let [env (no-ctor-idx-env)
         state {:simprocs? false :simproc-phases {"reduceCtorEq" #{:pre}} :simproc-erased #{"Nat.reduceEqDiff"}}
         goal (eqn (e/lit-nat 0) (e/lit-nat 1))
         r (run-procs env [] goal state)

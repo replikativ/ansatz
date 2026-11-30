@@ -13,15 +13,22 @@ from pathlib import Path
 import subprocess
 import sys
 
-LEAN_VERSION = "4.33.1"
-LEAN_COMMIT = "819816b2e0a3bf405af45ae5c7af2491d8f5bee6"
-EXPORTER_COMMIT = "15f6055e299ad5b89345e533cc2192f4cc00f659"
+LEAN_VERSION = "4.36.0"
+LEAN_COMMIT = "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"
+# lean4export tags by Lean minor version (tag v4.36.0-rc1). The export API does not move within a
+# minor version; the captured producer is built on the pinned Lean release (see main).
+EXPORTER_COMMIT = "df81913eee5519d5a88ae5b0fd701b5298cc29ab"
 ROOT_FILES = {"init": "scripts/bundle-init-roots.txt",
               "lex": "scripts/bundle-lex-roots.txt",
               "sizeof": "scripts/bundle-sizeof-roots.txt"}
 RESOURCES = {"init": "init-medium.ndjson.gz", "lex": "lex-prelude.ndjson.gz",
              "sizeof": "sizeof-prelude.ndjson.gz", "attrs": "init-attrs.ndjson.gz",
              "matchers": "init-matchers.ndjson.gz", "instances": "init-instances.tsv.gz"}
+# Root migrations, oldest first: the first maps the legacy closure inventory
+# (scripts/init-store-roots.txt) to Lean 4.33.1; each later receipt maps the roots its
+# predecessor produced to its own Lean version. The last one must reach LEAN_VERSION.
+ROOT_MIGRATIONS = ["scripts/bundle-root-migrations.json",
+                   "scripts/bundle-root-migrations-4.36.0.json"]
 DUMPERS = {role: f"scripts/dump_{role}.lean" for role in ("attrs", "matchers", "instances")}
 
 
@@ -51,30 +58,52 @@ def read_roots(payload):
     return rows
 
 
+def roots_digest(rows):
+    return digest(("\n".join(sorted(rows)) + "\n").encode())
+
+
+def apply_root_migration(receipt, base):
+    changes = {row["from"]: row for row in receipt["changes"]}
+    if len(changes) != len(receipt["changes"]) or not set(changes).issubset(base):
+        raise ValueError("Ambiguous or absent root migration source")
+    for row in changes.values():
+        if row["action"] not in ("rename", "retire") or (row["action"] == "retire" and row["to"] not in base):
+            raise ValueError("Invalid root migration action/retirement coverage")
+    migrated = [changes.get(name, {}).get("to", name) for name in base
+                if changes.get(name, {}).get("action") != "retire"]
+    expected = migrated + receipt.get("added-roots", [])
+    if len(set(expected)) != len(expected):
+        raise ValueError("Root migration produces duplicate roots")
+    return expected
+
+
 def validate_root_migration(captured, roots):
-    receipt = json.loads(captured["scripts/bundle-root-migrations.json"])
+    receipts = [json.loads(captured[path]) for path in ROOT_MIGRATIONS]
+    first = receipts[0]
     base = captured["scripts/init-store-roots.txt"]
     rows = [line.strip() for line in base.decode("utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
-    if receipt.get("profile") != "ansatz-bundle-root-migration/1" or receipt.get("to-lean") != LEAN_VERSION:
-        raise ValueError("Wrong root migration profile/target")
-    if receipt.get("base") != {"path": "scripts/init-store-roots.txt", "sha256": digest(base), "count": len(rows)}:
+    if first.get("profile") != "ansatz-bundle-root-migration/1":
+        raise ValueError("Wrong root migration profile")
+    if first.get("base") != {"path": "scripts/init-store-roots.txt", "sha256": digest(base), "count": len(rows)}:
         raise ValueError("Root migration baseline differs")
     public = [name for name in rows if not name.startswith("_private.")]
-    if len(rows) - len(public) != receipt["private-requested-roots-removed"]:
+    if len(rows) - len(public) != first["private-requested-roots-removed"]:
         raise ValueError("Private root migration count differs")
-    if digest(("\n".join(public) + "\n").encode()) != receipt["legacy-public-roots-sha256"]:
+    if digest(("\n".join(public) + "\n").encode()) != first["legacy-public-roots-sha256"]:
         raise ValueError("Legacy public root inventory differs")
-    changes = {row["from"]: row for row in receipt["changes"]}
-    if len(changes) != len(receipt["changes"]) or not set(changes).issubset(public):
-        raise ValueError("Ambiguous or absent root migration source")
-    for row in changes.values():
-        if row["action"] not in ("rename", "retire") or (row["action"] == "retire" and row["to"] not in public):
-            raise ValueError("Invalid root migration action/retirement coverage")
-    migrated = [changes.get(name, {}).get("to", name) for name in public
-                if changes.get(name, {}).get("action") != "retire"]
-    expected = migrated + receipt.get("added-roots", [])
-    if len(set(expected)) != len(expected) or sorted(expected) != sorted(roots["init"]):
+    expected = apply_root_migration(first, public)
+    for previous, receipt in zip(receipts, receipts[1:]):
+        # A later step names its predecessor's result by Lean version, count and digest.
+        if (receipt.get("profile") != "ansatz-bundle-root-migration/2"
+                or receipt.get("from-lean") != previous.get("to-lean")
+                or receipt.get("base") != {"from-lean": previous.get("to-lean"),
+                                           "sha256": roots_digest(expected), "count": len(expected)}):
+            raise ValueError(f"Root migration to {receipt.get('to-lean')} does not continue its predecessor")
+        expected = apply_root_migration(receipt, expected)
+    if receipts[-1].get("to-lean") != LEAN_VERSION:
+        raise ValueError("Wrong root migration target")
+    if sorted(expected) != sorted(roots["init"]):
         raise ValueError("Tracked Init roots differ from the explicit migration")
 
 
@@ -102,9 +131,11 @@ def main():
     commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     if commit != EXPORTER_COMMIT:
         raise ValueError(f"Wrong exporter source commit: {commit}")
-    toolchain = (source / "lean-toolchain").read_text().strip()
-    if toolchain != f"leanprover/lean4:v{LEAN_VERSION}":
-        raise ValueError(f"Wrong exporter toolchain: {toolchain}")
+    toolchain = f"leanprover/lean4:v{LEAN_VERSION}"
+    minor = ".".join(LEAN_VERSION.split(".")[:2])
+    source_toolchain = (source / "lean-toolchain").read_text().strip()
+    if not source_toolchain.startswith(f"leanprover/lean4:v{minor}."):
+        raise ValueError(f"Wrong exporter toolchain: {source_toolchain}")
     output.mkdir(parents=True, exist_ok=True)
     inputs = output / "inputs"
     inputs.mkdir()
@@ -112,7 +143,7 @@ def main():
     captured = {}
     source_inputs = [str(p.relative_to(project)) for folder, suffix in [("src", ".clj"), ("src-java", ".java")]
                      for p in sorted((project / folder).rglob("*" + suffix))]
-    for relative in [*ROOT_FILES.values(), "scripts/init-store-roots.txt", "scripts/bundle-root-migrations.json",
+    for relative in [*ROOT_FILES.values(), "scripts/init-store-roots.txt", *ROOT_MIGRATIONS,
                      "scripts/lean4export-structural-exprs.patch", *DUMPERS.values(), "scripts/generate-bundle.py",
                      "scripts/validate-bundle.clj", "scripts/validate_bundle_roots.lean",
                      "scripts/export_bundle_equations.lean", "deps.edn", *source_inputs]:
@@ -169,6 +200,9 @@ def main():
     # Compile the captured equation-aware entry point against the pinned exporter.
     # Its name inventory is derived from roots, never maintained by hand.
     (producer / "Main.lean").write_bytes(captured["scripts/export_bundle_equations.lean"])
+    # The exporter's tag names a release candidate of the pinned minor version; build it on
+    # the pinned release itself. The rewritten file is part of the recorded source inventory.
+    (producer / "lean-toolchain").write_text(toolchain + "\n")
     source_rows = [{"path": row["path"], "sha256": digest((producer / row["path"]).read_bytes())}
                    for row in source_rows]
     source_hash = digest(json.dumps(source_rows, sort_keys=True, separators=(",", ":")).encode())

@@ -6,7 +6,7 @@ ProofContext. It does not install that context or change the shipped legacy WF
 entry points. A caller must not infer frontend WF success from preparation alone.
 
 Ordinary bundled activation keeps the existing legacy WF loader (the checked-in bundle
-itself has been schema 2 since #230). The strict
+itself has been schema 2 since #230; it is generated from Lean v4.36.0). The strict
 entry requires an actual verified schema-2 snapshot with companion provenance;
 a sentinel or descriptive artifact profile cannot establish that authority.
 Existing base trust is retained: exact overlap does not kernel-check the base.
@@ -20,9 +20,9 @@ Existing base trust is retained: exact overlap does not kernel-check the base.
    precede raw assembly; the shared materializer bounds the complete CI batch.
 2. Preserve original inductive records. Ordinary packages must contain their
    exact mutual heads, constructor tables and primary recursors. The primary
-   name rule is `head.rec`, derived from pinned Lean v4.33.1,
-   `src/kernel/inductive.cpp` (`mk_rec_name` and `declare_recursors`), commit
-   `819816b2e0a3bf405af45ae5c7af2491d8f5bee6`. Nested packages are refused by
+   name rule is `head.rec`, derived from pinned Lean v4.36.0,
+   `src/kernel/inductive.cpp` (`mk_rec_name` and `declare_recursors`, unchanged since
+   v4.33.1), commit `611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9`. Nested packages are refused by
    strict v1. Quotient declarations must form the complete canonical package.
 3. Check standalone kernel dependencies and selected companion references
    against actual exported Name objects. Companion profile 1 uses dotted name

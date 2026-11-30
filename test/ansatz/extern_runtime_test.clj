@@ -75,7 +75,8 @@
   (is (= [104 240 159 152 128 195 169] (run (app "String.toByteArray" (str-lit "h😀é")))))
   (is (nil? (run (app "String.toList" (str-lit "")))))
   (testing "String < is code-point order (memcmp of UTF-8), not UTF-16 order"
-    (let [lt? (fn [x y] (= [1 nil] (run (app "String.decidableLT" (str-lit x) (str-lit y)))))]
+    ;; v4.36: a decision runs as its Bool (Decidable is a trivial structure)
+    (let [lt? (fn [x y] (true? (run (app "String.decidableLT" (str-lit x) (str-lit y)))))]
       (is (lt? "￿" "😀"))
       (is (lt? "abc" "abd"))
       (is (lt? "ab" "abc"))
@@ -216,7 +217,9 @@
   "Bundled-Init externs with neither a native lowering nor a compilable body, and why."
   {"Nat.gcd._unary" "well-founded recursion's internal unary encoding; Nat.gcd runs natively"
    "Float.ofModel" "the IEEE model conversion of Float's specification; Float runs as a double"
-   "Float.toModel" "the IEEE model conversion of Float's specification; Float runs as a double"})
+   "Float.toModel" "the IEEE model conversion of Float's specification; Float runs as a double"
+   "getObjTagNat" (str "Lean v4.36.0 Init/Prelude.lean: an unsafe opaque reading the runtime object "
+                       "tag (lean_obj_tag_nat); Clojure values carry no Lean object tag")})
 
 (deftest every-bundled-init-extern-is-accounted-for
   (doseq [n (sort (env/get-extension (a/env) :extern #{}))]

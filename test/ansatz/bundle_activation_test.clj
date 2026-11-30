@@ -27,7 +27,7 @@
     (let [manifest (env/get-extension (a/env) :bundled-artifacts nil)]
       (is (= :generated (:bundle/status manifest)))
       (is (= :recorded (:bundle/co-generation manifest)))
-      (is (= "4.33.1" (get-in manifest [:producer :lean :version])))
+      (is (= "4.36.0" (get-in manifest [:producer :lean :version])))
       (is (= 6 (count (:resources manifest)))))))
 
 (deftest pre-and-inverse-generated-attributes-install-as-origins
@@ -69,7 +69,8 @@
                                 (expr/sort' (level/succ level/zero)))]
     ;; The type is Type, while the value Type itself has type Type 1.
     ;; TRUST would admit this declaration; explicit checking must reject it.
-    (with-redefs [parser/parse-ndjson-string
+    ;; load-init! parses the bundled export from its decompressing stream
+    (with-redefs [parser/parse-ndjson-file
                   (fn [_] (assoc (parser/mk-parser-state) :decls [declaration]))]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Replay stopped on error"
                             (a/load-init! :verify? true)))

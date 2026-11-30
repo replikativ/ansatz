@@ -420,7 +420,7 @@ durable store root (see above).
 
 **Using bundled Init for quick testing (no Lean needed)**
 
-The jar includes a coordinated Lean 4.33.1 Init bundle with List, Option, and Nat
+The jar includes a coordinated Lean 4.36.0 Init bundle with List, Option, and Nat
 APIs and recursive equation lemmas. No Lean installation or Mathlib store is
 needed to use it.
 
@@ -454,7 +454,7 @@ To regenerate, use the pinned toolchain and exporter source specified in
 
 ```bash
 python3 scripts/generate-bundle.py --exporter-source /path/to/lean4export \
-  --lean-root /path/to/lean-4.33.1 --output target/bundle-candidate
+  --lean-root /path/to/lean-4.36.0 --output target/bundle-candidate
 ```
 
 Generation realizes Lean's equation lemmas and closes compiler replacement

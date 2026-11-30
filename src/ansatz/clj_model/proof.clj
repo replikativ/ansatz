@@ -73,9 +73,18 @@
       (.add s (.name ci)))
     s))
 
+(defn- decision-of?
+  "Is `x` the Bool of a decision, `Decidable.decide p inst` or its projection?"
+  [x]
+  (let [h (e/get-app-fn x)]
+    (or (and (e/const? h) (= "Decidable.decide" (name/->string (e/const-name h))))
+        (and (e/proj? x) (= "Decidable" (str (e/proj-type-name x)))))))
+
 (defn- stuck?
   "Does `x` contain a match, casesOn or recursor (a match on an unknown value, or an unfolded
-   `ite`)? Then it is not a usable right side. `Bool.rec` is how `if` is spelled."
+   `ite`)? Then it is not a usable right side. `Bool.rec` is how `if` is spelled, except on
+   the Bool of a decision: Lean v4.36's `ite`/`dite` unfold to `Bool.rec … (decide c inst)`
+   (Decidable is a structure; Init/Prelude.lean dite), as ≤ 4.35's did to `Decidable.casesOn`."
   [x]
   (let [found (volatile! false)
         seen (java.util.IdentityHashMap.)]
@@ -87,7 +96,11 @@
                            (when (and (re-find #"\.(rec|casesOn|match_\d+|brecOn|below)$" n)
                                       (not= n "Bool.rec"))
                              (vreset! found true)))
-                  :app (do (walk (e/app-fn x)) (walk (e/app-arg x)))
+                  :app (let [[h args] (e/get-app-fn-args x)]
+                         (when (and (e/const? h) (= "Bool.rec" (name/->string (e/const-name h)))
+                                    (> (count args) 3) (decision-of? (nth args 3)))
+                           (vreset! found true))
+                         (walk (e/app-fn x)) (walk (e/app-arg x)))
                   :lam (do (walk (e/lam-type x)) (walk (e/lam-body x)))
                   :forall (do (walk (e/forall-type x)) (walk (e/forall-body x)))
                   ;; a structural recursion's whnf is a projection of its brecOn

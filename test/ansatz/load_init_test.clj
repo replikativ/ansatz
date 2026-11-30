@@ -68,7 +68,8 @@
   (let [before (snapshot)
         type-expr (expr/sort' (level/succ level/zero))
         invalid (env/mk-def (name/from-string "invalidCheckedBundle") [] type-expr type-expr)]
-    (with-redefs [parser/parse-ndjson-string
+    ;; load-init! parses the bundled export from its decompressing stream
+    (with-redefs [parser/parse-ndjson-file
                   (fn [_] (assoc (parser/mk-parser-state) :decls [invalid]))]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Replay stopped on error"
                             (a/load-init! :verify? true))))
