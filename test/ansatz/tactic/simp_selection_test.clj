@@ -50,6 +50,8 @@
 (deftest equations-belong-to-their-declaration
   (doseq [n ["selected-inner" "selected-rec"]]
     (let [owner (name/from-string n)]
+      ;; selected-inner's equations are realized on request (Lean getEqnsFor?)
+      (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) n)
       (is (seq (eqns/eqns-for (a/env) owner)))
       (is (every? #(= owner (name/name-prefix %)) (eqns/eqns-for (a/env) owner)))))
   (let [nil-list (e/app (e/const' (name/from-string "List.nil") [lvl/zero]) (c "Nat"))]

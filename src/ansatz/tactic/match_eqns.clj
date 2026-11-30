@@ -16,7 +16,6 @@
             [ansatz.eqns :as eqns]
             [ansatz.matchers :as mtch]
             [ansatz.state :as state]
-            [ansatz.simp-sources :as simp-sources]
             [ansatz.tactic.proof :as proof]
             [ansatz.tactic.basic :as basic]
             [ansatz.tactic.extract :as extract]))
@@ -539,14 +538,10 @@
                                        (throw ex))
                                      [env names])))))
                         [env []] congr-results)]
-                 ;; Make the equations available to simp by default (the matcher reduces in each
-                 ;; split branch via eqᵢ — Lean's simpMatchTargetCore; we route it through simp's set).
-            (let [env (reduce (fn [env {:keys [name]}]
-                                (-> env
-                                    (env/update-extension :simp-lemmas #{} conj name)
-                                    (simp-sources/mark-local-registration name)))
-                              env results)
-                  names (mapv (comp name/from-string :name) results)
+            ;; The equations are not simp lemmas: simp rewrites a matcher application with them
+            ;; through simpMatchCore (Lean Simp/Rewrite.lean simpMatch), in order, whenever they
+            ;; are in the env.
+            (let [names (mapv (comp name/from-string :name) results)
                   env (eqns/register-eqn-thms env match-name names [])]
               (env/update-extension env :match-eqns {} assoc match-name
                                     {:eqn-names (mapv :name results)

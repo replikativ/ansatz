@@ -11,7 +11,15 @@
             [ansatz.kernel.name :as name]
             [ansatz.meta.constructions.util :as u]
             [ansatz.tactic.match-eqns :as match-eqns]
+            [ansatz.eqns :as eqns]
+            [ansatz.elab.eqns :as elab-eqns]
             [ansatz.conformance-support :as cs]))
+
+(defn- realize!
+  "Realize definition `n`'s equations into the session env: a non-recursive definition's
+   equations are created on request (Lean Meta/Eqns.lean getEqnsFor?), not by addDecl."
+  [n]
+  (swap! a/ansatz-env elab-eqns/realize-eqns (str n)))
 
 ;; Lean reference: src/Lean/Elab/Tactic/{Induction,Simp,Decide}.lean,
 ;; evalInductionCore/evalCasesCore, evalSimp, evalDecideCore.
@@ -112,10 +120,13 @@
                    (a/define-verified nm '[x :- Nat, y :- Nat] ret
                      (list 'if '(Nat.ble x y) branch branch)))]
       (is (= {:errors []} (:equation-generation (meta result))))
+      (realize! nm)
       (is (some? (env/lookup (a/env) (name/from-string (str nm ".eq_1")))))
       (is (nil? (env/lookup (a/env) (name/from-string (str nm ".eq_2"))))))))
 
 (deftest equation-generation-failure-is-reported
+  ;; A non-recursive definition's equations are realized on request; a failure is registered
+  ;; as the definition's equation error, which get-eqns-for? reports (Lean: getEqnsFor? throws).
   (a/load-init!)
   (doseq [[nm params body suffix]
           [['warnPeak '[xs :- (List Nat)] '(match xs nil 0 (cons h t) h) ".eq_1"]
@@ -124,24 +135,23 @@
                      true (fn [z :- Nat] (+ z 1))) x) ".eq_1"]]]
     (let [check env/check-constant
           lemma (str nm suffix)
-          result (atom nil)
-          warning (java.io.StringWriter.)]
-      (binding [a/*verbose* false *err* warning]
-        (with-redefs [env/check-constant
-                      (fn [env ci]
-                        (if (= lemma (str (.name ci)))
-                          (throw (ex-info "injected equation rejection" {:test true}))
-                          (check env ci)))]
-          (reset! result (a/define-verified nm params 'Nat body))))
-      (let [errors (:errors (:equation-generation (meta @result)))]
+          result (binding [a/*verbose* false] (a/define-verified nm params 'Nat body))]
+      (is (= {:errors []} (:equation-generation (meta result))) "nothing is generated at definition")
+      (with-redefs [env/check-constant
+                    (fn [env ci]
+                      (if (= lemma (str (.name ci)))
+                        (throw (ex-info "injected equation rejection" {:test true}))
+                        (check env ci)))]
+        (realize! nm))
+      (let [errors (eqns/errors-for (a/env) (str nm))]
         (is (= 1 (count errors)))
-        (is (instance? clojure.lang.ExceptionInfo (first errors)))
-        (is (= lemma (:lemma (ex-data (first errors)))))
-        (is (= "injected equation rejection" (some-> (first errors) ex-cause ex-message))))
-      (is (.contains (str warning) lemma))
-      (is (.contains (str warning) "injected equation rejection")))))
+        (is (= lemma (:lemma (first errors))))
+        (is (re-find #"injected equation rejection" (str (:message (first errors))))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"equation generation errors"
+                            (eqns/get-eqns-for? (a/env) (str nm)))))))
 
 (defn- checked-equation [lemma]
+  (realize! (subs lemma 0 (.lastIndexOf ^String lemma ".")))
   (let [ci (env/lookup (a/env) (name/from-string lemma))]
     (is (some? ci) (str lemma " installed"))
     (when ci
@@ -212,8 +222,11 @@
           matcher (str nm ".match_1")
           recursor (if (= nm 'regrRec) "Nat.rec" "List.rec")]
       (is (= {:errors []} (:equation-generation (meta result))))
+      ;; Lean Elab/PreDefinition/Eqns.lean mkEqns: a non-recursive definition's unfold
+      ;; equation is split at its match on `xs` (eq_1 for [], eq_2 for h :: t)
       (checked-equation (str nm ".eq_1"))
-      (is (nil? (env/lookup (a/env) (name/from-string (str nm ".eq_2")))))
+      (checked-equation (str nm ".eq_2"))
+      (is (nil? (env/lookup (a/env) (name/from-string (str nm ".eq_3")))))
       (is (some? (env/lookup (a/env) (name/from-string matcher))))
       (is (= 2 (count (:eqn-names (match-eqns/get-equations-for matcher)))))
       (is (contains? (u/fold-constants conj #{} (.value (env/lookup (a/env) (name/from-string (str nm)))))

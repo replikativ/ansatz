@@ -282,11 +282,15 @@
       (a/define-verified 'iv-id '[x :- Nat] 'Nat 'x)
       (is (nil? (eqns/eqns-for before "iv-app")) "the inventory is persistent")
       (is (= ["iv-app.eq_1" "iv-app.eq_2"] (mapv name/->string (eqns/eqns-for (a/env) 'iv-app))))
+      (is (nil? (eqns/eqns-for (a/env) "iv-choose")) "realized on request (Lean getEqnsFor?)")
+      (doseq [d ["iv-choose" "iv-id"]] (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) d))
       (is (= ["iv-id.eq_1"] (mapv name/->string (eqns/eqns-for (a/env) 'iv-id))))
       (let [names (mapv name/->string (eqns/eqns-for (a/env) "iv-choose"))]
-        ;; Lean's default nonrecursive Eqns.getEqnsFor? installs one unfold equation;
-        ;; equations for its matcher are generated separately on demand.
-        (is (= ["iv-choose.eq_1"] names))
+        ;; Lean v4.36 Elab/PreDefinition/Eqns.lean getEqnsFor? (backward.eqns.nonrecursive):
+        ;; a non-recursive definition's unfold equation is split at its match on `xs`
+        ;; (ivChoose.eq_1 : ∀ b, ivChoose [] b = 0, eq_2 for h :: tail); the matcher keeps its
+        ;; own inventory.
+        (is (= ["iv-choose.eq_1" "iv-choose.eq_2"] names))
         (let [matcher "iv-choose.match_1"
               eqs (:eqn-names (match-eqns/get-equations-for matcher))]
           (is (= 2 (count eqs)))
@@ -317,7 +321,9 @@
                         (throw (ex-info "injected equation admission failure" {:kind :test-failure}))
                         (check environment ci)))]
         (a/define-verified 'iv-failed '[xs :- (List Nat)] 'Nat
-          '(match xs nil 0 (cons h t) h)))
+          '(match xs nil 0 (cons h t) h))
+        ;; realized on request (Lean getEqnsFor?); the failure is registered then
+        (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) "iv-failed"))
       (is (empty? (eqns/eqns-for (a/env) "iv-failed")))
       (is (= "iv-failed.eq_1" (:lemma (first (eqns/errors-for (a/env) "iv-failed")))))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"equation generation errors"

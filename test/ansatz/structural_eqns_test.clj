@@ -10,6 +10,8 @@
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.tc :as tc]
+            [ansatz.surface.pp :as pp]
+            [ansatz.elab.eqns :as elab-eqns]
             [ansatz.elab.structural-eqns :as structural-eqns]))
 
 (defn- with-env [f]
@@ -80,3 +82,77 @@
           (eval '(ansatz.core/theorem seqv-len-nil [α :- Type] (= Nat (seqv-len α 0 (SeqV.nil α)) 0)
                                       (simp [seqv-len]))))
         (is (some? (ci "seqv-len-nil")))))))
+
+;; ── Non-recursive definitions (Lean Elab/PreDefinition/Eqns.lean getEqnsFor? → mkEqns declName #[];
+;; Lean pair: test/lean/nonrec_equations.lean) ────────────────────────────────────────────────────
+
+(defn- nonrec-eqns
+  "Definition `n`'s equations, realized into the session env (Lean getEqnsFor?)."
+  [n]
+  (swap! a/ansatz-env elab-eqns/realize-eqns n)
+  (mapv (fn [q] [(str q) (pp/pp (.type (env/lookup (a/env) q)))])
+        (eqns/get-eqns-for? (a/env) (name/from-string n))))
+
+(deftest nonrec-definitions-split-at-their-matchers
+  (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+    (eval '(ansatz.core/defn nr-ff [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
+    (eval '(ansatz.core/defn nr-ov [m :- Nat, n :- Nat] Nat (match [m n] [0 _] 0 [_ 0] 1 [a b] (+ a b))))
+    (eval '(ansatz.core/defn nr-two [l :- (List Nat), b :- Nat] Nat (match l (List.nil) b (List.cons y _) (+ y b))))
+    (eval '(ansatz.core/inductive NrT [] (a [n Nat]) (b)))
+    (eval '(ansatz.core/defn nr-me [t :- NrT] Nat (match t (NrT.a n) n _ 0)))
+    (eval '(ansatz.core/defn nr-nm [m :- Nat, b :- Bool] Nat (match [m b] [0 true] 1 [0 false] 2 [_ _] 3)))
+    (eval '(ansatz.core/defn nr-nd [x :- Nat] Nat (match (+ x 1) 0 1 _ 2)))
+    (eval '(ansatz.core/defn nr-plain [x :- Nat] Nat (+ x 1))))
+  (testing "as in Lean (addDecl creates no equation), nothing is generated at definition time"
+    (is (nil? (ci "nr-ff.eq_1")))
+    (is (nil? (eqns/get-eqns-for? (a/env) (name/from-string "nr-ff"))))
+    (is (nil? (ci "nr-ff.match_1.eq_3")) "nor the matcher's conditional equations"))
+  (testing "overlapping literal patterns: the catch-all carries one hypothesis per earlier arm"
+    (is (= [["nr-ff.eq_1" "@Eq.{1} Nat (nr-ff 0) 1"]
+            ["nr-ff.eq_2" "@Eq.{1} Nat (nr-ff 1) 2"]
+            ["nr-ff.eq_3" (str "∀ (n : Nat), ∀ (b : @Eq.{1} Nat n 0 → False), ∀ (c : @Eq.{1} Nat n 1 → False), "
+                               "@Eq.{1} Nat (nr-ff n) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) n 10)")]]
+           (nonrec-eqns "nr-ff"))))
+  (testing "two discriminants: simpH substitutes the earlier arm's pattern variables away"
+    (is (= [["nr-ov.eq_1" "∀ (n : Nat), @Eq.{1} Nat (nr-ov 0 n) 0"]
+            ["nr-ov.eq_2" "∀ (m : Nat), ∀ (b : @Eq.{1} Nat m 0 → False), @Eq.{1} Nat (nr-ov m 0) 1"]
+            ["nr-ov.eq_3" (str "∀ (m : Nat), ∀ (n : Nat), ∀ (c : @Eq.{1} Nat m 0 → False), ∀ (d : @Eq.{1} Nat n 0 → False), "
+                               "@Eq.{1} Nat (nr-ov m n) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) m n)")]]
+           (nonrec-eqns "nr-ov")))
+    (is (= (str "∀ (m : Nat), ∀ (b : Bool), ∀ (c : ∀ (c : @Eq.{1} Nat m 0), @Eq.{1} Bool b Bool.true → False), "
+                "∀ (d : ∀ (d : @Eq.{1} Nat m 0), @Eq.{1} Bool b Bool.false → False), @Eq.{1} Nat (nr-nm m b) 3")
+           (second (nth (nonrec-eqns "nr-nm") 2)))))
+  (testing "a parameter independent of the discriminant stays in front of the pattern's fields"
+    (is (= "∀ (b : Nat), ∀ (y : Nat), ∀ (_ : List Nat), @Eq.{1} Nat (nr-two (List.cons Nat y _) b) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) y b)"
+           (second (second (nonrec-eqns "nr-two"))))))
+  (testing "an earlier arm with fields: its hypothesis quantifies them"
+    (is (= "∀ (t : NrT), ∀ (b : ∀ (x : Nat), @Eq.{1} NrT t (NrT.a x) → False), @Eq.{1} Nat (nr-me t) 0"
+           (second (second (nonrec-eqns "nr-me"))))))
+  (testing "no matcher on a variable: the single unfold equation"
+    (is (= ["nr-nd.eq_1"] (mapv first (nonrec-eqns "nr-nd"))))
+    (is (= [["nr-plain.eq_1" "∀ (x : Nat), @Eq.{1} Nat (nr-plain x) (HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) x 1)"]]
+           (nonrec-eqns "nr-plain"))))
+  (testing "every equation is a kernel-checked theorem"
+    (doseq [f ["nr-ff" "nr-ov" "nr-two" "nr-me" "nr-nm"]
+            [n] (nonrec-eqns f)]
+      (is (env/verifies? (a/env) (.type (ci n)) (.value (ci n))) n))))
+
+(deftest nonrec-equations-are-realized-into-the-proof-env
+  ;; Lean getEqnsFor?/realizeConst: the first request builds the equations; here the proof's env
+  ;; receives them and the session env only with the admitted proof.
+  (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+    (eval '(ansatz.core/defn nr-lz [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
+    (is (nil? (ci "nr-lz.eq_3")))
+    (let [failed (try (eval '(ansatz.core/theorem nr-lz-fails [x :- Nat] (= Nat (nr-lz x) 0) (simp [nr-lz])))
+                      false (catch Exception _ true))]
+      (is failed)
+      (is (nil? (ci "nr-lz.eq_3")) "a failed proof leaves the session env unchanged"))
+    (eval '(ansatz.core/theorem nr-lz-catchall [x :- Nat, h0 :- (Not (= Nat x 0)), h1 :- (Not (= Nat x 1))]
+                                (= Nat (nr-lz x) (+ x 10)) (rw [(nr-lz.eq_3 x h0 h1)])))
+    (is (some? (ci "nr-lz-catchall")))
+    (is (some? (ci "nr-lz.eq_3")) "the equations reach the session env with the proof")
+    (is (= ["nr-lz.eq_1" "nr-lz.eq_2" "nr-lz.eq_3"]
+           (mapv str (eqns/get-eqns-for? (a/env) (name/from-string "nr-lz")))))
+    (testing "realized once: a second request changes nothing"
+      (let [before (a/env)]
+        (is (identical? before (elab-eqns/realize-eqns before "nr-lz")))))))

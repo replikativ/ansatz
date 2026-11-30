@@ -3,9 +3,12 @@
    Split source matchers into leaf equation types before proving the equations."
   (:require [ansatz.kernel.expr :as e]
             [ansatz.kernel.env :as env]
+            [ansatz.eqns :as inventory]
             [ansatz.kernel.name :as name]
             [ansatz.meta.constructions.util :as u]
-            [ansatz.meta.match.matcher-app :as matcher-app]))
+            [ansatz.meta.fvar-subst :as subst]
+            [ansatz.meta.match.matcher-app :as matcher-app]
+            [ansatz.meta.match.matcher-info :as mi]))
 
 (def ^:dynamic *max-rec-depth* 512)
 
@@ -100,3 +103,335 @@
                                 (.ctors ind)))))
                     [{:lhs lhs :rhs rhs :binders binders}]))))]
     (go lhs rhs binders 0)))
+
+;; ── Non-recursive definitions: Lean Elab/PreDefinition/Eqns.lean getEqnsFor? → mkEqns declName #[]
+;; (backward.eqns.nonrecursive, default true, v4.36.0). The unfold equation `f xs = body` is split
+;; at every matcher with a free-variable discriminant (findMatchToSplit? with empty declNames),
+;; through the matcher's splitter (Meta/Tactic/Split.lean applyMatchSplitter: each alternative
+;; brings its fields and its overlap hypotheses, Meta/Match/MatchEqs.lean; substDiscrEqs replaces
+;; the discriminant by the pattern), and the matcher application is rewritten with its equation
+;; `m.eq_i` (Split.lean simpMatchTargetCore). Each leaf is saved (saveEqn) as `f.eq_<i>`.
+
+(defn- expand-rhs
+  "Lean Eqns.lean expand: zeta-reduce `let`s and drop metadata at the head of the RHS."
+  [x]
+  (loop [x x]
+    (case (e/tag x)
+      :let (recur (e/instantiate1 (e/let-body x) (e/let-value x)))
+      :mdata (recur (e/mdata-expr x))
+      x)))
+
+(defn- fvar-id-set [x]
+  (let [ids (volatile! #{})]
+    (subst/map-expr-fvars (fn [id] (vswap! ids conj id) (e/fvar id)) x)
+    @ids))
+
+(defn- replace-subterm
+  "Every occurrence of the closed term `target` in `x` replaced by `repl`."
+  [x target repl]
+  (if (= x target)
+    repl
+    (case (e/tag x)
+      :app (let [f (replace-subterm (e/app-fn x) target repl)
+                 a (replace-subterm (e/app-arg x) target repl)]
+             (if (and (identical? f (e/app-fn x)) (identical? a (e/app-arg x))) x (e/app f a)))
+      :lam (e/lam (e/lam-name x) (replace-subterm (e/lam-type x) target repl)
+                  (replace-subterm (e/lam-body x) target repl) (e/lam-info x))
+      :forall (e/forall' (e/forall-name x) (replace-subterm (e/forall-type x) target repl)
+                         (replace-subterm (e/forall-body x) target repl) (e/forall-info x))
+      :let (e/update-let x (replace-subterm (e/let-type x) target repl)
+                         (replace-subterm (e/let-value x) target repl)
+                         (replace-subterm (e/let-body x) target repl))
+      :proj (e/proj (e/proj-type-name x) (e/proj-idx x) (replace-subterm (e/proj-struct x) target repl))
+      :mdata (e/mdata (e/mdata-data x) (replace-subterm (e/mdata-expr x) target repl))
+      x)))
+
+(defn- head-beta [x]
+  (let [[f args] (e/get-app-fn-args x)]
+    (if (and (e/lam? f) (seq args)) (u/beta f args) x)))
+
+(defn- open-binders
+  "Open the leading Pi-binders of `t`, instantiating the first ones with `actuals` (nil = a
+   fresh local with the binder's name). Returns [opened-locals body]."
+  [ctx t actuals]
+  (reduce (fn [[locals t] a]
+            (let [t (u/whnf ctx t)
+                  _ (when-not (e/forall? t)
+                      (throw (ex-info "nonrec equations: binder expected" {:type t})))
+                  x (or a (u/local-decl ctx (e/forall-name t) (e/forall-type t) (e/forall-info t)))]
+              [(cond-> locals (nil? a) (conj x)) (e/instantiate1 (e/forall-body t) x)]))
+          [[] t] actuals))
+
+(defn- open-arrows
+  "Open every remaining Pi-binder of `t` before its conclusion as a fresh local."
+  [ctx t]
+  (loop [t t locals []]
+    (if (e/forall? t)
+      (let [x (u/local-decl ctx (e/forall-name t) (e/forall-type t) (e/forall-info t))]
+        (recur (e/instantiate1 (e/forall-body t) x) (conj locals x)))
+      [locals t])))
+
+(defn- alternative
+  "Alternative `i` of the matcher application `m`: its fields, overlap hypotheses, discriminant
+   patterns, the RHS the application reduces to, and the proof of that equation (nil when it is
+   definitional: an alternative without overlap hypotheses reduces by iota). Overlapping
+   alternatives use the matcher's equation `m.eq_i` (MatchEqs.lean, the splitter's overlap
+   hypotheses), realized into the context's env."
+  [ctx {:keys [matcher-name matcher-levels params motive alternatives matcher-info]} i]
+  (let [{:keys [num-fields unit-thunk]} (nth (:alts matcher-info) i)
+        n-fields (if unit-thunk 0 num-fields)
+        overlapping? (seq (mi/overlaps-overlapping (:overlaps matcher-info) i))]
+    (if-not overlapping?
+      (let [ci (env/lookup! (:env @ctx) matcher-name)
+            t (e/instantiate-level-params (.type ci) (zipmap (vec (.levelParams ci)) matcher-levels))
+            n-discrs (:num-discrs matcher-info)
+            [_ t] (open-binders ctx t (concat params [motive] (repeat n-discrs nil)))
+            [_ t] (open-binders ctx t (take i alternatives))
+            alt-type (e/forall-type (u/whnf ctx t))
+            [fields concl] (open-binders ctx alt-type (repeat (if unit-thunk 1 n-fields) nil))
+            fields (if unit-thunk [] fields)
+            unit (e/const' (name/from-string "Unit.unit") [])]
+        {:fields fields :guards []
+         :patterns (vec (e/get-app-args concl))
+         :rhs (u/beta (nth alternatives i) (if unit-thunk [unit] fields))
+         :proof nil})
+      (let [realize (requiring-resolve 'ansatz.tactic.match-eqns/realize-equations)
+            env' (realize (:env @ctx) (name/->string matcher-name))
+            _ (u/set-env! ctx env')
+            eq-name (name/from-string (nth (get-in (env/get-extension env' :match-eqns {})
+                                                   [(name/->string matcher-name) :eqn-names])
+                                           i))
+            eq-ci (env/lookup! env' eq-name)
+            t (e/instantiate-level-params (.type eq-ci) (zipmap (vec (.levelParams eq-ci)) matcher-levels))
+            [_ t] (open-binders ctx t (concat params [motive]))
+            [fields t] (open-binders ctx t (repeat n-fields nil))
+            [_ t] (open-binders ctx t alternatives)
+            [guards concl] (open-arrows ctx t)
+            [_ eq-args] (e/get-app-fn-args concl)
+            [_ lhs-args] (e/get-app-fn-args (nth eq-args 1))
+            np (count params)]
+        {:fields fields :guards guards
+         :patterns (subvec (vec lhs-args) (inc np) (+ 1 np (:num-discrs matcher-info)))
+         :rhs (head-beta (nth eq-args 2))
+         :proof (u/app (e/const' eq-name matcher-levels)
+                       (concat params [motive] fields alternatives guards))}))))
+
+(defn- rebind
+  "Apply the discriminant substitution `sigma` to the leaf's binders: Lean substDiscrEqs/substCore
+   keeps the binders independent of an eliminated discriminant in place, after them the new
+   fields and overlap hypotheses, and reintroduces the dependents last. A binder whose type
+   changes is replaced by a fresh local of the substituted type. Returns [binders sigma']."
+  [ctx binders fields guards sigma]
+  (let [eliminated (set (keys sigma))
+        kept (vec (remove #(contains? eliminated (e/fvar-id %)) binders))
+        depends? (fn [deps x] (some deps (fvar-id-set (:type (u/decl ctx x)))))
+        [independent dependent]
+        (reduce (fn [[ind dep deps] x]
+                  (if (depends? deps x)
+                    [ind (conj dep x) (conj deps (e/fvar-id x))]
+                    [(conj ind x) dep deps]))
+                [[] [] eliminated] kept)
+        fields (vec (remove #(contains? eliminated (e/fvar-id %)) fields))]
+    (reduce (fn [[out sigma] x]
+              (let [d (u/decl ctx x)
+                    type (subst/apply sigma (:type d))]
+                (if (= type (:type d))
+                  [(conj out x) sigma]
+                  (let [x' (u/local-decl-preserving-name ctx d type)]
+                    [(conj out x') (assoc sigma (e/fvar-id x) x')]))))
+            [[] sigma] (concat independent fields guards dependent))))
+
+(defn- split-alternative
+  "One subgoal of Split.splitMatch for alternative `i`, or nil when its discriminants cannot be
+   substituted (Lean would generalize them; such a matcher is left unsplit)."
+  [ctx {:keys [lhs rhs binders steps]} matcher i]
+  (let [{:keys [fields guards patterns] alt-rhs :rhs proof :proof} (alternative ctx matcher i)
+        field-ids (set (map e/fvar-id fields))
+        binder-ids (set (map e/fvar-id binders))
+        ;; Cases.unifyEqs on `discr = pattern`: a pattern variable is the discriminant itself;
+        ;; otherwise the discriminant is replaced by the pattern
+        sigma (reduce (fn [sigma [d p]]
+                        (let [p (subst/apply sigma p)]
+                          (cond
+                            (nil? sigma) nil
+                            (not (and (e/fvar? d) (contains? binder-ids (e/fvar-id d))
+                                      (not (contains? sigma (e/fvar-id d))))) nil
+                            (and (e/fvar? p) (contains? field-ids (e/fvar-id p))
+                                 (not (contains? sigma (e/fvar-id p))))
+                            (assoc sigma (e/fvar-id p) d)
+                            (contains? (fvar-id-set p) (e/fvar-id d)) nil
+                            :else (assoc sigma (e/fvar-id d) p))))
+                      {} (map vector (:discrs matcher) patterns))]
+    (when sigma
+      (let [[binders sigma] (rebind ctx binders fields guards sigma)
+            s #(subst/apply sigma %)
+            app (s (u/app (e/const' (:matcher-name matcher) (:matcher-levels matcher))
+                          (concat (:params matcher) [(:motive matcher)] (:discrs matcher)
+                                  (:alternatives matcher))))
+            before (s rhs)
+            after (s alt-rhs)
+            ;; an over-applied matcher: its extra arguments are applied to the alternative's
+            ;; RHS and beta-reduced, as the rewritten target is (instantiateMVars/headBeta)
+            extra (mapv s (:remaining matcher))
+            rhs' (replace-subterm before (u/app app extra) (head-beta (u/app after extra)))]
+        (when (not= rhs' before)
+          {:lhs (s lhs) :rhs rhs' :binders binders :split? true
+           :steps (cond-> (mapv (fn [step] (update-vals step s)) steps)
+                    proof (conj {:app app :to after :proof (s proof) :before before}))})))))
+
+(defn- nonrec-eqn-leaves
+  "Lean mkEqnTypes with empty declNames: expandRHS?, simpMatch? on constructor discriminants,
+   splitMatch? at the first matcher with a free-variable discriminant, saveEqn at the leaves."
+  [ctx leaf]
+  (letfn [(go [leaf depth]
+              (check-depth! depth)
+              (let [leaf (update leaf :rhs #(simp-match ctx (expand-rhs %) 0))]
+                (loop [exceptions #{}]
+                  (if-let [matcher (find-match-to-split? (:env @ctx) (:rhs leaf) [] exceptions)]
+                    (let [alts (try (mapv #(split-alternative ctx leaf matcher %)
+                                          (range (mi/num-alts (:matcher-info matcher))))
+                                    (catch clojure.lang.ExceptionInfo _ nil))]
+                      (if (and (seq alts) (every? some? alts))
+                        (into [] (mapcat #(go % (inc depth))) alts)
+                        (recur (conj exceptions (matcher-app/to-expr matcher)))))
+                    [leaf]))))]
+    (go leaf 0)))
+
+(defn- leaf-theorem
+  "saveEqn's statement `∀ binders, lhs = rhs` and its proof: `lhs` unfolds definitionally to the
+   original body; each matcher rewrite contributes `congrArg (fun z => C[z]) (m.eq_i …)`."
+  [ctx {:keys [lhs rhs binders steps]}]
+  (let [alpha (u/infer-type ctx lhs)
+        level (u/get-level ctx alpha)
+        trans (fn [proof {:keys [app to before]} h]
+                (let [z (u/local-decl ctx "z" (u/infer-type ctx app))
+                      motive (u/mk-lambda-fvars ctx [z] (replace-subterm before app z))
+                      za (u/infer-type ctx app)
+                      congr (u/app (u/const' "congrArg" [(u/get-level ctx za) level])
+                                   [za alpha app to motive h])]
+                  (u/app (u/const' "Eq.trans" [level])
+                         [alpha lhs before (replace-subterm before app to) proof congr])))
+        proof (reduce (fn [p step] (trans p step (:proof step)))
+                      (u/mk-eq-refl ctx lhs) steps)]
+    {:type (u/mk-forall-fvars ctx binders (u/app (u/const' "Eq" [level]) [alpha lhs rhs]))
+     :value (u/mk-lambda-fvars ctx binders proof)}))
+
+(defn nonrec-equations
+  "Lean getEqnsFor? for a non-recursive definition `fn-name` with value `value`
+   (Elab/PreDefinition/Eqns.lean mkEqns declName #[]): `f.eq_1 … f.eq_n`, one per leaf of
+   splitting the unfold equation at its matchers. Returns {:env :names}, or nil when no matcher
+   splits (the caller keeps the single unfold equation `f.eq_1`). Each theorem is kernel-checked."
+  [environment fn-name value]
+  (let [ctx (u/context environment)
+        arity (loop [v value n 0] (if (e/lam? v) (recur (e/lam-body v) (inc n)) n))
+        [xs body] (matcher-app/lambda-telescope ctx value arity)
+        fconst (e/const' (name/from-string (str fn-name)) [])
+        leaves (nonrec-eqn-leaves ctx {:lhs (u/app fconst xs) :rhs body :binders xs :steps []})]
+    (when (some :split? leaves)
+      (reduce (fn [{:keys [env names]} [i leaf]]
+                (u/set-env! ctx env)
+                (let [{:keys [type value]} (leaf-theorem ctx leaf)
+                      eq-name (name/from-string (str fn-name ".eq_" (inc i)))]
+                  {:env (env/check-constant env (env/mk-thm eq-name [] type value))
+                   :names (conj names eq-name)}))
+              {:env (:env @ctx) :names []}
+              (map-indexed vector leaves)))))
+
+;; ── Lazy realization (Lean Meta/Eqns.lean getEqnsFor?/alreadyGenerated?, realizeConst) ─────────
+;; A non-recursive definition's equations are reserved names: addDecl creates none, and the first
+;; request (simp [f], rw [f], grind [f], a use of `f.eq_<i>`) generates and registers them. Here
+;; the request realizes them into the env it is given (the proof's), purely; they reach the
+;; session env with the proof that uses them.
+
+(defn mark-lazy-eqns
+  "`env` recording that definition `n`'s equations are realized on request."
+  [env n]
+  (env/update-extension env :lazy-eqns #{} conj (name/->string (if (instance? ansatz.kernel.Name n) n (name/from-string (str n))))))
+
+(defn lazy-eqns?
+  [env n]
+  (contains? (env/get-extension env :lazy-eqns #{})
+             (name/->string (if (instance? ansatz.kernel.Name n) n (name/from-string (str n))))))
+
+(defn- unfold-equation
+  "Lean mkSimpleEqThm / mkEqns without a split: `f.eq_1 : ∀ xs, f xs = body`, by reflexivity."
+  [environment fn-name value]
+  (let [ctx (u/context environment)
+        arity (loop [v value n 0] (if (e/lam? v) (recur (e/lam-body v) (inc n)) n))
+        [xs body] (matcher-app/lambda-telescope ctx value arity)
+        lhs (u/app (e/const' (name/from-string (str fn-name)) []) xs)
+        alpha (u/infer-type ctx lhs)
+        level (u/get-level ctx alpha)
+        eq-name (name/from-string (str fn-name ".eq_1"))]
+    {:env (env/check-constant environment
+                              (env/mk-thm eq-name []
+                                          (u/mk-forall-fvars ctx xs (u/app (u/const' "Eq" [level]) [alpha lhs body]))
+                                          (u/mk-lambda-fvars ctx xs (u/mk-eq-refl ctx lhs))))
+     :names [eq-name]}))
+
+(defn realize-eqns*
+  "Realize definition `n`'s equations into `environment` (Lean getEqnsFor?): nothing when they are
+   already registered or present (alreadyGenerated?: sequential `n.eq_1`, `n.eq_2`, …) or when `n`
+   is not a lazily realized definition; otherwise the split equations (nonrec-equations) or, with
+   no matcher to split, the unfold equation, registered as its inventory. Returns
+   {:env env' :added [names of the declarations added]}. A generation failure is registered as
+   the definition's equation error (get-eqns-for? reports it), as at definition time."
+  [environment n]
+  (let [nm (if (instance? ansatz.kernel.Name n) n (name/from-string (str n)))]
+    (cond
+      (not (lazy-eqns? environment nm)) {:env environment :added []}
+      (some? (inventory/eqns-for environment nm)) {:env environment :added []}
+      :else
+      (if-let [existing (inventory/already-generated? environment nm)]
+        {:env (inventory/register-eqn-thms environment nm existing []) :added []}
+        (let [ci (env/lookup! environment nm)
+              value (.value ^ansatz.kernel.ConstantInfo ci)
+              matchers-before (env/get-extension environment :match-eqns {})
+              fn-name (name/->string nm)
+              result (try (or (nonrec-equations environment fn-name value)
+                              (unfold-equation environment fn-name value))
+                          (catch Exception _
+                            (try (unfold-equation environment fn-name value)
+                                 (catch Exception ex2 {:error (ex-info (str "Equation generation failed for "
+                                                                            (name/->string nm) ".eq_1: " (ex-message ex2))
+                                                                       {:kind :equation-generation-error
+                                                                        :lemma (str (name/->string nm) ".eq_1")}
+                                                                       ex2)}))))]
+          (if-let [err (:error result)]
+            {:env (inventory/register-eqn-thms environment nm [] [err]) :added []}
+            (let [env' (:env result)
+                  matchers (remove #(contains? matchers-before (key %)) (env/get-extension env' :match-eqns {}))
+                  matcher-decls (mapcat (fn [[_ {:keys [eqn-names splitter-name congr-eqn-names]}]]
+                                          (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names)))
+                                        matchers)]
+              {:env (inventory/register-eqn-thms env' nm (:names result) [])
+               :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
+                                   (concat matcher-decls (:names result))))})))))))
+
+(defn realize-eqns
+  "`environment` with definition `n`'s equations realized (realize-eqns*)."
+  [environment n]
+  (:env (realize-eqns* environment n)))
+
+(defn realize-requested
+  "The proof state `ps` with the equations requested by `names` realized into its env: each name
+   that is a lazily realized definition (Lean getEqnsFor?, e.g. a simp argument) or an equation
+   `f.eq_<i>` of one (Lean's reserved-name action). The new declarations go to `:realized-decls`,
+   so a matcher split restarting from the session env carries them over."
+  [ps names]
+  (let [lazy (env/get-extension (:env ps) :lazy-eqns #{})]
+    (if (empty? lazy)
+      ps
+      (reduce (fn [ps n]
+                (let [{env' :env added :added} (realize-eqns* (:env ps) n)]
+                  (if (identical? env' (:env ps))
+                    ps
+                    (-> ps (assoc :env env') (update :realized-decls (fnil into []) added)))))
+              ps
+              (distinct (keep (fn [n]
+                                (let [n (str n)]
+                                  (if (contains? lazy n)
+                                    n
+                                    (when-let [[_ base] (re-matches #"(.+)\.eq_\d+" n)]
+                                      (when (contains? lazy base) base)))))
+                              names))))))

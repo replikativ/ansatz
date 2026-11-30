@@ -915,6 +915,8 @@
         '(match-as l (TRBTree Nat) (TRBTree Nat)
                    (leaf (TRBTree.node Nat (TRBColor.black) (TRBTree.leaf Nat) v r))
                    (node [lc ll lk lr] (TRBTree.node Nat (TRBColor.black) l v r))))
+      ;; a non-recursive definition's equations are realized on request (Lean getEqnsFor?)
+      (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) "ex-balance1b")
       ;; Verify: eq_1 should have balance1 leaf v r on LHS
       (let [ci (env/lookup (a/env) (name/from-string "ex-balance1b.eq_1"))
             ^ansatz.kernel.TypeChecker tc (ansatz.kernel.TypeChecker. (a/env))]
