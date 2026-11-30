@@ -344,11 +344,11 @@
 (def ^:private unmodelled-macros
   "Core macros whose expansion is state, laziness or host interop the model leaves to later
    steps: no claim."
-  '#{with-redefs-fn doseq for dotimes lazy-seq delay future
+  '#{with-redefs-fn dotimes delay future
      defmacro defmulti defmethod defprotocol defrecord deftype reify extend-type extend-protocol
      ns in-ns import require use refer locking time with-out-str with-open io! sync dosync
      defonce definterface proxy gen-class memfn assert swap-vals! with-local-vars
-     with-bindings with-in-str with-precision lazy-cat})
+     with-bindings with-in-str with-precision})
 
 (defn- patterned? [bv] (and (vector? bv) (some #(not (symbol? %)) (take-nth 2 bv))))
 
@@ -360,6 +360,13 @@
 (def ^:private vswap-head (gensym "cljcore-vswap__"))
 (def ^:private case-head (gensym "cljcore-case__"))
 (def ^:private prim-head (gensym "cljcore-prim__"))
+(def ^:private observe-head (gensym "cljcore-observe__"))
+
+(defn observe-form
+  "The probe value of `form` observed as the harness realizes it (the prelude's
+   clojure.core/observe, S4b §10.5), a front-end form no program can write."
+  [form]
+  (list observe-head form))
 
 (defn- prim-form [op & args] (list* prim-head op args))
 
@@ -435,8 +442,153 @@
 ;   Derived from clojure/core.clj (Clojure 1.12.0).
 ;
 ;   Applies to the `loop` branch of expand-1 below, which follows the expansion of the
-;   clojure.core/loop macro, and to desugar-fn above, which follows the parameter
-;   destructuring of clojure.core/fn (maybe-destructured).
+;   clojure.core/loop macro, to desugar-fn above, which follows the parameter
+;   destructuring of clojure.core/fn (maybe-destructured), and to expand-for and
+;   expand-doseq below, the expansions of clojure.core/for and clojure.core/doseq.
+;
+;   S4b (doc/clj-core-design.md §10.4): `for` and `doseq` expand as clojure.core 1.12.0's macros
+;   do, with their chunked branches; their interop becomes the model's chunk primitives:
+;   (.nth c i) is (nth c i), (int x) is x, unchecked-inc is inc, and for's chunk buffer is a
+;   vector the inner-most loop accumulates (chunk-append, then chunk: (prim chunkOf b)), with a
+;   flag for a :while that stopped it.
+
+(defn- for-err [form & msg] (reject-shared! (apply str msg) form))
+
+(defn expand-for
+  "clojure.core/for's expansion (1.12.0), as above."
+  [form]
+  (let [[_ seq-exprs body-expr & more] form]
+    (when-not (and (vector? seq-exprs) (even? (count seq-exprs)) (empty? more))
+      (reject-shared! "for requires a vector with an even number of forms and one body" form))
+    (let [to-groups (fn [seq-exprs]
+                      (reduce (fn [groups [k v]]
+                                (if (keyword? k)
+                                  (conj (pop groups) (conj (peek groups) [k v]))
+                                  (conj groups [k v])))
+                              [] (partition 2 seq-exprs)))
+          emit-bind (fn emit-bind [[[bind expr & mod-pairs]
+                                    & [[_ next-expr] :as next-groups]]]
+                      (let [giter (gensym "iter__")
+                            gxs (gensym "s__")
+                            do-mod (fn do-mod [[[k v :as pair] & etc]]
+                                     (cond
+                                       (= k :let) `(let ~v ~(do-mod etc))
+                                       (= k :while) `(when ~v ~(do-mod etc))
+                                       (= k :when) `(if ~v
+                                                      ~(do-mod etc)
+                                                      (recur (rest ~gxs)))
+                                       (keyword? k) (for-err form "Invalid 'for' keyword " k)
+                                       next-groups
+                                       (let [iterys (gensym "iterys__") fs (gensym "fs__")]
+                                         `(let [~iterys ~(emit-bind next-groups)
+                                                ~fs (seq (~iterys ~next-expr))]
+                                            (if ~fs
+                                              (concat ~fs (~giter (rest ~gxs)))
+                                              (recur (rest ~gxs)))))
+                                       :else `(cons ~body-expr
+                                                    (~giter (rest ~gxs)))))]
+                        (if next-groups
+                          ;; not the inner-most loop
+                          `(fn ~giter [~gxs]
+                             (lazy-seq
+                              (loop [~gxs ~gxs]
+                                (when-first [~bind ~gxs]
+                                  ~(do-mod mod-pairs)))))
+                          ;; inner-most loop: the chunk buffer is the accumulated vector gb; the loop
+                          ;; gives [continue? gb] (false: a :while stopped it)
+                          (let [gi (gensym "i__")
+                                gb (gensym "b__")
+                                c (gensym "c__")
+                                size (gensym "size__")
+                                r (gensym "r__")
+                                do-cmod (fn do-cmod [[[k v :as pair] & etc]]
+                                          (cond
+                                            (= k :let) `(let ~v ~(do-cmod etc))
+                                            (= k :while) `(if ~v ~(do-cmod etc) [false ~gb])
+                                            (= k :when) `(if ~v
+                                                           ~(do-cmod etc)
+                                                           (recur (inc ~gi) ~gb))
+                                            (keyword? k) (for-err form "Invalid 'for' keyword " k)
+                                            :else
+                                            `(recur (inc ~gi) (conj ~gb ~body-expr))))]
+                            `(fn ~giter [~gxs]
+                               (lazy-seq
+                                (loop [~gxs ~gxs]
+                                  (when-let [~gxs (seq ~gxs)]
+                                    (if (chunked-seq? ~gxs)
+                                      (let [~c (chunk-first ~gxs)
+                                            ~size (count ~c)
+                                            ~r (loop [~gi 0 ~gb []]
+                                                 (if (< ~gi ~size)
+                                                   (let [~bind (nth ~c ~gi)]
+                                                     ~(do-cmod mod-pairs))
+                                                   [true ~gb]))]
+                                        (if (nth ~r 0)
+                                          (chunk-cons
+                                           ~(prim-form :chunkOf `(nth ~r 1))
+                                           (~giter (chunk-rest ~gxs)))
+                                          (chunk-cons ~(prim-form :chunkOf `(nth ~r 1)) nil)))
+                                      (let [~bind (first ~gxs)]
+                                        ~(do-mod mod-pairs)))))))))))
+          iter (gensym "iter__")]
+      `(let [~iter ~(emit-bind (to-groups seq-exprs))]
+         (~iter ~(second seq-exprs))))))
+
+(defn expand-doseq
+  "clojure.core/doseq's expansion (1.12.0), as above."
+  [form]
+  (let [[_ seq-exprs & body] form]
+    (when-not (and (vector? seq-exprs) (even? (count seq-exprs)))
+      (reject-shared! "doseq requires a vector with an even number of forms" form))
+    (let [step (fn step [recform exprs]
+                 (if-not exprs
+                   [true `(do ~@body)]
+                   (let [k (first exprs)
+                         v (second exprs)]
+                     (if (keyword? k)
+                       (let [steppair (step recform (nnext exprs))
+                             needrec (steppair 0)
+                             subform (steppair 1)]
+                         (cond
+                           (= k :let) [needrec `(let ~v ~subform)]
+                           (= k :while) [false `(when ~v
+                                                  ~subform
+                                                  ~@(when needrec [recform]))]
+                           (= k :when) [false `(if ~v
+                                                 (do
+                                                   ~subform
+                                                   ~@(when needrec [recform]))
+                                                 ~recform)]
+                           :else (for-err form "Invalid 'doseq' keyword " k)))
+                       (let [seq- (gensym "seq_")
+                             chunk- (gensym "chunk_")
+                             count- (gensym "count_")
+                             i- (gensym "i_")
+                             c (gensym "c_")
+                             recform `(recur (next ~seq-) nil 0 0)
+                             steppair (step recform (nnext exprs))
+                             needrec (steppair 0)
+                             subform (steppair 1)
+                             recform-chunk
+                             `(recur ~seq- ~chunk- ~count- (inc ~i-))
+                             steppair-chunk (step recform-chunk (nnext exprs))
+                             subform-chunk (steppair-chunk 1)]
+                         [true
+                          `(loop [~seq- (seq ~v), ~chunk- nil,
+                                  ~count- 0, ~i- 0]
+                             (if (< ~i- ~count-)
+                               (let [~k (nth ~chunk- ~i-)]
+                                 ~subform-chunk
+                                 ~@(when needrec [recform-chunk]))
+                               (when-let [~seq- (seq ~seq-)]
+                                 (if (chunked-seq? ~seq-)
+                                   (let [~c (chunk-first ~seq-)]
+                                     (recur (chunk-rest ~seq-) ~c
+                                            (count ~c) 0))
+                                   (let [~k (first ~seq-)]
+                                     ~subform
+                                     ~@(when needrec [recform]))))))])))))]
+      (nth (step nil (seq seq-exprs)) 1))))
 (defn expand-1
   "One expansion step of a form whose head is a macro (or nil when it is not a macro call)."
   [env form]
@@ -469,6 +621,11 @@
           (= vname 'with-redefs) (list* with-redefs-head (rest form))
           (= vname 'vswap!) (list* vswap-head (rest form))
           (= vname 'case) (list* case-head (rest form))
+          ;; S4b: (lazy-seq body…) is the primitive lazySeq on (fn* [] body…) (§10.2); for and doseq
+          ;; expand as above
+          (= vname 'lazy-seq) (prim-form :lazySeq (list* 'fn* [] (rest form)))
+          (= vname 'for) (expand-for form)
+          (= vname 'doseq) (expand-doseq form)
           ;; an expansion to nil or false ((cond), (or), (and false)) is that constant, not
           ;; "no expansion"
           :else (let [x (binding [*ns* (the-ns-obj env)] (macroexpand-1 form))]
@@ -823,7 +980,7 @@
     num {1 :num} boolean {1 :boolean} count {1 :count} identical? {2 :identical}
     nth {2 :nth 3 :nth3} get {2 :get 3 :get3}
     max {2 :max2 :fold :max2} min {2 :min2 :fold :min2} / {2 :div :fold :div} abs {1 :abs}
-    compare {2 :compare} quot {2 :quot} rem {2 :rem}})
+    compare {2 :compare} quot {2 :quot} rem {2 :rem} reduced? {1 :reducedQ}})
 
 (defn- inline-call
   "The term of a core call where the var's :inline applies at this arity, nil where it does not
@@ -989,6 +1146,7 @@
         (= head 'prim*) (tr-prim* env form)
         (= head 'quiet*) (tr-quiet* env form)
         (= head prim-head) (prim (prim-op (second form)) (map #(tr-form (non-tail env) %) (nnext form)))
+        (= head observe-head) (app (glob (name-units "clojure.core" "observe")) [(tr-form (non-tail env) (second form))])
         (= head binding-head) (tr-binding env form)
         (= head with-redefs-head) (tr-with-redefs env form)
         (= head vswap-head) (tr-vswap env form)
