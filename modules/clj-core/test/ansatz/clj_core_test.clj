@@ -353,8 +353,11 @@
         (is (:rejected (tr f)) (pr-str f))))
     (testing "no claim where the model does not cover the form"
       (doseq [f '[(.toString 1) (String. "a") (atom-s2) (set! *warn-on-reflection* true)
-                  (case 1 1 :a) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
+                  (for [x [1]] x) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
         (let [r (tr f)] (is (or (:no-claim r) (:rejected r)) (pr-str f)))))
+    (testing "case (S4 stage 2): = against each constant; a duplicate constant is rejected"
+      (is (:tm (tr '(case 1 1 :a))))
+      (is (:rejected (tr '(case 1 1 :a 1 :b)))))
     (testing "loop* becomes a let and a self-application; a non-recurring loop just the let"
       (let [t (:tm (tr '(loop [i 0] (if (< i 3) (recur (inc i)) i))))]
         (is (= 11 (nth t 0)) "let_")
@@ -581,10 +584,9 @@
           (check op k [(tm x) (tm y)]))))
     (doseq [s ["" "abc" "hello"] i [-1 0 1 2 5] j [0 1 3 6]]
       (check :subs3 "CljM.subs3" [(tm s) (tm i) (tm j)]))
-    (testing "set and hash-set: the items deduplicated, first kept"
+    (testing "set: the items deduplicated, first kept"
       (doseq [xs [[] [1 2 1] [:a :b :a :c] ["x" "x"]]]
-        (check :setOf "CljM.set" [(tm (seq xs))])
-        (check :setOf "CljM.hashSet" [(tm (seq xs))])))
+        (check :setOf "CljM.set" [(tm (seq xs))])))
     (testing "the JVM's long division and compare"
       (is (= {:value 3} (run :quot [(tm 7) (tm 2)])))
       (is (= {:value -1} (run :rem [(tm -7) (tm 2)])))

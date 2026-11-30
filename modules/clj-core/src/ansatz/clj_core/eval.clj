@@ -25,6 +25,7 @@
    `CljCore.runC` unfolded, so a long run needs no stack depth from the compiled structural
    recursion; modules/clj-core/test/ansatz/clj_core_test.clj checks that the two agree."
   (:require [ansatz.core :as a]
+            [ansatz.codegen.lean-runtime :as rt]
             [ansatz.clj-core :as cc]
             [ansatz.clj-core.embed :as emb]
             [ansatz.clj-core.front :as front]
@@ -229,6 +230,12 @@
 
 (defn units->str "A string from UTF-16 code units." [us] (String. (char-array (map char us))))
 
+(defn- ns-str
+  "The namespace of a keyword or symbol atom: nil for none; some units, an empty namespace boxed
+   by codegen (`some []` is a SomeBox around the empty list)."
+  [o]
+  (when (some? o) (units->str (rt/some-val o))))
+
 (defn- decode-atom [x]
   (case (long (nth x 0))
     0 nil
@@ -238,8 +245,8 @@
     4 (Double/longBitsToDouble (.longValue (biginteger (nth x 1))))
     5 (char (nth x 1))
     6 (units->str (nth x 1))
-    7 (keyword (some-> (nth x 1) units->str) (units->str (nth x 2)))
-    8 (symbol (some-> (nth x 1) units->str) (units->str (nth x 2)))))
+    7 (keyword (ns-str (nth x 1)) (units->str (nth x 2)))
+    8 (symbol (ns-str (nth x 1)) (units->str (nth x 2)))))
 
 (defn- var-value [units]
   (let [[ns nm] (.split ^String (units->str units) "/" 2)]
