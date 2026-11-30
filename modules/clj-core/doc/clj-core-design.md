@@ -244,7 +244,8 @@ Excluded from v1:
 hosts:
 
 - numbers, `=`, `compare`, type tests;
-- `count nth get assoc dissoc conj contains? seq first rest next cons`;
+- `count nth get assoc dissoc conj contains? seq first rest next cons empty`;
+- map entries: `key val find map-entry?` (S4);
 - the collection constructors;
 - `str`, `subs`, `name`, `namespace`, `keyword`, `symbol`;
 - `hash` (later);
@@ -279,7 +280,8 @@ variadic arithmetic and comparison, `map`, `filter`, `reduce`, `into`, `update`,
   - So does a read that a later realization could see differently: a cell's value, a thread
     binding, the root of a var outside clojure.core (a lazy seq realized after an
     `alter-var-root` sees the new root on every host).
-  - A pure, terminating realization gives exactly the lazy result.
+  - A pure, terminating realization gives exactly the lazy result, a `lazy` sequence (§3.2): its
+    items are known, the cells that realizing it builds are the host's (S4).
 - Anything whose meaning depends on *when* realization happens gets no claim:
   - which `try` catches the error (M0 `:lazyex/*`);
   - chunked effect counts (M0 `:chunk/*`).
@@ -635,7 +637,8 @@ minimum of 3 runs, all 23 constructors of §3.3):
 
 ;; Iteration order: insertion (lists, vectors, seqs, array maps) or hashed (the oracle's, §3.5)
 (a/inductive CljCore.Ord [] (ins) (hashed))
-(a/inductive CljCore.Kind [] (list) (vec) (seq [o Ord]) (set))      ; maps are `hmap`, below
+(a/inductive CljCore.Kind [] (list) (vec) (seq [o Ord]) (set)       ; maps are `hmap`, below
+  (lazy) (cons [t Kind]) (realized))                                ; S4: the kinds of sequences
 
 (a/inductive CljCore.ErrKind []
   (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported)
@@ -644,6 +647,22 @@ minimum of 3 runs, all 23 constructors of §3.3):
 ;; catch selectors: Throwable/:default, Exception (not Error kinds), ExceptionInfo, one built-in kind
 (a/inductive CljCore.Sel [] (all) (exception) (exInfo) (kind [k ErrKind]))
 ```
+
+**Sequences (S4).** A sequence that is not a list has one of four kinds, told apart by what
+`rest`, `seq` and `list?` give on it. The items are flat in all of them; the kind says what the
+host object is.
+
+| Kind | Host object | `rest` | `seq`, `next` (`seq` of `rest`) | `list?` |
+|---|---|---|---|---|
+| `seq o` | a collection's seq (`ChunkedSeq`, `IndexedSeq`, a map's seq), a rest argument | `seq` (`()` after the last, CljM decides) | itself | false |
+| `lazy` | `LazySeq` of a library function (`map`, `filter`) | `lazy` | the realized cells: `seq` on the JVM, `realized` on the js hosts | false |
+| `cons t` | a `Cons` cell (`cons`, `conj` onto a seq) on a tail of kind `t` | the tail: kind `t` | itself | JVM false, js true (`IList`) |
+| `realized` | the cells a lazy seq's body built on the js hosts: `Cons` (an `IList`) for an unchunked source, `ChunkedCons` for a chunked one | `realized` | itself | no claim |
+
+Without `cons t` a `Cons` cell built on a list was a seq whose rest was a seq too; every host gives
+the list (`(rest (cons 1 '(2)))`). `realized` is no claim wherever it is observed (`list?`, and as
+a result value), since which cells cljs builds depends on chunking, which v1 does not model
+(§1.6).
 
 **Doubles are bit patterns.**
 
@@ -672,7 +691,7 @@ The mutual-records variant (M), as S1b implements it (`resources/ansatz/clj_core
   (lit    [a Atom])                          ; scalar datum
   (coll   [k Kind] [items (List Tm)])        ; list, vector, seq, set
   (hmap   [o Ord] [es (List Entry)])         ; map: insertion-ordered (array map) or hashed
-  (ent    [e Entry])                         ; a map entry as a value (a 2-vector)
+  (ent    [e Entry])                         ; a map entry as a value (CljM's vment, D15)
   (fnv    [id Nat] [self Bool] [ars (List Arity)])  ; fn*; id = identity stamp (0 = unstamped)
   (grp    [id Nat] [fs (List (List Arity))] [i Nat]) ; member i of a letfn* group (a value)
   (vref   [g (List Nat)])                    ; #'g
@@ -784,18 +803,20 @@ Four normalizations connect them:
      | chains | lists |
      | `vstr`/`vkw`/`vsym` | encoded to UTF-16 with the namespace split off |
 
-   - **Map entries.** A map entry is its own value in `Tm`, `ent e`, and iterating a map at the
-     term level yields entries: `seq`, `first`, `rest`, `next` and `cons` onto any map (array or
-     hashed) never go through CljM, so `(first {:a 1})` is `ent`. CljM has no map-entry value
-     yet, so `πM (ent e)` is the two-element vector, and `ιM` never yields `ent`. That is sound
-     because no CljM operation CljCore reaches can tell an entry from a two-element vector: the
-     primitive table calls CljM only for arithmetic and comparison, `=`, `conj`, `get`, `assoc`,
-     `nth`, `seq`, `first`, `rest`, `next`, `cons`, `str`, `range`, the type tests (`vector?` is true and
-     `map?` false for both) and the literal checks, and on every host an entry behaves as that
-     vector under them (`conj`/`assoc` on an entry give a vector). The operations that do tell
-     them apart, `key`, `val`, `find`, `map-entry?`, `empty`, are not in the table; S4 adds them
-     on `ent` at the term level, and a CljM map-entry value (with `ιM`/`πM` mapping it to `ent`)
-     is a follow-up that changes `ansatz.clj-model`.
+   - **Map entries** (D15, Q14 resolved in S4). A map entry is its own value in both universes:
+     `ent e` in `Tm`, `vment k v` in `CljM.V` (its 16th constructor). `ιM (vment k v)` is
+     `ent (Entry.mk (ιM k) (ιM v))`, `πM (ent e)` is `vment` of the converted parts, and `wfM`
+     admits `vment` in value position; the round trip `πM ∘ ιM` covers it (`piM_iotaM_all`
+     gained the case). Iterating a map yields entries in both: CljCore at the term level (`seq`,
+     `first`, `rest`, `next` and `cons` onto any map never go through CljM), CljM in
+     `CljM.entriesC`. Every CljM operation that does not name `vment` treats it as the vector
+     `[k v]` (the match generator `vm` gives it the `vvec` arm), which is what every host does:
+     an entry is a 2-vector to `=`, `conj`, `assoc` (both give a vector), `nth`, `get`, `count`,
+     invocation and the type tests. The operations that tell them apart are `key`, `val`,
+     `map-entry?`, `find` (which gives an entry) and `empty` (nil for an entry). They are CljM
+     operations (`CljM.key`, `CljM.val`, `CljM.mapEntryQ`, `CljM.findV`, `CljM.empty`) and
+     CljCore primitives on terms (an entry may hold a closure), the latter tested against the
+     former on closure-free inputs. At the `Value` boundary an entry is the 2-vector.
 
    - λK's data enters through a separate `ιK : Datum → Tm`, which belongs to the bridge in
      klara-lk (§4.2).
@@ -1562,10 +1583,56 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
   probes 2, 4, 5, 6 and 16, added in S3), `16-review`, `20-data-equality`,
   `50-dispatch-state-errors` and `90-followups`.
 
-**Every step's gate** includes the review probes (`corpus/16-review.cljc`: no `model-bug` on any
-profile), and every primitive `prims.edn` re-implements on terms is tested against its CljM
-original on closure-free inputs, since such copies can drop CljM's guards (as `itemAt`, `getVec`,
-`assocVec` and `nthTm` dropped the int-range guard).
+**S4, stage 1 as built** (map entries and the contract corpora; resources
+`ansatz/clj_core/{types,embed,eval,prims,prelude}.edn`, `ansatz.clj-core.front`, CljM in
+`src/ansatz/clj_model.clj` and `clj_model/colls.clj`; probes `corpus/21-entries-seqs.cljc`):
+
+- **Map entries** (D15, Q14). CljM has a map-entry value, `vment k v` (§3.4); `ιM`/`πM` map it to
+  and from `ent`, and the round trip covers it. CljCore's prelude gains `key`, `val`, `find`,
+  `map-entry?` and `empty`, primitives on terms tested against `CljM.key`, `CljM.val`,
+  `CljM.findV`, `CljM.mapEntryQ` and `CljM.empty`. `find` gives the stored key's entry, on every
+  host (`RT.find`, cljs `IFind`); on a set or a string it throws on the JVM and gives nil on cljs
+  (no claim). `count` of an entry is 2. `keys`/`vals` read entries with `key`/`val` and give a
+  seq (a `KeySeq`), not a lazy seq.
+- **Sequence kinds** (§3.2): `Kind` gains `lazy`, `cons t` and `realized`. `cons` and `conj` onto
+  a seq build `cons t` on both tables (the js table's `asList` is gone), `map`/`filter` give
+  `lazy`, and `seq`/`next` (`seq` of `rest`) realize a lazy seq: `seq` on the JVM, `realized` on
+  the js hosts. This fixes wrong claims no corpus had shown: before, `(rest (cons 1 '(2)))` was a
+  seq on every profile (every host gives the list), and `(rest (cons 1 [2 3]))` a list on the js
+  profiles (cljs gives an `IndexedSeq`). `decode` takes the profile (`ev/*host*`): a Cons cell
+  is a list on the js hosts; a hash-ordered seq or realized cells have no claimed value.
+- **Small sets on the js hosts.** cljs and nbb back a set of at most 8 elements with an array map,
+  so it iterates in insertion order, and `conj` appends. The S3 model claimed the stored order of
+  a literal, which is the JVM reader's (cljs agrees, nbb's reader keeps the source order). Now a
+  js profile iterates a small set in the order of its items, and builds every set literal or
+  constant of 2+ elements in the oracle's order (`litPerm`, front end `js-set-lit`).
+- **Wrong claims on the contract corpora** (`80-contract-model`, `81-contract-dsl`), now in the
+  model corpus. Before (profiles jvm112, bb, js, nbb): 24, 0, 9, 10 on the CljM corpus and 40, 0,
+  5, 5 on the DSL corpus; after: 0 on all. The causes:
+  - the front end took a macro that expands to nil or false (`(cond)`, `(or)`, `(and false)`)
+    for no macro call, and rejected every `cond` ("Can't take value of a macro"): 64 on jvm112;
+  - `(- 0)` and `(* 0 -7)` are -0, a double, on JS: no claim on the js profiles (their tower has
+    no integer -0; 8 per js profile);
+  - `seq`/`next` of `(map inc [0 1])` and `conj` onto it are `Cons` cells on cljs (an `IList`):
+    the sequence kinds above (5 per js profile);
+  - `nth` on a set throws on cljs whatever the index; the JVM gives a negative index's default:
+    no claim on the js profiles for `nth` of a set, a map or a scalar (1 per js profile);
+  - the small-set order (1 on nbb).
+- **Coverage.** With the hosts re-run (`results/results.edn`, 3838 probes), the model corpus
+  (`tools/clj-hosts/model-corpus.edn`, 3642 probes) has 0 `model-bug` and 0 `unresolved` on all
+  four profiles. The contract corpora are claimed at 52 %, 52 %, 42 %, 42 % (CljM's, 2033
+  instances) and 82 %, 81 %, 79 %, 79 % (the DSL's, 1033), for jvm112, bb, js, nbb; no section
+  of the S2/S3 corpus lost an agreement.
+- **The gate in CI.** The module test `clj-core-model-corpus-gate` runs the model corpus on the
+  four profiles against the committed host claims, with the runner's oracle search, and fails
+  on any `model-bug` (the verdict rule is `clj-hosts.verdict`, which `bb cljcore-compare` uses
+  too).
+
+**Every step's gate** includes the model corpus (`tools/clj-hosts/model-corpus.edn`: no
+`model-bug` on any profile; since S4 the module test checks it in CI), with the review probes
+(`corpus/16-review.cljc`) and the contract corpora, and every primitive `prims.edn` re-implements
+on terms is tested against its CljM original on closure-free inputs, since such copies can drop
+CljM's guards (as `itemAt`, `getVec`, `assocVec` and `nthTm` dropped the int-range guard).
 
 Besides S6 and S7, M2 holds, in the order of §5.4:
 
@@ -1634,11 +1701,11 @@ Laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of sco
 | D12 | CljCore programs are a fragment decided by the front end: primitive type hints, `^:const` and computed metadata are outside it (no claim); corners at the syntactic edge are excluded there, not guarded in the evaluator | §1.1 |
 | D13 | Hash order is a position per key; a hashed collection iterates in its insertion order stably sorted by them (collision groups keep insertion order) | §3.5 |
 | D14 | A host run that hits a resource limit, even a caught one, is outside the claim; the theorems carry it as a hypothesis | §3.7, §7.2 |
-| D15 | Map entries are `ent` values wherever CljCore iterates a map; a CljM map-entry value (and `ιM`/`πM` for it) is a follow-up, needed before S4 adds `key`/`val`/`find`/`map-entry?` | §3.4 |
+| D15 | Map entries are `ent` values wherever CljCore iterates a map, and `vment` in CljM (Q14, resolved in S4: a new `CljM.V` constructor, which every operation that does not name it treats as the vector `[k v]`); `ιM`/`πM` map one to the other | §3.4 |
 
 ### 9.2 Open
 
-The numbering is kept stable; Q6–Q9 moved to §9.1. The **Klara questions (Q1–Q5, Q11) block only
+The numbering is kept stable; Q6–Q9 and Q14 moved to §9.1. The **Klara questions (Q1–Q5, Q11) block only
 the bridge** (S6, S7 in M2), not M1a or M1b.
 
 - **Q1. Small-map order (Δ9).** Keep canonical order (congruence of `=`) or insertion order
@@ -1664,5 +1731,3 @@ the bridge** (S6, S7 in M2), not M1a or M1b.
     `15-evaluator` section "7.3 hash-order consistency" (done).
 - **Q13. The 1.13 array-map rule.** Model `Host.arrayMap` per operation (assoc, creation,
   transients), or keep a jvm113 profile at "no order claim for 9–64 entries" (§3.6)?
-- **Q14. A CljM map-entry value** (D15): a new `CljM.V` constructor with its operations and proof
-  cases, or a flag on the two-element vector?
