@@ -197,21 +197,34 @@
   (let [[ns nm] (.split ^String (units->str units) "/" 2)]
     (doto (clojure.lang.Var/create) (reset-meta! {:ns (symbol ns) :name (symbol nm)}))))
 
+(def ^:dynamic *host*
+  "The profile whose values `decode` builds (:jvm112 :bb :js :nbb): a Cons cell is a list on
+   the js hosts (cljs's Cons is an IList), a seq on the JVM."
+  :jvm112)
+
+(defn- js-host? [] (contains? #{:js :nbb} *host*))
+
 (defn decode
-  "The Clojure value a value term denotes: lists, vectors, seqs (a non-list seq), sets, maps
-   and map entries as themselves; a closure as a fn object (`:closure` on its metadata: its
-   identity stamp); a var as an unnamed Var carrying :ns and :name in its metadata. A heap cell
-   or an exception object inside a value has no claimed Clojure value (ex-info ::unclaimable)."
+  "The Clojure value a value term denotes, on the profile `*host*`: lists, vectors, seqs (a
+   non-list seq; a lazy seq; a Cons cell, a list on the js hosts), sets, maps and map entries as
+   themselves; a closure as a fn object (`:closure` on its metadata: its identity stamp); a var
+   as an unnamed Var carrying :ns and :name in its metadata. A heap cell, an exception object, a
+   hash-ordered seq or the realized cells of a lazy seq (js: list? unknown) inside a value have
+   no claimed Clojure value (ex-info ::unclaimable)."
   [t]
   (case (long (nth t 0))
     0 (decode-atom (nth t 1))
     1 (let [[_ k items] t
-            xs (mapv decode items)]
+            xs (mapv decode items)
+            a-seq (fn [] (if (seq xs) (seq xs) (lazy-seq nil)))]
         (case (long (if (sequential? k) (nth k 0) (or k 0)))
           0 (apply list xs)
           1 xs
-          2 (if (seq xs) (seq xs) (lazy-seq nil))
-          3 (set xs)))
+          2 (if (some? (nth k 1)) (unclaimable :hash-ordered-seq) (a-seq))
+          3 (set xs)
+          4 (a-seq)
+          5 (if (js-host?) (apply list xs) (a-seq))
+          6 (unclaimable :realized-lazy-seq)))
     2 (let [[_ _ es] t] (into {} (map (fn [e] [(decode (:k e)) (decode (:v e))])) es))
     3 (let [e (nth t 1)] (clojure.lang.MapEntry. (decode (:k e)) (decode (:v e))))
     4 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) 0]})

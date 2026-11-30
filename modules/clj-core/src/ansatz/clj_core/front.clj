@@ -107,6 +107,7 @@
 (defn lit [atom] [0 atom])
 (defn coll [k items] [1 k (tlist items)])
 (defn hmap [ord entries] [2 ord (tlist entries)])
+(defn ent [e] [3 e])
 (defn entry [k v] ((cc/record-ctor "CljCore.Entry") k v))
 (defn fnv [self? arities] [4 0 self? (tlist arities)])
 (defn arity [n rest? body] ((cc/record-ctor "CljCore.Arity") n rest? body))
@@ -208,14 +209,18 @@
 
 (defn- map-ord [n] (if (<= n 8) ord-ins ord-hashed))
 
+(declare js-set-lit)
+
 (defn const-tm
-  "The term of a datum (a quoted form, or an evaluated constant)."
+  "The term of a datum (a quoted form, or an evaluated constant). On the js hosts a set of 2+
+   elements is built in the oracle's order (js-set-lit), so the term may need evaluation."
   [env x]
   (cond
     (seq? x) (coll k-list (map #(const-tm env %) x))
-    (map-entry? x) (coll k-vec [(const-tm env (key x)) (const-tm env (val x))])
+    (map-entry? x) (ent (entry (const-tm env (key x)) (const-tm env (val x))))
     (vector? x) (coll k-vec (map #(const-tm env %) x))
     (map? x) (hmap (map-ord (count x)) (map (fn [[k v]] (entry (const-tm env k) (const-tm env v))) x))
+    (and (set? x) (js? env) (> (count x) 1)) (js-set-lit (map #(const-tm env %) x))
     (set? x) (coll k-set (map #(const-tm env %) x))
     (coll? x) (no-claim! "a constant collection of an unmodelled type" x)
     :else (lit (atom-tm env x))))
@@ -440,7 +445,10 @@
           (= vname 'binding) (list* binding-head (rest form))
           (= vname 'with-redefs) (list* with-redefs-head (rest form))
           (= vname 'vswap!) (list* vswap-head (rest form))
-          :else (binding [*ns* (the-ns-obj env)] (macroexpand-1 form)))))))
+          ;; an expansion to nil or false ((cond), (or), (and false)) is that constant, not
+          ;; "no expansion"
+          :else (let [x (binding [*ns* (the-ns-obj env)] (macroexpand-1 form))]
+                  (if x x (list 'quote x))))))))
 
 ;; ── The analysis ────────────────────────────────────────────────────────────────────────────
 
@@ -864,9 +872,18 @@
     (hmap ord-ins (map (fn [[k v]] (entry (const-tm env (unquote-const k)) (tr-form (non-tail env) v))) form))
     :else (prim (prim-op :mapLit) (mapcat (fn [[k v]] [(tr-form (non-tail env) k) (tr-form (non-tail env) v)]) form))))
 
+(defn- js-set-lit
+  "A set of 2+ element terms on the js hosts: cljs and nbb back a set of at most 8 elements with
+   an array map, so it iterates in insertion order, and a literal inserts its elements in the
+   reader's order, which differs between the hosts' readers (tools.reader gives the JVM's hash
+   order, edamame the source order): the oracle's (litPerm), for constant elements too."
+  [parts]
+  (lit-perm parts (fn [part] (prim (prim-op :setLit) (map part (range (count parts)))))))
+
 (defn- tr-set [env form]
   (check-fragment! form)
   (cond
+    (and (js? env) (> (count form) 1)) (js-set-lit (map #(tr-form (non-tail env) %) form))
     (constant-form? form) (const-tm env (unquote-const form))
     ;; the reader's set is a hash set: its elements are evaluated in its hash order
     (> (count (remove constant-form? form)) 1)

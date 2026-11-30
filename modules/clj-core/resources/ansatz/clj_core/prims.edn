@@ -19,7 +19,8 @@
 ;; - no claim for arithmetic and comparison with a double or BigInt operand (rounding is
 ;;   unspecified until an IEEE model lands; CljM folds a BigInt in long range into a long).
 ;; The js table (cljs/nbb) is the JVM table where both agree: safe integers only, no overflow,
-;; no strings as collections (cljs has no chars), and only the index and ex-info throws.
+;; no strings as collections (cljs has no chars), and only the index and ex-info throws; no
+;; -0 integers; a Cons cell is a list; the realized cells of a lazy seq have no known list?.
 
 ;; ---------------------------------------------------------------------------
 ;; CljM through the embedding
@@ -319,6 +320,7 @@
                          _ CljCore.PrimRes.noClaim)
     (CljCore.Tm.coll k ys) (CljCore.okLong (List.length CljCore.Tm ys))
     (CljCore.Tm.hmap o es) (CljCore.okLong (List.length CljCore.Entry es))
+    (CljCore.Tm.ent e) (CljCore.okLong 2)
     _ CljCore.PrimRes.noClaim))
 
 
@@ -329,25 +331,71 @@
                        (List.nil) (CljCore.PrimRes.ok CljCore.nilTm)
                        (List.cons y r) (CljCore.PrimRes.ok y))))
 
-;; the kind of a collection's rest: a list stays a list; a vector or seq becomes a seq
+;; ---------------------------------------------------------------------------
+;; The kinds of sequences (types.edn Kind): seq, lazy, cons t, realized. `rest` gives what the
+;; sequence was built on (a Cons cell its tail), `seq` and `next` (seq of rest) give the cells:
+;; a lazy seq's are a seq on the JVM and `realize` (the profile's) on the js hosts.
+
+;; the kind of a sequence's rest after its first item
 (a/defn CljCore.restKind [x :- CljCore.Tm] CljCore.Kind
   (match x
-    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.list) CljCore.Kind.list _ (CljCore.Kind.seq CljCore.Ord.ins))
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.list) CljCore.Kind.list
+                             (CljCore.Kind.lazy) CljCore.Kind.lazy
+                             (CljCore.Kind.cons t) t
+                             (CljCore.Kind.realized) CljCore.Kind.realized
+                             _ (CljCore.Kind.seq CljCore.Ord.ins))
     _ CljCore.Kind.list))
 
-(a/defn CljCore.nextTm [x :- CljCore.Tm] CljCore.PrimRes
+;; the kind of (seq x) for a non-empty x of kind k: a list, a Cons cell or realized cells are
+;; their own seq; a lazy seq realizes; a vector's (or a seq's) seq is a seq
+(a/defn CljCore.seqKind [realize :- CljCore.Kind, k :- CljCore.Kind] CljCore.Kind
+  (match k
+    (CljCore.Kind.list) CljCore.Kind.list
+    (CljCore.Kind.lazy) realize
+    (CljCore.Kind.cons t) (CljCore.Kind.cons t)
+    (CljCore.Kind.realized) CljCore.Kind.realized
+    _ (CljCore.Kind.seq CljCore.Ord.ins)))
+
+;; what a Cons cell built on c (not nil) has as its tail: c itself when it is a seq (ISeq: a
+;; list, seq, lazy seq or Cons), else (seq c), which is nil (rest gives ()) for an empty one
+(a/defn CljCore.tailKind [c :- CljCore.Tm] CljCore.Kind
+  (match c
+    (CljCore.Tm.coll k ys) (match ys
+                             (List.nil) (match k
+                                          (CljCore.Kind.lazy) CljCore.Kind.lazy
+                                          (CljCore.Kind.seq o) (CljCore.Kind.seq o)
+                                          (CljCore.Kind.realized) CljCore.Kind.realized
+                                          _ CljCore.Kind.list)
+                             (List.cons y r) (match k
+                                               (CljCore.Kind.vec) (CljCore.Kind.seq CljCore.Ord.ins)
+                                               (CljCore.Kind.set) (CljCore.Kind.seq CljCore.Ord.ins)
+                                               _ k))
+    _ CljCore.Kind.list))
+
+(a/defn CljCore.nextTmR [realize :- CljCore.Kind, x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
     (Option.none) (CljCore.lift1 CljM.next (CljCore.one x))
     (Option.some ys) (match ys
                        (List.nil) (CljCore.PrimRes.ok CljCore.nilTm)
                        (List.cons y r) (match r
                                          (List.nil) (CljCore.PrimRes.ok CljCore.nilTm)
-                                         (List.cons z r2) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.restKind x) r))))))
+                                         (List.cons z r2) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.seqKind realize (CljCore.restKind x)) r))))))
 
-;; rest: () when nothing is left after a list, vector or nil; after the last element of a seq
-;; (a lazy seq rests to an empty lazy seq, an array seq to ()) CljM decides
-(a/defn CljCore.isSeqKind [x :- CljCore.Tm] Bool
-  (match x (CljCore.Tm.coll k ys) (match k (CljCore.Kind.seq o) true _ false) _ false))
+(a/defn CljCore.nextTm [x :- CljCore.Tm] CljCore.PrimRes (CljCore.nextTmR (CljCore.Kind.seq CljCore.Ord.ins) x))
+
+;; rest: () when nothing is left after a list, vector or nil; after the last item of a Cons cell
+;; its (empty) tail, of a lazy seq an empty lazy seq; after the last element of another seq (an
+;; array seq rests to (), a range …) CljM decides
+(a/defn CljCore.restLast [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.cons t) (CljCore.PrimRes.ok (CljCore.Tm.coll t (List.nil CljCore.Tm)))
+                             (CljCore.Kind.lazy) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.lazy (List.nil CljCore.Tm)))
+                             (CljCore.Kind.realized) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.realized (List.nil CljCore.Tm)))
+                             (CljCore.Kind.seq o) (CljCore.lift1 CljM.rest (CljCore.one x))
+                             _ (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm))))
+    _ (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))))
 
 (a/defn CljCore.restTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
@@ -355,37 +403,42 @@
     (Option.some ys) (match ys
                        (List.nil) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))
                        (List.cons y r) (match r
-                                         (List.nil) (match (CljCore.isSeqKind x)
-                                                      true (CljCore.lift1 CljM.rest (CljCore.one x))
-                                                      false (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm))))
+                                         (List.nil) (CljCore.restLast x)
                                          (List.cons z r2) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.restKind x) r))))))
 
-;; seq: nil when empty; a list or seq is its own seq; a vector's seq is a seq
-(a/defn CljCore.seqOfTm [x :- CljCore.Tm] CljCore.PrimRes
+;; seq: nil when empty; a list, a Cons cell or realized cells are their own seq; a vector's seq is
+;; a seq; a lazy seq's are its realized cells
+(a/defn CljCore.seqOfTmR [realize :- CljCore.Kind, x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
     (Option.none) (CljCore.lift1 CljM.seq (CljCore.one x))
     (Option.some ys) (match ys
                        (List.nil) (CljCore.PrimRes.ok CljCore.nilTm)
-                       (List.cons y r) (match (CljCore.restKind x)
-                                         (CljCore.Kind.list) (match (CljCore.isNilTm x)
-                                                               true (CljCore.PrimRes.ok CljCore.nilTm)
-                                                               false (CljCore.PrimRes.ok x))
-                                         _ (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys))))))
+                       (List.cons y r) (match x
+                                         (CljCore.Tm.coll k zs) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.seqKind realize k) ys))
+                                         _ (CljCore.PrimRes.ok CljCore.nilTm)))))
 
-;; (cons x nil) is a list; (cons x coll) a seq
+(a/defn CljCore.seqOfTm [x :- CljCore.Tm] CljCore.PrimRes (CljCore.seqOfTmR (CljCore.Kind.seq CljCore.Ord.ins) x))
+
+;; (cons x nil) is a list; (cons x coll) a Cons cell on coll (RT.cons)
 (a/defn CljCore.consTm [x :- CljCore.Tm, c :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.isNilTm c)
     true (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (CljCore.one x)))
     false (match (CljCore.seqItems c)
             (Option.none) (CljCore.lift2v CljM.cons x c)
-            (Option.some ys) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) (List.cons CljCore.Tm x ys))))))
+            (Option.some ys) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cons (CljCore.tailKind c)) (List.cons CljCore.Tm x ys))))))
 
-;; conj: a vector appends, a list (or nil) prepends; maps and sets by CljM
+;; conj: a vector appends, a list (or nil) prepends, an insertion-ordered seq gets a Cons cell
+;; (ASeq.cons, LazySeq.cons); maps, sets and hash-ordered seqs by CljM
+(a/defn CljCore.conjSeq [ys :- (List CljCore.Tm), c :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
+  (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cons (CljCore.tailKind c)) (List.cons CljCore.Tm x ys))))
+
 (a/defn CljCore.conjKind [k :- CljCore.Kind, ys :- (List CljCore.Tm), c :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
   (match k
     (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.vec (List.append CljCore.Tm ys (CljCore.one x))))
     (CljCore.Kind.list) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.cons CljCore.Tm x ys)))
-    _ (CljCore.lift2v CljM.conj1 c x)))
+    (CljCore.Kind.seq o) (match o (CljCore.Ord.ins) (CljCore.conjSeq ys c x) (CljCore.Ord.hashed) (CljCore.lift2v CljM.conj1 c x))
+    (CljCore.Kind.set) (CljCore.lift2v CljM.conj1 c x)
+    _ (CljCore.conjSeq ys c x)))
 
 (a/defn CljCore.conjTm [c :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
   (match c
@@ -564,6 +617,61 @@
                        (Option.some c) (CljCore.res (CljM.str c)))))
 
 ;; ---------------------------------------------------------------------------
+;; Map entries (D15): `ent` is the map entry value, CljM's vment through the embedding. key and
+;; val of anything else throw on every host (no claim here); find gives the stored key's entry
+;; (RT.find, cljs IFind); empty of a map entry is nil, as of anything that is not a collection.
+
+(a/defn CljCore.keyTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x (CljCore.Tm.ent e) (CljCore.PrimRes.ok (CljCore.Entry.k e)) _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.valTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x (CljCore.Tm.ent e) (CljCore.PrimRes.ok (CljCore.Entry.v e)) _ CljCore.PrimRes.noClaim))
+
+(a/defn CljCore.mapEntryQTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x (CljCore.Tm.ent e) (CljCore.okBool true) _ (CljCore.predTm CljM.mapEntryQ x)))
+
+(a/defn CljCore.entOf [k :- CljCore.Tm, v :- CljCore.Tm] CljCore.PrimRes
+  (CljCore.PrimRes.ok (CljCore.Tm.ent (CljCore.Entry.mk k v))))
+
+;; on an array or hash map by a scalar key (the stored key is structurally the given one), on a
+;; vector by an int index; anything else by CljM
+(a/defn CljCore.findTm [m :- CljCore.Tm, k :- CljCore.Tm] CljCore.PrimRes
+  (match m
+    (CljCore.Tm.hmap o es) (match (CljCore.scalarOf k)
+                             (Option.none) (CljCore.lift2v CljM.findV m k)
+                             (Option.some x) (match (CljCore.findKey es x)
+                                               (Option.none) (CljCore.lift2v CljM.findV m k)
+                                               (Option.some r) (match r
+                                                                 (Option.none) (CljCore.PrimRes.ok CljCore.nilTm)
+                                                                 (Option.some v) (CljCore.entOf k v))))
+    (CljCore.Tm.coll c ys) (match c
+                             (CljCore.Kind.vec) (match (CljCore.intArg k)
+                                                  (Option.none) (CljCore.lift2v CljM.findV m k)
+                                                  (Option.some i) (match (CljCore.itemAt ys i)
+                                                                    (Option.some y) (CljCore.entOf k y)
+                                                                    (Option.none) (CljCore.PrimRes.ok CljCore.nilTm)))
+                             _ (CljCore.lift2v CljM.findV m k))
+    _ (match (CljCore.isNilTm m)
+        true (CljCore.PrimRes.ok CljCore.nilTm)
+        false (CljCore.lift2v CljM.findV m k))))
+
+;; the empty collection of a collection's kind (a sequence's is ()); nil for a map entry, a
+;; scalar, a function or a var
+(a/defn CljCore.emptyTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.vec (List.nil CljCore.Tm)))
+                             (CljCore.Kind.set) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.set (List.nil CljCore.Tm)))
+                             _ (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm))))
+    (CljCore.Tm.hmap o es) (CljCore.PrimRes.ok (CljCore.Tm.hmap CljCore.Ord.ins (List.nil CljCore.Entry)))
+    (CljCore.Tm.ent e) (CljCore.PrimRes.ok CljCore.nilTm)
+    (CljCore.Tm.lit a) (CljCore.PrimRes.ok CljCore.nilTm)
+    (CljCore.Tm.fnv id s ars) (CljCore.PrimRes.ok CljCore.nilTm)
+    (CljCore.Tm.grp id fs i) (CljCore.PrimRes.ok CljCore.nilTm)
+    (CljCore.Tm.vref g) (CljCore.PrimRes.ok CljCore.nilTm)
+    _ CljCore.PrimRes.noClaim))
+
+;; ---------------------------------------------------------------------------
 ;; Exceptions: (ex-info msg data cause) with a string (or nil) message, a map and an exception
 ;; (or nil) cause; ex-data/ex-message of a non-exception are nil; a built-in error's message is
 ;; not modelled.
@@ -698,6 +806,11 @@
     (CljCore.PrimOp.mapLit) (CljCore.mapLitTm xs)
     (CljCore.PrimOp.setLit) (CljCore.setLitTm xs)
     (CljCore.PrimOp.range) (CljCore.numOp (CljCore.lift3 CljM.range xs) xs)
+    (CljCore.PrimOp.key) (CljCore.on1 CljCore.keyTm xs)
+    (CljCore.PrimOp.val) (CljCore.on1 CljCore.valTm xs)
+    (CljCore.PrimOp.find) (CljCore.on2 CljCore.findTm xs)
+    (CljCore.PrimOp.mapEntryQ) (CljCore.on1 CljCore.mapEntryQTm xs)
+    (CljCore.PrimOp.empty) (CljCore.on1 CljCore.emptyTm xs)
     _ CljCore.PrimRes.noClaim))
 
 ;; ---------------------------------------------------------------------------
@@ -749,15 +862,44 @@
                                  _ CljCore.PrimRes.noClaim)
     (CljCore.PrimRes.noClaim) r))
 
-;; cljs's Cons is an IList: (list? (cons x s)) holds there (M0 :ev/recur-variadic-rest-as-seq)
-(a/defn CljCore.asList [r :- CljCore.PrimRes] CljCore.PrimRes
-  (match r
-    (CljCore.PrimRes.ok v) (match v
-                             (CljCore.Tm.coll k ys) (match k
-                                                      (CljCore.Kind.seq o) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list ys))
-                                                      _ r)
-                             _ r)
-    _ r))
+;; list? on the js hosts: a Cons cell is an IList there (M0 :ev/recur-variadic-rest-as-seq), and
+;; the realized cells of a lazy seq may be Cons cells or not (chunking): no claim
+(a/defn CljCore.listQJs [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k
+                             (CljCore.Kind.cons t) (CljCore.okBool true)
+                             (CljCore.Kind.realized) CljCore.PrimRes.noClaim
+                             _ (CljCore.predTm CljM.listQ x))
+    _ (CljCore.predTm CljM.listQ x)))
+
+;; nth on cljs throws for anything that is not indexed or a seq, whatever the index (the JVM
+;; gives a negative index's default first): only nil, sequential collections and map entries
+(a/defn CljCore.jsIndexed [xs :- (List CljCore.Tm)] Bool
+  (match xs
+    (List.nil) false
+    (List.cons x r) (match x
+                      (CljCore.Tm.coll k ys) (match k (CljCore.Kind.set) false _ true)
+                      (CljCore.Tm.ent e) true
+                      _ (CljCore.isNilTm x))))
+
+;; JS numbers are doubles: an integer product or negation that is zero with a negative sign is
+;; -0 there, which the js tower has no integer for (QUIRKS: -0 on the js hosts)
+(a/defn CljCore.isZeroLong [t :- CljCore.Tm] Bool
+  (match (CljCore.longArg t) (Option.none) false (Option.some i) (== i 0)))
+
+(a/defn CljCore.isNegLong [t :- CljCore.Tm] Bool
+  (match (CljCore.longArg t) (Option.none) false (Option.some i) (< i 0)))
+
+(a/defn CljCore.negZero [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] Bool
+  (match xs
+    (List.nil) false
+    (List.cons x r) (match op
+                      (CljCore.PrimOp.neg) (CljCore.isZeroLong x)
+                      (CljCore.PrimOp.mul) (match r
+                                             (List.nil) false
+                                             (List.cons y r2) (Bool.or (Bool.and (CljCore.isZeroLong x) (CljCore.isNegLong y))
+                                                                       (Bool.and (CljCore.isNegLong x) (CljCore.isZeroLong y))))
+                      _ false)))
 
 ;; keywords are not interned on cljs: (identical? :a :a) is false there (QUIRKS, :ident/*)
 (a/defn CljCore.isKwTm [t :- CljCore.Tm] Bool
@@ -768,9 +910,13 @@
 
 (a/defn CljCore.primsJsOn [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match op
-    (CljCore.PrimOp.cons) (CljCore.asList (CljCore.primsJvm op xs))
     (CljCore.PrimOp.identical) (match (CljCore.anyKw xs) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))
-    _ (CljCore.primsJvm op xs)))
+    (CljCore.PrimOp.listQ) (CljCore.on1 CljCore.listQJs xs)
+    (CljCore.PrimOp.seq) (CljCore.on1 (CljCore.seqOfTmR CljCore.Kind.realized) xs)
+    (CljCore.PrimOp.next) (CljCore.on1 (CljCore.nextTmR CljCore.Kind.realized) xs)
+    (CljCore.PrimOp.nth) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false CljCore.PrimRes.noClaim)
+    (CljCore.PrimOp.nth3) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false CljCore.PrimRes.noClaim)
+    _ (match (CljCore.negZero op xs) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))))
 
 (a/defn CljCore.primsJs [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match (Bool.and (CljCore.jsArgsOk xs) (Bool.not (CljCore.strAsColl op xs)))

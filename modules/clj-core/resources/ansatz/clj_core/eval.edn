@@ -380,13 +380,14 @@
   (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) (CljCore.hashSort orc xs)))
 
 ;; a set iterates in hash order on the JVM; cljs and nbb back a set of at most 8 elements with
-;; an array map (insertion order, which the reader's set literal does not keep): no order there
+;; an array map: insertion order, the order of its items (a literal inserts in the oracle's
+;; order there, front end js-set-lit)
 (a/defn CljCore.setHashed [H :- CljCore.Host, n :- Nat] Bool
   (match (CljCore.Host.tower H) (CljCore.Tower.jvm) true (CljCore.Tower.js) (Nat.blt 8 n)))
 
-;; a non-empty map or hashed set as the seq of its items in iteration order (an array map's
-;; insertion order, a hashed collection's hash order); a map's items are its entries, as their
-;; own values (`ent`), not through CljM, which has no map-entry value; anything else as it is
+;; a non-empty map or set as the seq of its items in iteration order (an array map's or a js
+;; set's insertion order, a hashed collection's hash order); a map's items are its entries, as
+;; their own values (`ent`); anything else as it is
 (a/defn CljCore.ordered [H :- CljCore.Host, orc :- CljCore.Oracle, t :- CljCore.Tm] CljCore.Tm
   (match t
     (CljCore.Tm.hmap o es) (match es
@@ -395,10 +396,12 @@
                                                (CljCore.Ord.ins) (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) (CljCore.entTms es))
                                                (CljCore.Ord.hashed) (CljCore.hashSeq orc (CljCore.entTms es))))
     (CljCore.Tm.coll k ys) (match k
-                             (CljCore.Kind.set) (match (Bool.and (Nat.blt 1 (List.length CljCore.Tm ys))
-                                                                 (CljCore.setHashed H (List.length CljCore.Tm ys)))
-                                                  true (CljCore.hashSeq orc ys)
-                                                  false t)
+                             (CljCore.Kind.set) (match ys
+                                                  (List.nil) t
+                                                  (List.cons y r) (match (Bool.and (Nat.blt 1 (List.length CljCore.Tm ys))
+                                                                                   (CljCore.setHashed H (List.length CljCore.Tm ys)))
+                                                                    true (CljCore.hashSeq orc ys)
+                                                                    false (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys)))
                              _ t)
     _ t))
 
@@ -771,14 +774,14 @@
                                              (Option.some p) (CljCore.Out.next a q (CljCore.Tm.lit (CljCore.Atom.bool (Prod.fst p)))))
                       _ (CljCore.Out.next a q (CljCore.Tm.lit (CljCore.Atom.bool false))))))
 
-;; (lazyOf v): a vector's items as a seq, () when empty (the eager result of a lazy library
-;; function, under quiet)
+;; (lazyOf v): a vector's items as a lazy seq (the eager result of a lazy library function,
+;; under quiet)
 (a/defn CljCore.lazyOfPrim [a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
   (match xs
     (List.nil) CljCore.Out.noClaim
     (List.cons x r) (match x
                       (CljCore.Tm.coll k ys) (match k
-                                               (CljCore.Kind.vec) (CljCore.Out.next a q (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys))
+                                               (CljCore.Kind.vec) (CljCore.Out.next a q (CljCore.Tm.coll CljCore.Kind.lazy ys))
                                                _ CljCore.Out.noClaim)
                       _ CljCore.Out.noClaim)))
 

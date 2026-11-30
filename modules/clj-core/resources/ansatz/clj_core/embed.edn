@@ -139,7 +139,8 @@
     (CljM.V.vlseq o it) (CljCore.Tm.coll (CljCore.Kind.seq (CljCore.seqOrd o)) (CljCore.items (CljCore.iotaM it)))
     (CljM.V.vvec it) (CljCore.Tm.coll CljCore.Kind.vec (CljCore.items (CljCore.iotaM it)))
     (CljM.V.vmap e) (CljCore.mkMap (CljCore.entries (CljCore.iotaM e)))
-    (CljM.V.vset it) (CljCore.Tm.coll CljCore.Kind.set (CljCore.items (CljCore.iotaM it)))))
+    (CljM.V.vset it) (CljCore.Tm.coll CljCore.Kind.set (CljCore.items (CljCore.iotaM it)))
+    (CljM.V.vment k w) (CljCore.Tm.ent (CljCore.Entry.mk (CljCore.iotaM k) (CljCore.iotaM w)))))
 
 ;; ── πM : Tm → Option CljM.V ────────────────────────────────────────────────────────────────
 
@@ -189,7 +190,11 @@
     (CljCore.Kind.list) (CljM.V.vlist c)
     (CljCore.Kind.vec) (CljM.V.vvec c)
     (CljCore.Kind.seq o) (match o (CljCore.Ord.ins) (CljM.V.vlseq true c) (CljCore.Ord.hashed) (CljM.V.vlseq false c))
-    (CljCore.Kind.set) (CljM.V.vset c)))
+    (CljCore.Kind.set) (CljM.V.vset c)
+    ;; a lazy seq, a Cons cell, realized cells: CljM's seqs have no laziness or cells
+    (CljCore.Kind.lazy) (CljM.V.vlseq true c)
+    (CljCore.Kind.cons t) (CljM.V.vlseq true c)
+    (CljCore.Kind.realized) (CljM.V.vlseq true c)))
 
 ;; A map: CljM's vmap is an array map up to 8 entries and a hash map above; a hashed map of at
 ;; most 8 entries (e.g. after dissoc on a hash map) has no CljM counterpart.
@@ -221,11 +226,11 @@
 (a/defn CljCore.optMap [o :- CljCore.Ord, n :- Nat, c :- (Option CljM.V)] (Option CljM.V)
   (match c (Option.none) (Option.none CljM.V) (Option.some x) (CljCore.mapM o n x)))
 
-;; a map entry as a value is a 2-vector
+;; a map entry as a value is CljM's map entry (D15)
 (a/defn CljCore.optEnt [p :- (Option (Prod CljM.V CljM.V))] (Option CljM.V)
   (match p
     (Option.none) (Option.none CljM.V)
-    (Option.some q) (Option.some CljM.V (CljM.V.vvec (CljM.V.vcons (Prod.fst q) (CljM.V.vcons (Prod.snd q) CljM.V.vnil))))))
+    (Option.some q) (Option.some CljM.V (CljM.V.vment (Prod.fst q) (Prod.snd q)))))
 
 ;; πM: data terms only (closures, vars, cells, exceptions and control terms are none).
 (a/mutual
@@ -438,7 +443,8 @@
     (CljM.V.vlseq o it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))
     (CljM.V.vvec it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))
     (CljM.V.vmap e) (Bool.and (Nat.beq mode 0) (CljCore.wfM 2 e))
-    (CljM.V.vset it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))))
+    (CljM.V.vset it) (Bool.and (Nat.beq mode 0) (CljCore.wfM 1 it))
+    (CljM.V.vment k w) (Bool.and (Nat.beq mode 0) (Bool.and (CljCore.wfM 0 k) (CljCore.wfM 0 w)))))
 
 (a/theorem CljCore.atomM_intAtom [i :- Int]
   (= (Option CljM.V) (CljCore.atomM (CljCore.intAtom i)) (Option.some CljM.V (CljM.V.vlong i)))
@@ -590,6 +596,15 @@
   (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
                 CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
                 CljCore.optPair CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
+                CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
+                (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd])
+  ;; vment
+  (rename_i ih0 ih1)
+  (obtain [ih00 ih01 ih02] := ih0)
+  (obtain [ih10 ih11 ih12] := ih1)
+  (simp_all [CljCore.wfM CljCore.iotaM CljCore.piM CljCore.piMs CljCore.piMes CljCore.piMe
+                CljCore.items CljCore.entries CljCore.optColl CljCore.optCons CljCore.optEntry
+                CljCore.optPair CljCore.optEnt CljCore.collM_list CljCore.collM_vec CljCore.collM_set CljCore.mkMap CljCore.atomM_nil CljCore.atomM_bool
                 CljCore.atomM_intAtom CljCore.atomM_char (CljCore.atomM_str hstr) (CljCore.atomM_kw hstr)
                 (CljCore.atomM_sym hstr) CljCore.optMap_mapOrd CljCore.collM_seqOrd]))
 
