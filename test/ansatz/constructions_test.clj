@@ -132,6 +132,35 @@
               (compare-decl out actual expected #(str/replace % "T10Generated." "T10Reference."))))))
       (finally (reset! a/ansatz-env saved)))))
 
+(deftest frontend-mutual-block-generates-lean-constructions
+  ;; Lean `mutual inductive Tree … inductive Forest … end` (Elab/MutualInductive.lean): one
+  ;; declaration, every type's auxiliaries compared with Lean's export of the same block.
+  (let [saved @a/ansatz-env]
+    (try
+      (let [out (ind/define-inductives
+                  @oracle
+                  [{:name "T10Generated.Tree" :params [] :ctors [['node '[children T10Generated.Forest]]]}
+                   {:name "T10Generated.Forest" :params []
+                    :ctors [['nil []] ['cons '[head T10Generated.Tree tail T10Generated.Forest]]]}])
+            rename #(str/replace % "T10Generated." "T10Reference.")]
+        (is (= ["T10Generated.Tree" "T10Generated.Forest"] (mapv str (.all (lookup out "T10Generated.Forest")))))
+        (doseq [t ["Tree" "Forest"]]
+          (let [ref (str "T10Reference." t)
+                auxiliaries (filter #(and (str/starts-with? (str (.name %)) (str ref "."))
+                                          (or (.isDef %) (.isThm %))) (env/all-constants @oracle))
+                actual (lookup out (str "T10Generated." t ".rec"))
+                expected (lookup @oracle (str ref ".rec"))
+                levels (zipmap (.levelParams actual) (map lvl/param (.levelParams expected)))]
+            (is (seq auxiliaries) ref)
+            (is (tc/is-def-eq (tc/mk-tc-state @oracle)
+                              (rename-expr (e/instantiate-level-params (.type actual) levels) rename)
+                              (.type expected))
+                (str ref " recursor type"))
+            (doseq [ci auxiliaries]
+              (let [expected (str (.name ci))]
+                (compare-decl out (str/replace expected "T10Reference." "T10Generated.") expected rename))))))
+      (finally (reset! a/ansatz-env saved)))))
+
 (deftest functional-recursive-fields-compute-in-kernel-and-runtime
   (let [saved @a/ansatz-env]
     (try

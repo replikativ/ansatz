@@ -3415,17 +3415,57 @@
              (doseq [sym fresh] (ns-unmap (the-ns (symbol (namespace sym))) (symbol (name sym))))
              (throw t))))))))
 
+(declare mutual-inductive-form mutual-defns-form)
+
+(clojure.core/defn- mutual-member-kind
+  "What a `mutual` member declares (Lean Elab/Declaration.lean isMutualDefLike /
+   isMutualInductive): :def for an a/defn, :inductive for an a/inductive, a/structure or a/class."
+  [form]
+  (let [head (when (seq? form) (first form))
+        v (when (symbol? head) (try (resolve head) (catch Exception _ nil)))
+        core-var (when (and (var? v) (= 'ansatz.core (ns-name (:ns (meta v))))) (:name (meta v)))]
+    (cond
+      (or ('#{defn a/defn ansatz.core/defn} head) (= 'defn core-var)) :def
+      (or ('#{a/inductive ansatz.core/inductive a/structure ansatz.core/structure a/class ansatz.core/class} head)
+          ('#{inductive structure class} core-var))
+      :inductive
+      :else nil)))
+
 (defmacro mutual
-  "Lean `mutual … end` for structurally recursive functions: a block of a/defn forms (legacy
-   `[x :- T] Ret body` or metadata binders) whose recursion is structural over the types of one
-   inductive group, e.g. a mutual block or a nested type with its auxiliaries:
+  "Lean `mutual … end`. Either every member is an a/defn, or every member is an a/inductive,
+   a/structure or a/class (Lean: \"either all elements of the block must be inductive/structure
+   declarations, or they must all be definitions/theorems/abbrevs\").
+
+   Structurally recursive functions: a block of a/defn forms (legacy `[x :- T] Ret body` or
+   metadata binders) whose recursion is structural over the types of one inductive group, e.g. a
+   mutual block or a nested type with its auxiliaries:
      (a/mutual
        (a/defn tree-size [t :- Tree] Nat (match t (leaf) 1 (node t f) (+ (tree-size t) (forest-size f) 1)))
        (a/defn forest-size [f :- Forest] Nat (match f (nil) 0 (cons t f) (+ (tree-size t) (forest-size f)))))
    A member is an a/defn with one body form; `^:lean` / `{:lean false}` on its name and the
    namespace's `:ansatz/lean` choose its surface mode as for a/defn. Not supported in a block:
-   :termination-by, ^:partial, ^:check, Malli-signature (untyped) parameters."
+   :termination-by, ^:partial, ^:check, Malli-signature (untyped) parameters.
+
+   A mutual inductive block (Lean Elab/MutualInductive.lean): ONE kernel declaration for every
+   type, a structure being its one-constructor member, then everything an a/inductive or
+   a/structure gets, per type:
+     (a/mutual
+       (a/inductive Tm [] (var [i Nat]) (app [f Tm] [as (List Tm)]) (lam [ar Arity]))
+       (a/structure Arity [] (n Nat) (body Tm)))
+   The members write the same parameters and share one result universe."
   [& defns]
+  (let [kinds (mapv mutual-member-kind defns)]
+    (when (and (some #{:inductive} kinds) (not-every? #{:inductive} kinds))
+      (throw (ex-info (str "invalid mutual block: either all elements of the block must be inductive/structure "
+                           "declarations, or they must all be definitions/theorems/abbrevs")
+                      {:kind :clj/refused :forms (mapv #(take 2 %) defns)}))))
+  (if (and (seq defns) (every? #(= :inductive (mutual-member-kind %)) defns))
+    (mutual-inductive-form defns)
+    (mutual-defns-form defns)))
+
+(clojure.core/defn- mutual-defns-form
+  "a/mutual over a/defn members: the structural mutual recursion block."
+  [defns]
   (let [parsed
         (mapv (fn [form]
                 (let [[head fn-name params & more] form
@@ -3699,16 +3739,10 @@
       (throw (ex-info (str "failed to generate injectivity theorems for " type-name ": " (.getMessage t))
                       {:kind :injectivity-error :type type-name} t)))))
 
-(defmacro inductive
-  "Define an inductive type with constructors.
-   (a/inductive Color [] (red) (green) (blue))
-   (a/inductive Color [] (red) (green) (blue) :deriving [DecidableEq])
-
-   Indexed families use :indices and :where clauses:
-   (a/inductive Vec [α Type] :indices [n Nat]
-     (nil :where [0])
-     (cons [a α] [m Nat] [tail (Vec α m)] :where [(+ m 1)]))"
-  [type-name params & body]
+(clojure.core/defn- inductive-view
+  "The view (Lean InductiveView) an `a/inductive` form declares: its name, parameters,
+   constructors and options, as data for elab-inductive-views!."
+  [type-name params body]
   (let [;; Split :in option from body
         [opts body] (if (= :in (first body))
                       [{:in (second body)} (drop 2 body)]
@@ -3729,7 +3763,6 @@
                             [(assoc opts :deriving (nth body-vec (- n 1)))
                              (subvec body-vec 0 (- n 2))]
                             [opts body-vec]))
-        ctors body-vec
         ;; Parse a single constructor form, splitting off :where clause
         parse-ctor (fn [c]
                      (if (sequential? c)
@@ -3746,28 +3779,24 @@
                          (if where-exprs
                            [cname flat-fields (vec where-exprs)]
                            [cname flat-fields]))
-                       [c []]))
-        ctor-specs (mapv parse-ctor ctors)
-        deriving-classes (:deriving opts)]
-    `(let [before# @ansatz-env]
-       (inductive/define-inductive (env) ~(str type-name) '~params '~ctor-specs
-         ~@(when (:in opts) [:in `'~(:in opts)])
-         ~@(when (:indices opts) [:indices `'~(:indices opts)])
-         ~@(when (contains? opts :promote-indices?) [:promote-indices? (:promote-indices? opts)]))
-       ;; lean4 auto-derives SizeOf for every inductive — best-effort, no-op when unsupported
-       (wf-derive-sizeof! ~(str type-name))
-       ;; Lean fails the declaration when its injectivity theorems fail: nothing stays installed
-       ;; (unless another writer published meanwhile: then only the error is raised)
-       (let [ours# @ansatz-env]
-         (try (derive-injectivity! ~(str type-name))
-              (catch Throwable t# (compare-and-set! ansatz-env ours# before#) (throw t#))))
-       ;; Lean runs deriving handlers after the auxiliary constructions (MutualInductive.lean)
-       ~@(when deriving-classes
-           [`(let [env# @ansatz-env
-                   env'# ((requiring-resolve 'ansatz.deriving/run-deriving!)
-                          env# ~(str type-name) '~ctor-specs '~deriving-classes)]
-               (reset! ansatz-env env'#))])
-       nil)))
+                       [c []]))]
+    (merge {:kind :inductive :name (str type-name) :params params :ctors (mapv parse-ctor body-vec)}
+           opts)))
+
+(defmacro inductive
+  "Define an inductive type with constructors.
+   (a/inductive Color [] (red) (green) (blue))
+   (a/inductive Color [] (red) (green) (blue) :deriving [DecidableEq])
+
+   Indexed families use :indices and :where clauses:
+   (a/inductive Vec [α Type] :indices [n Nat]
+     (nil :where [0])
+     (cons [a α] [m Nat] [tail (Vec α m)] :where [(+ m 1)]))
+
+   Several types defined together are a member each of an a/mutual block (Lean `mutual … end`)."
+  [type-name params & body]
+  `(do (elab-inductive-views! ~(large-form-literal [(inductive-view type-name params body)]))
+       nil))
 
 ;; ============================================================
 ;; structure — single-constructor inductive with projections
@@ -3947,23 +3976,10 @@
       ;; registerInstance: global attribute, default priority 1000.
       (swap! ansatz-env instance/register-instance (name/from-string projection)))))
 
-(defmacro structure
-  "Define a structure (single-constructor inductive with projections).
-
-   (a/structure Pair [α Type β Type] (fst α) (snd β))
-
-   Fields are specified as (name type) pairs. The constructor is always 'mk'.
-   Projection functions are automatically generated. Kernel names stay unchanged; runtime
-   record names escape `.` as `$dot$` and `$` as `$dollar$` (Gap.Pair → Gap$dot$Pair,
-   constructed in Clojure with ->Gap$dot$Pair).
-
-   Inheritance (Lean-4 subobject model):
-     (a/structure WSemiring [S Type] :extends (WAddMonoid S)
-       (mul (=> S S S)) (mul_add ...) ...)
-   The parent is embedded as a packed `to{Parent}` field (field 0); `Child.to{Parent}` is its
-   projection and inherited accessors `Child.<parentField>` are generated (see EXTENDS_DESIGN.md).
-   Single inheritance only for now — multiple `:extends` parents are rejected."
-  [type-name params & fields]
+(clojure.core/defn- structure-view
+  "The view an `a/structure` form declares (Lean StructView): name, parameters, the fields as
+   written, the options, and the runtime record names, as data for elab-inductive-views!."
+  [type-name params fields]
   (let [runtime-name (decl/runtime-name type-name)
         ;; Consume leading option pairs (:in, :extends, :class, :deriving) in any order
         [opts fields] (loop [o {} fs fields]
@@ -3986,91 +4002,142 @@
                                  (if (sequential? f)
                                    [(first f) (second f)]
                                    (throw (ex-info "structure field must be (name type)" {:field f}))))
-                               fields)
-        ;; Prepend the packed subobject field (Lean's `subobject` kind) when extending
-        field-specs (if extends-form
-                      (into [[to-field extends-form]] base-field-specs)
-                      base-field-specs)
-        ;; Build the flat field vector for the constructor: [name1 type1 name2 type2 ...]
-        flat-fields (vec (mapcat identity field-specs))
-        ;; Single constructor named 'mk'
-        ctor-spec ['mk flat-fields]
-        before-sym (gensym "before")
-        spec-sym (gensym "ctor-spec")]
-    `(let [~before-sym @ansatz-env
-           ;; the constructor spec, built once: define-inductive and the deriving handlers see the
-           ;; same one. When extending, inherited-field references in the new fields' types are
-           ;; rewritten to subobject projections at runtime (parent field names come from the
-           ;; registry, available once the parent is defined).
-           ~spec-sym ~(if extends-form
-                        `(let [pfields# (set (get-in @@(requiring-resolve 'ansatz.core/structure-registry)
-                                                     [~(str parent-sym) :fields]))
-                               new-specs# (mapv (fn [[fn# ft#]]
-                                                  [fn# (rewrite-inherited-field-refs
-                                                        ft# pfields# '~parent-sym '~(vec (rest extends-form)) '~to-field)])
-                                                '~base-field-specs)]
-                           [(symbol "mk") (vec (mapcat identity (into [['~to-field '~extends-form]] new-specs#)))])
-                        `'~ctor-spec)]
-       (do
-         (inductive/define-inductive (env) ~(str type-name) '~params [~spec-sym]
-           ~@(when (:in opts) [:in `'~(:in opts)])
-           ~@(when (:class opts) [:class? true])
-           :projections ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs))
+                               fields)]
+    (cond-> {:kind :structure :name (str type-name) :params params :fields base-field-specs
+             ;; the packed subobject field (Lean's `subobject` kind) comes first when extending
+             :field-names (mapv str (cond->> (map first base-field-specs) to-field (cons to-field)))
+             :class? (boolean (:class opts))
+             :runtime-name runtime-name
+             :ctor-sym (symbol (str (ns-name *ns*)) (str "->" runtime-name))}
+      extends-form (assoc :extends extends-form :parent parent-sym :to-field to-field)
+      (:in opts) (assoc :in (:in opts))
+      (:deriving opts) (assoc :deriving (:deriving opts)))))
 
-       ;; Lean Meta/Structure.lean:mkProjections threads named projections through
-       ;; the constructor telescope, preserving them in dependent accessor types.
-         (swap! ansatz-env meta-structure/mk-projections ~(str type-name)
-                ~(mapv (fn [[fname _]] (str type-name "." fname)) field-specs)
-                ~(/ (count params) 2) ~(boolean (:class opts)))
+(clojure.core/defn- structure-ctor-spec
+  "A structure's one constructor `mk` (Lean mkCtor) as a define-inductive constructor spec. When
+   extending, the packed parent `to<Parent>` is field 0 and references to the parent's fields in
+   the new fields' types are rewritten to subobject projections (the parent's field names come
+   from the registry, available once the parent is defined)."
+  [{:keys [fields extends parent to-field]}]
+  (let [fields (if extends
+                 (let [pfields (set (get-in @structure-registry [(str parent) :fields]))]
+                   (into [[to-field extends]]
+                         (map (fn [[f t]] [f (rewrite-inherited-field-refs t pfields parent (vec (rest extends)) to-field)]))
+                         fields))
+                 fields)]
+    [(symbol "mk") (vec (mapcat identity fields))]))
 
-       ;; Inherited accessors for the embedded parent (Lean subobject `fromSubobject` access).
-       ;; Runs after the projection loop so Child.to{Parent} exists.
-         ~@(when extends-form
-             [`(add-inherited-accessors! ~(str type-name) ~(str parent-sym)
-                                         ~(str to-field) ~(/ (count params) 2) ~(boolean (:class opts)))])
+(clojure.core/defn elab-inductive-views!
+  "Lean Elab/MutualInductive.lean elabInductiveViews, elabInductiveViewsFinalize and
+   elabInductiveViewsPostprocessing (v4.36.0) for the views of one a/inductive or a/structure
+   (one view) or of an a/mutual block of them (several). In Lean's order:
+     1. mkInductiveDecl and mkAuxConstructions (ansatz.inductive/define-inductives): ONE kernel
+        declaration; per type casesOn, recOn, ctorIdx, ctorElim, noConfusion, below, then brecOn;
+        IndPredBelow.mkBelow;
+     2. unless a class: mkSizeOfInstances for the block, mkInjectiveTheorems per type
+        (`C.inj`/`C.injEq`); a failure here installs nothing;
+     3. prefinalize, per structure: its projections (Meta/Structure.lean mkProjections; reducible,
+        a proof field projected by a theorem), the inherited accessors of an :extends parent, the
+        structure registry (registerStructure; codegen builds the record with it);
+     4. the class attribute, then finalize: a class's parent instances;
+     5. deriving handlers, one class at a time over every view that derives it
+        (applyDerivingHandlers).
+   A structure may not extend a type of its own block (Structure.lean). Returns nil."
+  [views]
+  (let [names (mapv :name views)
+        _ (when-let [v (first (filter #(and (:parent %) (some #{(str (:parent %))} names)) views))]
+            (throw (ex-info "Structure cannot extend types defined in the same mutual block"
+                            {:structure (:name v) :parent (str (:parent v))})))
+        views (mapv (fn [v] (if (= :structure (:kind v))
+                              (assoc v :ctors [(structure-ctor-spec v)]
+                                     :projections (mapv #(str (:name v) "." %) (:field-names v)))
+                              v))
+                    views)
+        class? (boolean (:class? (first views)))
+        before @ansatz-env]
+    (inductive/define-inductives (env) (mapv #(select-keys % [:name :params :ctors :in :indices :class? :projections]) views)
+      :promote-indices? (not-any? #(false? (:promote-indices? %)) views))
+    ;; Lean: `unless view0.isClass` — SizeOf for the block, then each type's injectivity theorems.
+    ;; Lean fails the declaration when its injectivity theorems fail: nothing stays installed
+    ;; (unless another writer published meanwhile: then only the error is raised)
+    (when-not class?
+      (wf-derive-sizeof! (first names))
+      (let [published (volatile! @ansatz-env)]
+        (try (doseq [n names]
+               (derive-injectivity! n)
+               (vreset! published @ansatz-env))
+             (catch Throwable t (compare-and-set! ansatz-env @published before) (throw t)))))
+    ;; prefinalize: each structure's projections, inherited accessors, registration
+    (doseq [{n :name :keys [kind projections extends parent to-field field-names ctor-sym]} views
+            :when (= :structure kind)
+            :let [np (.numParams ^ConstantInfo (env/lookup! (env) (name/from-string n)))]]
+      ;; Lean Meta/Structure.lean:mkProjections threads named projections through the
+      ;; constructor telescope, preserving them in dependent accessor types.
+      (swap! ansatz-env meta-structure/mk-projections n projections np class?)
+      ;; Inherited accessors for the embedded parent (Lean subobject `fromSubobject` access),
+      ;; once Child.to{Parent} exists.
+      (when extends (add-inherited-accessors! n (str parent) (str to-field) np class?))
+      ;; for ansatz->clj compilation: the record's fields and constructor
+      (swap! structure-registry assoc n {:fields field-names :ctor-sym ctor-sym}))
+    ;; Lean's class extension is environment-local (the @[class] attribute, applied after type
+    ;; checking); finalize: the parent projection is an instance. A class is never one of several.
+    (when class?
+      (let [{n :name :keys [extends parent to-field]} (first views)]
+        (swap! ansatz-env env/with-extension :classes (conj (env/get-extension (env) :classes #{}) n))
+        (when extends (add-parent-instances! n (str parent) (str n "." to-field)))))
+    ;; applyDerivingHandlers: each class once, over the views deriving it (the handlers' documented
+    ;; ctor-specs: the constructors as declared; a structure's `to<Parent>` field leads)
+    (doseq [c (distinct (mapcat :deriving views))
+            v views :when (some #{c} (:deriving v))]
+      (reset! ansatz-env ((requiring-resolve 'ansatz.deriving/run-deriving!) @ansatz-env (:name v) (:ctors v) [c])))
+    nil))
 
-       ;; Lean: injectivity theorems for structures too (not for classes)
-         ~@(when-not (:class opts)
-             [`(let [ours# @ansatz-env]
-                 (try (derive-injectivity! ~(str type-name))
-                      (catch Throwable t# (compare-and-set! ansatz-env ours# ~before-sym) (throw t#))))])
+(clojure.core/defn- structure-record-form
+  "The Clojure runtime representation of a structure: a defrecord with keyword-accessible fields,
+   (:x point). Idempotent across namespaces/re-installs: a record class cannot be re-imported into
+   a namespace, so a second definition of the same structure (e.g. an env reset then re-install)
+   would throw \"already refers to\"; an existing class is kept."
+  [{:keys [runtime-name field-names]}]
+  `(when-not (instance? Class (resolve '~runtime-name))
+     (defrecord ~runtime-name ~(mapv symbol field-names))))
 
-       ;; Lean generates SizeOf for structures too (not for classes).
-         ~@(when-not (:class opts) [`(wf-derive-sizeof! ~(str type-name))])
+(defmacro structure
+  "Define a structure (single-constructor inductive with projections).
 
-       ;; `deriving` on a structure (Lean runs the handlers after the structure's declarations)
-         ~@(when-let [classes (:deriving opts)]
-             ;; (the handlers' documented ctor-specs: the structure's one constructor as declared;
-             ;; under :extends its parent is the leading `to<Parent>` field)
-             [`(reset! ansatz-env ((requiring-resolve 'ansatz.deriving/run-deriving!)
-                                   @ansatz-env ~(str type-name)
-                                   [~spec-sym]
-                                   '~classes))])
+   (a/structure Pair [α Type β Type] (fst α) (snd β))
 
-       ;; Lean's class extension is environment-local; ordinary structures are excluded.
-         ~@(when (:class opts)
-             (concat
-              [`(swap! ansatz-env env/with-extension :classes
-                       (conj (env/get-extension (env) :classes #{}) ~(str type-name)))]
-              (when extends-form
-                [`(add-parent-instances! ~(str type-name) ~(str parent-sym)
-                                         ~(str type-name "." to-field))])))
+   Fields are specified as (name type) pairs. The constructor is always 'mk'.
+   Projection functions are automatically generated. Kernel names stay unchanged; runtime
+   record names escape `.` as `$dot$` and `$` as `$dollar$` (Gap.Pair → Gap$dot$Pair,
+   constructed in Clojure with ->Gap$dot$Pair).
 
-       ;; Emit Clojure defrecord for runtime representation
-       ;; The record has keyword-accessible fields: (:x point), (:y point)
-       ;; Idempotent across namespaces/re-installs: a record class cannot be re-imported into a
-       ;; namespace, so a second definition of the same structure (e.g. an env reset then re-install)
-       ;; would throw "already refers to". Skip the defrecord if the class is already defined.
-         (when-not (instance? Class (resolve '~runtime-name))
-           (defrecord ~runtime-name ~(mapv (fn [[fname _]] (symbol (str fname))) field-specs)))
+   Inheritance (Lean-4 subobject model):
+     (a/structure WSemiring [S Type] :extends (WAddMonoid S)
+       (mul (=> S S S)) (mul_add ...) ...)
+   The parent is embedded as a packed `to{Parent}` field (field 0); `Child.to{Parent}` is its
+   projection and inherited accessors `Child.<parentField>` are generated (see EXTENDS_DESIGN.md).
+   Single inheritance only for now — multiple `:extends` parents are rejected.
 
-       ;; Register in structure-registry for ansatz->clj compilation
-         (swap! @(requiring-resolve 'ansatz.core/structure-registry)
-                assoc ~(str type-name)
-                {:fields ~(mapv (fn [[fname _]] (str fname)) field-specs)
-                 :ctor-sym '~(symbol (str (ns-name *ns*)) (str "->" runtime-name))})
+   A structure whose fields mention types defined with it is a member of an a/mutual block."
+  [type-name params & fields]
+  (let [view (structure-view type-name params fields)]
+    `(do (elab-inductive-views! ~(large-form-literal [view]))
+         ~(structure-record-form view)
+         nil)))
 
-         nil))))
+(clojure.core/defn- mutual-inductive-form
+  "a/mutual over a/inductive, a/structure and a/class members (Lean elabMutualInductive): one
+   elab-inductive-views! over their views, then each structure's runtime record."
+  [forms]
+  (let [views (mapv (fn [[head type-name params & body]]
+                      (case (clojure.core/name head)
+                        "inductive" (inductive-view type-name params body)
+                        "structure" (structure-view type-name params body)
+                        "class" (structure-view type-name params (list* :class true body))))
+                    forms)]
+    `(do (elab-inductive-views! ~(large-form-literal views))
+         ~@(map structure-record-form (filter #(= :structure (:kind %)) views))
+         nil)))
 
 (defmacro class
   "Define a typeclass structure; class parents supply inherited instances."
