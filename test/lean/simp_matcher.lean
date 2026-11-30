@@ -75,3 +75,32 @@ example (k : Nat) (t : MatcherKind) (h : matcherKindOk k t = true) : matcherKind
   simp only [matcherKindOk, h]
   unfold matcherKindOk at h
   exact h
+
+-- CljCore S1b's UTF-16 decoder: constructor equations, the default set and large literals.
+-- `simp [unutf16, hb]` on a general `x :: r` makes no progress (the equations are for `[x]`
+-- and `x :: y :: r`), as in Ansatz: `cases r` first.
+def bmpUnit (n : Nat) : Bool := Nat.blt n 55296 || (Nat.blt 57343 n && Nat.blt n 65536)
+def consO (c : Char) : Option (List Char) → Option (List Char)
+  | none => none
+  | some cs => some (c :: cs)
+def unutf16 : List Nat → Option (List Char)
+  | [] => some []
+  | x :: r =>
+    match bmpUnit x with
+    | true => consO (Char.ofNat x) (unutf16 r)
+    | false => match Nat.ble 55296 x && Nat.blt x 56320 with
+      | false => none
+      | true => match r with
+        | [] => none
+        | y :: r2 => match Nat.ble 56320 y && Nat.blt y 57344 with
+          | false => none
+          | true => consO (Char.ofNat (65536 + (Nat.sub x 55296 * 1024 + Nat.sub y 56320))) (unutf16 r2)
+example (hi lo : Nat) (r : List Nat) (hb : bmpUnit hi = false)
+    (hh : (Nat.ble 55296 hi && Nat.blt hi 56320) = true)
+    (hl : (Nat.ble 56320 lo && Nat.blt lo 57344) = true) :
+    unutf16 (hi :: lo :: r) = consO (Char.ofNat (65536 + (Nat.sub hi 55296 * 1024 + Nat.sub lo 56320))) (unutf16 r) := by
+  simp [unutf16, hb, hh, hl]
+example (x : Nat) (r : List Nat) (hb : bmpUnit x = true) :
+    unutf16 (x :: r) = consO (Char.ofNat x) (unutf16 r) := by
+  fail_if_success simp [unutf16, hb]
+  cases r <;> simp [unutf16, hb]

@@ -605,3 +605,33 @@
       (is (proof/solved? (operation ps)))
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Packing lemma dependencies"
                             (operation ps ['Nat.add_eq]))))))
+
+(deftest test-simp-nested-conjunction-hypothesis-projects-from-the-outside
+  ;; Lean SimpTheorems.lean preprocessProof splits `a = 1 ∧ (b = 2 ∧ c = 3)` into one rule per
+  ;; conjunct, the proof of `b = 2` being `(h.right).left`: the enclosing conjunction is projected
+  ;; first. A chain applied inside-out (`(h.left).right`) is ill typed; the kernel rejects it, as
+  ;; simp infers proof types without checking them (Lean's inferType).
+  (testing "simp_all rewrites with the middle conjunct of a contextual hypothesis"
+    (let [env (require-env)
+          nat (e/const' (name/from-string "Nat") [])
+          eq (fn [x y] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) nat x y))
+          and* (fn [p q] (e/app* (e/const' (name/from-string "And") []) p q))
+          add (fn [x y] (e/app* (e/const' (name/from-string "HAdd.hAdd") [lvl/zero lvl/zero lvl/zero])
+                                nat nat nat
+                                (e/app* (e/const' (name/from-string "instHAdd") [lvl/zero]) nat
+                                        (e/const' (name/from-string "instAddNat") []))
+                                x y))
+          ;; ∀ a b c : Nat, a = 1 ∧ (b = 2 ∧ c = 3) → b + c = 5
+          ty (e/forall' "a" nat
+                        (e/forall' "b" nat
+                                   (e/forall' "c" nat
+                                              (e/arrow (and* (eq (e/bvar 2) (e/lit-nat 1))
+                                                             (and* (eq (e/bvar 1) (e/lit-nat 2))
+                                                                   (eq (e/bvar 0) (e/lit-nat 3))))
+                                                       (eq (add (e/bvar 2) (e/bvar 1)) (e/lit-nat 5)))
+                                              :default) :default) :default)
+          [ps _] (proof/start-proof env ty)
+          ps (basic/intros ps ["a" "b" "c"])
+          ps (simp/simp-all ps [] {})]
+      (is (proof/solved? ps))
+      (is (some? ((requiring-resolve 'ansatz.tactic.extract/verify) ps))))))
