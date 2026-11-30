@@ -187,6 +187,12 @@
         loaded (cond-> loaded
                  (not-any? #(= "unification-hint" (first %)) tuples)
                  meta/with-legacy-init-hint)
+        ;; LEGACY: a corpus without `default-instance` rows (Lean defaultInstanceExtension; a
+        ;; store imported before them) gets Lean 4.33.1 Init's table from code, marked
+        ;; :default-instances-legacy. Otherwise the rows filled :default-instances, as in Lean.
+        loaded (cond-> loaded
+                 (not-any? #(= "default-instance" (first %)) tuples)
+                 ((requiring-resolve 'ansatz.tactic.default-instance/with-legacy-table)))
         bundled (when-not derived
                   ((requiring-resolve 'ansatz.tactic.instance/load-bundled-instances) {:present? present?}))
         index (if derived
