@@ -1173,8 +1173,7 @@
                 (when (verbose?)
                   (println (str "  ⚠ equation theorem generation failed: " (.getMessage e)))))))
 
-        _ (swap! eqn-env eqns/register-eqn-thms cname @equation-names @equation-errors)
-        ]
+        _ (swap! eqn-env eqns/register-eqn-thms cname @equation-names @equation-errors)]
     {:env @eqn-env :added @equation-names}))
 
 (elab-eqns/register-eqns-generator!

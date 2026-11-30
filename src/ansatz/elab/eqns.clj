@@ -438,31 +438,31 @@
         {:env (inventory/register-eqn-thms environment nm existing []) :added []}
         (if-let [info (eqn-info environment nm)]
           (realize-recursive-eqns environment nm info)
-        (let [ci (env/lookup! environment nm)
-              value (.value ^ansatz.kernel.ConstantInfo ci)
-              matchers-before (env/get-extension environment :match-eqns {})
-              fn-name (name/->string nm)
+          (let [ci (env/lookup! environment nm)
+                value (.value ^ansatz.kernel.ConstantInfo ci)
+                matchers-before (env/get-extension environment :match-eqns {})
+                fn-name (name/->string nm)
               ;; Lean mkEqns: a matcher that cannot be split stays unsplit (splitMatch? tries the
               ;; next one), but an equation that cannot be proved is an error (mkEqnProof: "failed
               ;; to generate equational theorem"); there is no fallback to the unfold equation
-              result (try (or (nonrec-equations environment fn-name value)
-                              (unfold-equation environment fn-name value))
-                          (catch Exception ex
-                            {:error (ex-info (str "failed to generate equational theorem for `" fn-name "`\n"
-                                                  (ex-message ex))
-                                             {:kind :equation-generation-error
-                                              :lemma (str fn-name ".eq_1")}
-                                             ex)}))]
-          (if-let [err (:error result)]
-            {:env (inventory/register-eqn-thms environment nm [] [err]) :added []}
-            (let [env' (:env result)
-                  matchers (remove #(contains? matchers-before (key %)) (env/get-extension env' :match-eqns {}))
-                  matcher-decls (mapcat (fn [[_ {:keys [eqn-names splitter-name congr-eqn-names]}]]
-                                          (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names)))
-                                        matchers)]
-              {:env (inventory/register-eqn-thms env' nm (:names result) [])
-               :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
-                                   (concat matcher-decls (:names result))))}))))))))
+                result (try (or (nonrec-equations environment fn-name value)
+                                (unfold-equation environment fn-name value))
+                            (catch Exception ex
+                              {:error (ex-info (str "failed to generate equational theorem for `" fn-name "`\n"
+                                                    (ex-message ex))
+                                               {:kind :equation-generation-error
+                                                :lemma (str fn-name ".eq_1")}
+                                               ex)}))]
+            (if-let [err (:error result)]
+              {:env (inventory/register-eqn-thms environment nm [] [err]) :added []}
+              (let [env' (:env result)
+                    matchers (remove #(contains? matchers-before (key %)) (env/get-extension env' :match-eqns {}))
+                    matcher-decls (mapcat (fn [[_ {:keys [eqn-names splitter-name congr-eqn-names]}]]
+                                            (map name/from-string (concat eqn-names [splitter-name] congr-eqn-names)))
+                                          matchers)]
+                {:env (inventory/register-eqn-thms env' nm (:names result) [])
+                 :added (vec (filter #(and (env/lookup env' %) (not (env/lookup environment %)))
+                                     (concat matcher-decls (:names result))))}))))))))
 
 (defn realize-eqns
   "`environment` with definition `n`'s equations realized (realize-eqns*)."
@@ -550,7 +550,7 @@
           (let [ctx (u/context env1)
                 info ^ansatz.kernel.ConstantInfo (env/lookup! env1 eq-def)
                 [xs eqn] (u/forall-telescope ctx (.type info) (loop [t (.type info) k 0]
-                                                               (if (e/forall? t) (recur (e/forall-body t) (inc k)) k)))
+                                                                (if (e/forall? t) (recur (e/forall-body t) (inc k)) k)))
                 [eq-head [alpha lhs rhs]] (e/get-app-fn-args eqn)
                 f (e/get-app-fn lhs)
                 level (first (e/const-levels eq-head))
