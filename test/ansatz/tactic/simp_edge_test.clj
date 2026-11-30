@@ -180,43 +180,20 @@
             (is (identical? failure (try (run) nil
                                          (catch Throwable ex ex))))))))))
 
-(deftest test-legacy-ble-eq-is-kernel-checked
-  (let [original (require-env)
-        ble-eq-name (name/from-string "Nat.ble_eq")
-        nat (e/const' (name/from-string "Nat") [])
-        eq (fn [type x y] (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
-                                  type x y))
-        ble-true (eq (e/const' (name/from-string "Bool") [])
-                     (e/app* (e/const' (name/from-string "Nat.ble") []) (e/bvar 1) (e/bvar 0))
-                     (e/const' (name/from-string "Bool.true") []))
-        le (e/app* (e/const' (name/from-string "LE.le") [lvl/zero]) nat
-                   (e/const' (name/from-string "instLENat") []) (e/bvar 1) (e/bvar 0))
-        expected-type (e/forall' "x" nat
-                                 (e/forall' "y" nat (eq (e/sort' lvl/zero) ble-true le) :default)
-                                 :default)
-        ;; Reuse already checked fixture declarations, with no bridge in locals/cache.
-        legacy (reduce (fn [env ^ConstantInfo ci]
-                         (if (= ble-eq-name (.name ci)) env (env/add-constant env ci)))
-                       (env/empty-env) (.allConstants ^ansatz.kernel.Env original))
-        real-check env/check-constant
-        admissions (atom 0)
-        admitted (with-redefs [env/check-constant
-                               (fn [env ci]
-                                 (swap! admissions inc)
-                                 (real-check env ci))]
-                   (#'simp/ensure-ble-eq legacy))
-        ci (env/lookup admitted ble-eq-name)
-        failure (ex-info "injected bridge admission failure" {:kind :admission-failure})]
-    (is (nil? (env/lookup legacy ble-eq-name)))
-    (is (= 1 @admissions))
-    (is (some? ci))
-    (when ci
-      (is (.isThm ^ConstantInfo ci))
-      (is (tc/is-def-eq (tc/mk-tc-state admitted) expected-type (.type ^ConstantInfo ci))))
-    (with-redefs [env/check-constant (fn [& _] (throw failure))]
-      (is (identical? failure
-                      (try (#'simp/ensure-ble-eq legacy) nil
-                           (catch clojure.lang.ExceptionInfo ex ex)))))))
+(deftest test-nat-bridges-are-leans
+  ;; Lean v4.36.0 Init/Data/Nat/Basic.lean: `@[simp] theorem Nat.ble_eq`, `Nat.add_eq`,
+  ;; `Nat.sub_eq`, `Nat.mul_eq`, `Nat.le_eq` (test/lean/nat_operator_spelling.lean). They are
+  ;; bundle roots: the declarations and their simp rows come from Lean, not from code.
+  (let [env (require-env)
+        forward (env/get-extension env :simp-lemmas #{})]
+    (doseq [n ["Nat.ble_eq" "Nat.add_eq" "Nat.sub_eq" "Nat.mul_eq" "Nat.le_eq"]]
+      (let [ci (env/lookup env (name/from-string n))]
+        (is (some? ci) n)
+        (is (and ci (.isThm ^ConstantInfo ci)) n)
+        (is (contains? forward n) (str n " is @[simp] in Lean"))))
+    (testing "the implicit binders of Lean's statements"
+      (let [^ConstantInfo ci (env/lookup env (name/from-string "Nat.add_eq"))]
+        (is (= :implicit (e/forall-info (.type ci))))))))
 
 (deftest test-index-and-discharge-errors-propagate
   (let [env (require-env)
@@ -559,7 +536,7 @@
     (is (some? ((requiring-resolve 'ansatz.tactic.extract/verify) ps)))))
 
 (deftest test-raw-nat-packing-keeps-definitional-progress
-  (let [env (#'simp/ensure-nat-packing (require-env) ["Nat.add_eq" "Nat.sub_eq" "Nat.mul_eq" "Nat.le_eq"])
+  (let [env (require-env)
         nat (e/const' (name/from-string "Nat") [])
         st (tc/mk-tc-state-with-locals env {993010 {:name "x" :type nat}
                                             993011 {:name "y" :type nat}})]
@@ -567,7 +544,9 @@
                                 ["Nat.sub" "Nat.sub_eq" "HSub.hSub"]
                                 ["Nat.mul" "Nat.mul_eq" "HMul.hMul"]
                                 ["Nat.le" "Nat.le_eq" "LE.le"]]
-            lemmas (if (= raw "Nat.le") [[lemma]] [[lemma] @#'simp/default-simp-lemmas])]
+            ;; with Lean's default simp set beside it (the env's inherited @[simp] corpus)
+            lemmas (if (= raw "Nat.le") [[lemma]]
+                       [(into [lemma] (sort (env/get-extension env :simp-lemmas #{})))])]
       (let [term (e/app* (e/const' (name/from-string raw) []) (e/fvar 993010) (e/fvar 993011))
             result (simp/simp-expr-result st env (simp/build-lemma-index st env (simp/make-simp-lemmas env lemmas)) term)]
         (is (= packed (name/->string (e/const-name (e/get-app-fn (:expr result))))))
@@ -602,9 +581,7 @@
                             (env/add-constant en (env/lookup! (require-env) (name/from-string nm))))
                           (env/empty-env) constants)
           [ps _] (proof/start-proof reduced (e/const' (name/from-string "True") []))]
-      (is (proof/solved? (operation ps)))
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Packing lemma dependencies"
-                            (operation ps ['Nat.add_eq]))))))
+      (is (proof/solved? (operation ps))))))
 
 (deftest test-simp-nested-conjunction-hypothesis-projects-from-the-outside
   ;; Lean SimpTheorems.lean preprocessProof splits `a = 1 ∧ (b = 2 ∧ c = 3)` into one rule per

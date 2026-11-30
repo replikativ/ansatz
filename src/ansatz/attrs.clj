@@ -343,16 +343,13 @@
    registration log; simp-theorems/replay-set gives its state (Lean addSimpTheorem: a later
    converse registration erases the earlier one, in either direction). `←` on a definition is
    rejected as Lean's attribute does (Attr.lean:18-21). An inverse member is resolved and
-   preprocessed when it is registered — a declaration Ansatz derives on demand (Nat.ble_eq,
-   Nat packing: simp/ensure-derivable) first — so a pending or irreversible `←` entry never
-   enters the replay."
+   preprocessed when it is registered, so a pending or irreversible `←` entry never enters the
+   replay."
   [env set-name names]
-  (let [ensure (requiring-resolve 'ansatz.tactic.simp/ensure-derivable)
-        [env members]
+  (let [[env members]
         (reduce (fn [[env members] entry]
                   (let [m (simp-set-member entry)
                         n (when (map? m) (:name m))
-                        env (if (:inv m) (ensure env n) env)
                         ;; Lean addDeclToUnfold runs getEqnsFor? at registration: a definition's
                         ;; lazily realized equations are realized now
                         env (let [d (if (map? m) (:name m) m)]

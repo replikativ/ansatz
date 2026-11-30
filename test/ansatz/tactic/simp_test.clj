@@ -419,19 +419,32 @@
       (is (e/lam? result)))))
 
 (deftest test-lambda-funext-with-proof
-  (testing "Lambda body rewritten via lemma produces funext proof"
-    (let [env (require-env) st (tc/mk-tc-state env)
-          lemmas (simp/make-simp-lemmas env ["Nat.add_zero"])
-          idx (simp/build-lemma-index st env lemmas)
-          nat-e (e/const' (name/from-string "Nat") [])
-          lhs (:lhs-pattern (first lemmas))]
-      (when lhs
-        (let [expr (e/lam "x" nat-e lhs :default)
-              result (#'simp/simp-expr* st env idx expr
-                                        {:max-depth 20 :single-pass? false :max-steps (atom 0)
-                                         :cache (atom {}) :to-unfold #{} :discharge-depth 0})]
-          ;; Should have a proof (funext)
-          (is (some? (:proof? result))))))))
+  ;; Lean v4.36.0 isRflTheorem: `Nat.zero_add` is not an rfl theorem, `Nat.add_zero` is (its
+  ;; proof is `rfl`), and a rewrite by an rfl theorem carries no proof (Simp.Result.proof? none)
+  (doseq [[lemma rfl?] [["Nat.zero_add" false] ["Nat.add_zero" true]]]
+    (testing (str "Lambda body rewritten via " lemma)
+      (let [env (require-env) st (tc/mk-tc-state env)
+            lemmas (simp/make-simp-lemmas env [lemma])
+            idx (simp/build-lemma-index st env lemmas)
+            nat-e (e/const' (name/from-string "Nat") [])
+            lhs (:lhs-pattern (first lemmas))]
+        (is (= rfl? (boolean (:rfl (first lemmas)))))
+        (when lhs
+          (let [expr (e/lam "x" nat-e lhs :default)
+                result (#'simp/simp-expr* st env idx expr
+                                          {:max-depth 20 :single-pass? false :max-steps (atom 0)
+                                           :cache (atom {}) :to-unfold #{} :discharge-depth 0})]
+            (is (not= expr (:expr result)))
+            ;; a funext proof, unless the rewrite is definitional
+            (is (= (not rfl?) (some? (:proof? result))))))))))
+
+(deftest rfl-theorems-follow-lean
+  ;; test/lean/nat_operator_spelling.lean: Lean isRflTheorem (SimpTheorems.lean isRflProofCore) — a proof
+  ;; `rfl`/`Eq.refl`, `Eq.symm` of one, or an application of an rfl theorem
+  (let [env (require-env)]
+    (doseq [[n expected] [["Nat.add_eq" true] ["Nat.add_zero" true] ["List.length_cons" true]
+                          ["Nat.zero_add" false] ["Nat.ble_eq" false]]]
+      (is (= expected (boolean (:rfl (first (simp/make-simp-lemmas env [n]))))) n))))
 
 ;; ============================================================
 ;; @[congr] theorem tests

@@ -73,10 +73,8 @@
       (a/load-init!)
       (let [names (concat (private-var 'ansatz.tactic.simp 'default-simp-lemmas)
                           (private-var 'ansatz.tactic.simp 'simp-only-builtins))
-            ;; simp derives Init's Nat packing lemmas (Nat.add_eq …) on demand when an export
-            ;; lacks them (simp/ensure-nat-packing); resolve against that environment, not
-            ;; against whatever an earlier namespace in this JVM happened to leave behind.
-            env (simp/ensure-nat-packing (a/env) names true)
+            ;; Init's Nat packing lemmas (Nat.add_eq …) are bundle roots
+            env (a/env)
             missing (into (sorted-set) (remove #(env/lookup env (name/from-string %))) names)]
         (is (< 20 (count names)) "found simp's default lemma names")
         (is (empty? missing)

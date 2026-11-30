@@ -32,7 +32,7 @@
   (is (true? (proves 'known-irrelevant-lemma '[n :- Nat] '(= n n)
                      '[(simp only [Nat.add_zero])]))))
 
-(deftest on-demand-packing-lemmas-remain-valid
+(deftest init-packing-lemmas-are-valid-arguments
   (doseq [tactic '[(simp only [Nat.add_eq]) (simp only [Nat.le_eq])]]
     (is (true? (proves (gensym "packing_lemma") '[n :- Nat] '(= n n) [tactic])))))
 

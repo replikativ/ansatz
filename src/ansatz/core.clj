@@ -884,8 +884,7 @@
                              (sort-by key lctx))))
          known-name? (fn [a]
                        (or (env/lookup (:env ps) (name/from-string (str a)))
-                           (simp/builtin-simproc? a)
-                           (env/lookup (simp/ensure-derivable (:env ps) a) (name/from-string (str a)))))
+                           (simp/builtin-simproc? a)))
         ;; Elab/Tactic/Simp.lean:353-374: wrap a resolved entry with its phase and direction.
          with-origin (fn [x post inv]
                        (cond
