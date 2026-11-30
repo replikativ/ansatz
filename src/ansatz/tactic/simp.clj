@@ -3863,8 +3863,12 @@
    spelled that way here, and `simp only` therefore started with an empty lemma set)."
   ["eq_self" "iff_self"])
 
-(def ^:private default-simp-lemmas
-  "Default simp lemma names (commonly used in Lean 4 Init)."
+(def ^:private legacy-default-simp-lemmas
+  "LEGACY: a hand-picked default simp set, used only for an attribute corpus without any `simp`
+   row (an env marked :simp-attrs-legacy by ansatz.core/prepare-proof-session). Lean's default
+   simp set is the `simp` extension's state (Meta/Tactic/Simp/SimpTheorems.lean getSimpTheorems):
+   every other env takes it from its corpus (ansatz.attrs :simp-lemmas / :simp-origins, or the
+   store's persistent simp index). Names the env lacks are skipped."
   [;; Init/Data/Nat/Basic.lean packing theorems (Lean 4.33.1).
    "Nat.add_eq" "Nat.sub_eq" "Nat.mul_eq"
    ;; Nat arithmetic
@@ -4210,14 +4214,16 @@
         (dissoc :state :unfold :revealed :seeded))))
 
 (defn- default-core-lemmas
-  "The hand-curated core, minus any name the inherited attributes register only in another
-   phase or direction (or erased): an imported `@[simp ←] n` or `@[simp ↓] n` must not come
-   back as a forward post rule through this fallback list."
+  "LEGACY (:simp-attrs-legacy, a corpus without simp rows): legacy-default-simp-lemmas, minus any
+   name registered only in another phase or direction (or erased), so a `@[simp ←] n` or
+   `@[simp ↓] n` does not come back as a forward post rule. Otherwise none: Lean's default simp
+   set is the inherited corpus alone."
   [env]
-  (let [forward (env/get-extension env :simp-lemmas #{})
-        other (into (set (keys (env/get-extension env :simp-origins {})))
-                    (keys (env/get-extension env :simp-masked {})))]
-    (remove #(and (not (contains? forward %)) (contains? other %)) default-simp-lemmas)))
+  (when (env/get-extension env :simp-attrs-legacy false)
+    (let [forward (env/get-extension env :simp-lemmas #{})
+          other (into (set (keys (env/get-extension env :simp-origins {})))
+                      (keys (env/get-extension env :simp-masked {})))]
+      (remove #(and (not (contains? forward %)) (contains? other %)) legacy-default-simp-lemmas))))
 
 (defn- term-arg-lemmas
   "Rules from proof-term simp arguments (Lean mkSimpTheoremFromExpr). A hypothesis that `*`
@@ -4246,7 +4252,7 @@
 (defn- default-simp-arg-context
   "The simp set elab-simp-args extends (Lean mkSimpContext, Elab/Tactic/Simp.lean:567-572):
    `simp only` starts from `simpOnlyBuiltins` alone, otherwise from the default @[simp] set —
-   the hand-curated core plus the inherited :simp-lemmas, the declarations it unfolds
+   the inherited :simp-lemmas (the legacy set for a corpus without simp rows), the declarations it unfolds
    (:simp-unfold, :simp-unfold-thms) and its erased origins."
   [env opts]
   (cond->
@@ -4315,10 +4321,9 @@
          ;; fresh binder fvars during inference don't collide with context fvars (which
          ;; corrupts abstraction — e.g. a fold step λacc x:K losing its K). See tc/attach-lctx.
         st (tc/attach-lctx (tc/mk-tc-state env) (:lctx goal))
-         ;; Lean 4: user lemma names are ADDED to the default @[simp] set. The default set is the
-         ;; hand-curated core PLUS any @[simp] lemmas inherited from Lean into the env's :simp-lemmas
-         ;; extension (ansatz.attrs) — empty unless attributes were imported, so this is a no-op for
-         ;; ansatz-alone and lets `(simp)` use Lean's real @[simp] corpus once inherited.
+         ;; Lean 4: user lemma names are ADDED to the default @[simp] set: the @[simp] lemmas
+         ;; inherited from Lean into the env's :simp-lemmas / :simp-origins extensions
+         ;; (ansatz.attrs), or the hand-picked legacy set for a corpus without simp rows.
          ;; Lean's `simp [h]` accepts any proof TERM, not just a lemma name. Split the user list:
          ;; Expr entries are proof terms (e.g. a projected typeclass axiom `WSemiring.mul_zero S inst`,
          ;; or a hypothesis fvar); everything else is a name to resolve against the env.

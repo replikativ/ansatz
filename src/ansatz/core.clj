@@ -187,6 +187,12 @@
         loaded (cond-> loaded
                  (not-any? #(= "unification-hint" (first %)) tuples)
                  meta/with-legacy-init-hint)
+        ;; LEGACY: a corpus without any `simp` row (an export loaded without its attributes) has
+        ;; no default simp set; simp falls back to a hand-picked one, marked :simp-attrs-legacy
+        ;; (ansatz.tactic.simp/default-core-lemmas). Otherwise the default set is the corpus's.
+        loaded (cond-> loaded
+                 (not-any? #(= "simp" (first %)) tuples)
+                 (env/with-extension :simp-attrs-legacy true))
         ;; LEGACY: a corpus without `default-instance` rows (Lean defaultInstanceExtension; a
         ;; store imported before them) gets Lean 4.33.1 Init's table from code, marked
         ;; :default-instances-legacy. Otherwise the rows filled :default-instances, as in Lean.
