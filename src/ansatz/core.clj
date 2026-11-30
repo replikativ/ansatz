@@ -1802,16 +1802,29 @@
         (elab-eqns/realize-unfold-requested ps syms)
         ps))))
 
+(clojure.core/defn- with-realized
+  "`ps'` with the declarations its tactic's elaborations realized (`cis`, Lean realizeConst into
+   the command's env): in its env and in `:realized-decls`."
+  [ps' cis]
+  (if (empty? cis)
+    ps'
+    (-> ps'
+        (update :env elab-eqns/add-realized-decls cis)
+        (update :realized-decls (fnil into []) (map #(.name ^ConstantInfo %) cis)))))
+
 (clojure.core/defn run-tactic [ps tac]
   (try
     (let [registry @tactic-registry
-          ps (realize-tactic-equations ps tac)]
-      (if (symbol? tac)
-        (if-let [f (get registry tac)] (f ps nil)
-                (throw (ex-info (str "Unknown tactic: " tac) {:kind :tactic-error :available (keys registry)})))
-        (let [[name & args] tac]
-          (if-let [f (get registry name)] (f ps (vec args))
-                  (throw (ex-info (str "Unknown tactic: " name) {:kind :tactic-error :available (keys registry)}))))))
+          ps (realize-tactic-equations ps tac)
+          realized (atom [])
+          ps' (binding [elab-eqns/*on-realized* #(swap! realized into %)]
+                (if (symbol? tac)
+                  (if-let [f (get registry tac)] (f ps nil)
+                          (throw (ex-info (str "Unknown tactic: " tac) {:kind :tactic-error :available (keys registry)})))
+                  (let [[name & args] tac]
+                    (if-let [f (get registry name)] (f ps (vec args))
+                            (throw (ex-info (str "Unknown tactic: " name) {:kind :tactic-error :available (keys registry)}))))))]
+      (with-realized ps' @realized))
     (catch clojure.lang.ExceptionInfo ex
       ;; Elaborating a tactic argument can fail before its meta operation runs.
       ;; Lean reports these as tactic failures too (e.g. any_goals (exact h)).
@@ -1841,7 +1854,10 @@
           before-arities @arity-registry
           before-instances @ansatz-instance-index]
       (try
-        (compile-fn)
+        ;; a reserved name the definition's elaboration realizes (Lean realizeConst) joins the
+        ;; session env, which a failure below rolls back
+        (binding [elab-eqns/*on-realized* #(swap! ansatz-env elab-eqns/add-realized-decls %)]
+          (compile-fn))
         (catch Throwable t
           ;; Admission, equation generation, and runtime emission share global state.
           ;; A failed emitter must not strand a verified name or its calling convention.
@@ -3223,7 +3239,13 @@
          ;; elaborates fvar-first via elab-signature; binder types and the statement go
          ;; through the SAME elaborator as function bodies (lean4: one elaborator for
          ;; terms and tactic goals).
-         goal-type (if expr-goal? prop-form (:type-ansatz (elab-signature env pairs prop-form)))
+         ;; a reserved name the statement mentions is realized into the theorem's env, which
+         ;; reaches the session only with the proof (Lean realizeConst in the command's env)
+         realized (atom [])
+         goal-type (if expr-goal? prop-form
+                       (binding [elab-eqns/*on-realized* #(swap! realized into %)]
+                         (:type-ansatz (elab-signature env pairs prop-form))))
+         env (elab-eqns/add-realized-decls env @realized)
          intro-names (if expr-goal? (mapv str params) (mapv (comp str first) pairs))
          cname (name/from-string (str thm-name))
          ;; A cached proof term (ansatz.proof-cache) replaces the tactic run; the kernel still

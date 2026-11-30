@@ -187,3 +187,50 @@
       (let [before (a/env)]
         (is (identical? before (elab-eqns/realize-eqns before "nr-lz")))))))
 
+(deftest reserved-equation-names-are-realized-on-resolution
+  ;; Lean ReservedNameAction.lean realizeGlobalName: resolving `f.eq_<i>`, `f.eq_def` or
+  ;; `f.eq_unfold` anywhere realizes it, into the env of the command doing the resolving; it
+  ;; reaches the session with that command. Lean pair: test/lean/reserved_eqn_names.lean
+  (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+    (eval '(ansatz.core/defn rn-ff [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
+    (eval '(ansatz.core/defn rn-len [l :- (List Nat)] Nat
+             (match l (List.nil) 0 (List.cons _ t) (+ (rn-len t) 1)))))
+  (testing "nothing exists after the definition, recursive or not"
+    (is (nil? (defined "rn-ff.eq_1")))
+    (is (nil? (defined "rn-len.eq_1")))
+    (is (nil? (defined "rn-len.eq_def"))))
+  (testing "a theorem statement mentioning an equation realizes it (the elaborator's name resolution)"
+    (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+      (eval '(ansatz.core/theorem rn-ff-eq1-self [] (= (= Nat (rn-ff 0) 1) rn-ff.eq_1 rn-ff.eq_1) (rfl))))
+    (is (some? (defined "rn-ff-eq1-self")))
+    (is (some? (defined "rn-ff.eq_1"))))
+  (testing "a failed theorem leaves the session env unchanged"
+    (let [before (a/env)
+          failed (try (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+                        (eval '(ansatz.core/theorem rn-len-bad [] (= (= Nat (rn-len (List.nil Nat)) 0) rn-len.eq_1 rn-len.eq_1)
+                                                    (exact Nat.zero))))
+                      false (catch Exception _ true))]
+      (is failed)
+      (is (identical? before (a/env)))
+      (is (nil? (defined "rn-len.eq_1")))))
+  (testing "a term-mode proof naming an equation of a structurally recursive definition"
+    (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+      (eval '(ansatz.core/theorem rn-len-nil [] (= Nat (rn-len (List.nil Nat)) 0) (exact rn-len.eq_1))))
+    (is (some? (defined "rn-len-nil")))
+    (is (some? (defined "rn-len.eq_2"))))
+  (testing "elaboration realizes into the env it uses, not the session's"
+    (let [before (a/env)
+          {env' :env} (ansatz.surface.elaborate/elaborate-in-context-with-env before {} 'rn-ff.eq_def nil {})]
+      (is (some? (env/lookup env' (name/from-string "rn-ff.eq_def"))))
+      (is (nil? (defined "rn-ff.eq_def")))
+      (is (identical? before (a/env)))))
+  (testing "eq_def and eq_unfold, as Lean states them"
+    (is (= ["∀ (n : Nat), @Eq.{1} Nat (rn-ff n) (@rn-ff.match_1.{1} (fun (_x : Nat) => Nat) n (fun (_ : Unit) => 1) (fun (_ : Unit) => 2) (fun (k : Nat) => HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) k 10))"
+            "@Eq.{1} (Nat → Nat) rn-ff (fun (n : Nat) => @rn-ff.match_1.{1} (fun (_x : Nat) => Nat) n (fun (_ : Unit) => 1) (fun (_ : Unit) => 2) (fun (k : Nat) => HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) k 10))"
+            "∀ (l : List Nat), @Eq.{1} Nat (rn-len l) (@rn-len.match_1.{1} (fun (_x : List Nat) => Nat) l (fun (_ : Unit) => 0) (fun (_ : Nat) => fun (t : List Nat) => HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) (rn-len t) 1))"
+            "@Eq.{1} (List Nat → Nat) rn-len (fun (l : List Nat) => @rn-len.match_1.{1} (fun (_x : List Nat) => Nat) l (fun (_ : Unit) => 0) (fun (_ : Nat) => fun (t : List Nat) => HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) (rn-len t) 1))"]
+           (mapv #(pp/pp (.type (ci %))) ["rn-ff.eq_def" "rn-ff.eq_unfold" "rn-len.eq_def" "rn-len.eq_unfold"])))
+    (doseq [n ["rn-ff.eq_def" "rn-ff.eq_unfold" "rn-len.eq_def" "rn-len.eq_unfold"]]
+      (is (env/verifies? (a/env) (.type (ci n)) (.value (ci n))) n)))
+  (testing "an index past the last equation stays unknown"
+    (is (nil? (ci "rn-len.eq_3")))))

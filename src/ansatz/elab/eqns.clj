@@ -566,6 +566,21 @@
                                               (funext-chain ctx xs (u/app (e/const' eq-def []) xs))))))]
             {:env env2 :added (conj (vec added) eq-unfold)}))))))
 
+(def ^:dynamic *on-realized*
+  "Where an elaboration's realized declarations go (Lean: realizeConst adds them to the CoreM
+   environment of the command running the elaboration). Bound by the command — a tactic step, a
+   theorem statement, a definition — to a fn of the added ConstantInfos; the elaborator realizes a
+   reserved name into the env it elaborates in and reports the additions here. Unbound, an
+   elaboration's realizations stay in its own env (`elaborate-in-context-with-env` returns it)."
+  nil)
+
+(defn add-realized-decls
+  "`env` with the realized declarations `cis` it lacks (already checked where they were realized)."
+  [env cis]
+  (reduce (fn [env ^ansatz.kernel.ConstantInfo ci]
+            (if (env/lookup env (.name ci)) env (env/add-constant env ci)))
+          env cis))
+
 (defn realize-reserved-name*
   "Lean's reserved-name actions for equation names (Meta/Eqns.lean, EqUnfold.lean, and
    Match/MatchEqs.lean for matchers), run when name resolution meets a reserved name that does

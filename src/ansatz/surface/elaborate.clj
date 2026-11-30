@@ -423,11 +423,28 @@
       (elab-error! "Type expected" {:form form :inferred (infer-with-mvars est expr)}))
     (zonk est expr)))
 
+(defn- realize-global-name!
+  "Lean realizeGlobalName (ReservedNameAction.lean): a reserved name that does not exist yet
+   (`f.eq_<i>`, `f.eq_def`, `f.eq_unfold`, a matcher's `m.eq_<i>`) is realized into the env this
+   elaboration uses, and the additions are reported to the command running it
+   (elab-eqns/*on-realized*). A failed realization leaves the name unknown."
+  [est base-name]
+  (when (re-find #"\.(eq_\d+|eq_def|eq_unfold|splitter)$" base-name)
+    (when-let [{env' :env added :added}
+               (try ((requiring-resolve 'ansatz.elab.eqns/realize-reserved-name*) (elab-env est) base-name)
+                    (catch Exception _ nil))]
+      (reset! (:env-ref est) env')
+      (when-let [report @(requiring-resolve 'ansatz.elab.eqns/*on-realized*)]
+        (report (mapv #(env/lookup! env' %) added)))
+      (env/lookup env' (name/from-string base-name)))))
+
 (defn- resolve-const
-  "Resolve a constant name, creating level metavars if levels not provided."
+  "Resolve a constant name, creating level metavars if levels not provided. A reserved name is
+   realized first (Lean realizeGlobalConstNoOverload)."
   [est base-name explicit-levels]
   (let [cname (name/from-string base-name)
-        ci (env/lookup (elab-env est) cname)]
+        ci (or (env/lookup (elab-env est) cname)
+               (realize-global-name! est base-name))]
     (when-not ci
       (elab-error! (str "Unknown constant: " base-name) {:name base-name}))
     (let [level-params (env/ci-level-params ci)
