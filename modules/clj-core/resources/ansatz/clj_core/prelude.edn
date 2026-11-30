@@ -176,8 +176,15 @@
   ([f] (prim* :noClaim))
   ([f coll] (quiet* (loop [s (prim* :seq coll) acc []]
                       (if s (recur (prim* :next s) (prim* :conj acc (f (prim* :first s)))) (prim* :lazyOf acc)))))
-  ([f c1 c2] (prim* :noClaim))
-  ([f c1 c2 c3] (prim* :noClaim))
+  ([f c1 c2] (quiet* (loop [s1 (prim* :seq c1) s2 (prim* :seq c2) acc []]
+                       (if (if s1 s2 false)
+                         (recur (prim* :next s1) (prim* :next s2) (prim* :conj acc (f (prim* :first s1) (prim* :first s2))))
+                         (prim* :lazyOf acc)))))
+  ([f c1 c2 c3] (quiet* (loop [s1 (prim* :seq c1) s2 (prim* :seq c2) s3 (prim* :seq c3) acc []]
+                          (if (if s1 (if s2 s3 false) false)
+                            (recur (prim* :next s1) (prim* :next s2) (prim* :next s3)
+                                   (prim* :conj acc (f (prim* :first s1) (prim* :first s2) (prim* :first s3))))
+                            (prim* :lazyOf acc)))))
   ([f c1 c2 c3 & colls] (prim* :noClaim)))
 (defn filter
   ([pred] (prim* :noClaim))
@@ -205,6 +212,387 @@
         (prim* :noClaim))
       nil)))
 
+;; ── S4 stage 2: the library on the full M0 corpus ───────────────────────────────────────────
+;; As clojure.core 1.12 defines them, over the primitives; where cljs.core's definition gives a
+;; different value the prelude asks the tower ((prim* :jsQ)). A function whose number or order of
+;; calls of its function argument differs between the hosts (sort's comparator, max-key's key)
+;; calls it under quiet*, so an effect there is no claim. The lazy ones are below, under quiet*.
+
+;; ── numbers ─────────────────────────────────────────────────────────────────────────────────
+
+(defn quot [num div] (prim* :quot num div))
+(defn rem [num div] (prim* :rem num div))
+(defn mod [num div] (prim* :mod num div))
+(defn / ([x] (prim* :div 1 x)) ([x y] (prim* :div x y)) ([x y & more] (reduce1 / (prim* :div x y) more)))
+(defn max ([x] x) ([x y] (prim* :max2 x y)) ([x y & more] (reduce1 max (prim* :max2 x y) more)))
+(defn min ([x] x) ([x y] (prim* :min2 x y)) ([x y & more] (reduce1 min (prim* :min2 x y) more)))
+(defn abs [a] (prim* :abs a))
+(defn compare [x y] (prim* :compare x y))
+(defn even? [n] (prim* :evenQ n))
+(defn odd? [n] (prim* :oddQ n))
+(defn integer? [n] (prim* :integerQ n))
+(defn pos-int? [x] (if (prim* :intQ x) (prim* :posQ x) false))
+(defn neg-int? [x] (if (prim* :intQ x) (prim* :negQ x) false))
+(defn nat-int? [x] (if (prim* :intQ x) (prim* :not (prim* :negQ x)) false))
+
+;; ── names, predicates ───────────────────────────────────────────────────────────────────────
+
+(defn keyword ([name] (prim* :keyword name)) ([ns name] (prim* :keyword2 ns name)))
+(defn symbol ([name] (prim* :symbol name)) ([ns name] (prim* :symbol2 ns name)))
+(defn name [x] (prim* :name x))
+(defn namespace [x] (prim* :namespace x))
+(defn char? [x] (prim* :charQ x))
+(defn sequential? [coll] (prim* :sequentialQ coll))
+(defn ident? [x] (if (prim* :keywordQ x) true (prim* :symbolQ x)))
+(defn simple-ident? [x] (if (ident? x) (prim* :nilQ (prim* :namespace x)) false))
+(defn qualified-ident? [x] (if (ident? x) (prim* :not (prim* :nilQ (prim* :namespace x))) false))
+(defn simple-keyword? [x] (if (prim* :keywordQ x) (prim* :nilQ (prim* :namespace x)) false))
+(defn qualified-keyword? [x] (if (prim* :keywordQ x) (prim* :not (prim* :nilQ (prim* :namespace x))) false))
+(defn simple-symbol? [x] (if (prim* :symbolQ x) (prim* :nilQ (prim* :namespace x)) false))
+(defn qualified-symbol? [x] (if (prim* :symbolQ x) (prim* :not (prim* :nilQ (prim* :namespace x))) false))
+(defn subs ([s start] (prim* :subs s start)) ([s start end] (prim* :subs3 s start end)))
+
+;; ── functions ───────────────────────────────────────────────────────────────────────────────
+
+(defn constantly [x] (fn ([] x) ([_] x) ([_ _] x) ([_ _ & args] x)))
+(defn complement [f]
+  (fn ([] (not (f))) ([x] (not (f x))) ([x y] (not (f x y))) ([x y & zs] (not (apply f x y zs)))))
+(defn comp
+  ([] identity)
+  ([f] f)
+  ([f g] (fn ([] (f (g))) ([x] (f (g x))) ([x y] (f (g x y))) ([x y z] (f (g x y z)))
+           ([x y z & args] (f (apply g x y z args)))))
+  ([f g & fs] (reduce1 comp (comp f g) fs)))
+(defn partial
+  ([f] f)
+  ([f arg1] (fn ([] (f arg1)) ([x] (f arg1 x)) ([x y] (f arg1 x y)) ([x y z] (f arg1 x y z))
+              ([x y z & args] (apply f arg1 x y z args))))
+  ([f arg1 arg2] (fn ([] (f arg1 arg2)) ([x] (f arg1 arg2 x)) ([x y] (f arg1 arg2 x y)) ([x y z] (f arg1 arg2 x y z))
+                   ([x y z & args] (apply f arg1 arg2 x y z args))))
+  ([f arg1 arg2 arg3] (fn ([] (f arg1 arg2 arg3)) ([x] (f arg1 arg2 arg3 x)) ([x y] (f arg1 arg2 arg3 x y))
+                        ([x y z] (f arg1 arg2 arg3 x y z)) ([x y z & args] (apply f arg1 arg2 arg3 x y z args))))
+  ([f arg1 arg2 arg3 & more] (fn [& args] (apply f arg1 arg2 arg3 (concat more args)))))
+(defn juxt
+  ([f] (fn ([] [(f)]) ([x] [(f x)]) ([x y] [(f x y)]) ([x y z] [(f x y z)]) ([x y z & args] [(apply f x y z args)])))
+  ([f g] (fn ([] [(f) (g)]) ([x] [(f x) (g x)]) ([x y] [(f x y) (g x y)]) ([x y z] [(f x y z) (g x y z)])
+           ([x y z & args] [(apply f x y z args) (apply g x y z args)])))
+  ([f g h] (fn ([] [(f) (g) (h)]) ([x] [(f x) (g x) (h x)]) ([x y] [(f x y) (g x y) (h x y)])
+             ([x y z] [(f x y z) (g x y z) (h x y z)])
+             ([x y z & args] [(apply f x y z args) (apply g x y z args) (apply h x y z args)])))
+  ([f g h & fs]
+   (let [fs (list* f g h fs)]
+     (fn ([] (reduce1 (fn [acc f] (conj acc (f))) [] fs))
+       ([x] (reduce1 (fn [acc f] (conj acc (f x))) [] fs))
+       ([x y] (reduce1 (fn [acc f] (conj acc (f x y))) [] fs))
+       ([x y z] (reduce1 (fn [acc f] (conj acc (f x y z))) [] fs))
+       ([x y z & args] (reduce1 (fn [acc f] (conj acc (apply f x y z args))) [] fs))))))
+(defn fnil
+  ([f x] (fn ([a] (f (if (nil? a) x a))) ([a b] (f (if (nil? a) x a) b)) ([a b c] (f (if (nil? a) x a) b c))
+           ([a b c & ds] (apply f (if (nil? a) x a) b c ds))))
+  ([f x y] (fn ([a b] (f (if (nil? a) x a) (if (nil? b) y b))) ([a b c] (f (if (nil? a) x a) (if (nil? b) y b) c))
+             ([a b c & ds] (apply f (if (nil? a) x a) (if (nil? b) y b) c ds))))
+  ([f x y z] (fn ([a b] (f (if (nil? a) x a) (if (nil? b) y b)))
+               ([a b c] (f (if (nil? a) x a) (if (nil? b) y b) (if (nil? c) z c)))
+               ([a b c & ds] (apply f (if (nil? a) x a) (if (nil? b) y b) (if (nil? c) z c) ds)))))
+
+;; ── collections ─────────────────────────────────────────────────────────────────────────────
+
+(defn list*
+  ([args] (prim* :seq args))
+  ([a args] (prim* :cons a args))
+  ([a b args] (prim* :cons a (prim* :cons b args)))
+  ([a b c args] (prim* :cons a (prim* :cons b (prim* :cons c args))))
+  ([a b c d & more] (prim* :cons a (prim* :cons b (prim* :cons c (prim* :cons d (spread more)))))))
+(defn spread [arglist]
+  (if (nil? arglist) nil
+      (if (nil? (next arglist)) (prim* :seq (first arglist))
+          (prim* :cons (first arglist) (spread (next arglist))))))
+(defn ffirst [x] (first (first x)))
+(defn fnext [x] (first (next x)))
+(defn nfirst [x] (next (first x)))
+(defn not-empty [coll] (if (seq coll) coll nil))
+(defn every? [pred coll]
+  (if (nil? (seq coll)) true (if (pred (first coll)) (recur pred (next coll)) false)))
+(defn not-every? [pred coll] (not (every? pred coll)))
+(defn some [pred coll]
+  (let [s (seq coll)] (if s (let [r (pred (first s))] (if r r (recur pred (next s)))) nil)))
+(defn not-any? [pred coll] (not (some pred coll)))
+(defn distinct?
+  ([x] true)
+  ([x y] (not (= x y)))
+  ([x y & more]
+   (if (not= x y)
+     (loop [s (prim* :setOf (list x y)) xs more]
+       (if xs (if (contains? s (first xs)) false (recur (conj s (first xs)) (next xs))) true))
+     false)))
+(defn contains? [coll key] (prim* :containsQ coll key))
+(defn dissoc
+  ([map] map)
+  ([map key] (prim* :dissoc map key))
+  ([map key & ks] (let [ret (prim* :dissoc map key)] (if ks (recur ret (first ks) (next ks)) ret))))
+(defn disj
+  ([set] set)
+  ([set key] (prim* :disj set key))
+  ([set key & ks] (let [ret (prim* :disj set key)] (if ks (recur ret (first ks) (next ks)) ret))))
+(defn hash-map ([] {}) ([& keyvals] (prim* :hashMap keyvals)))
+(defn array-map
+  ([] {})
+  ([& keyvals]
+   (let [m (loop [m {} s keyvals]
+             (if s (if (next s) (recur (assoc m (first s) (second s)) (nnext s)) (prim* :noClaim)) m))]
+     (if (<= (count m) 8) m (prim* :noClaim)))))
+(defn hash-set ([] #{}) ([& keys] (prim* :setOf keys)))
+(defn set [coll] (if (set? coll) coll (prim* :setOf (seq coll))))
+(defn peek [coll] (prim* :peek coll))
+(defn pop [coll] (prim* :pop coll))
+(defn subvec ([v start] (prim* :subvec v start (count v))) ([v start end] (prim* :subvec v start end)))
+(defn butlast [s] (loop [ret [] s s] (if (next s) (recur (conj ret (first s)) (next s)) (seq ret))))
+(defn nthnext [coll n] (loop [n n xs (seq coll)] (if (if xs (pos? n) false) (recur (dec n) (next xs)) xs)))
+(defn nthrest [coll n]
+  (loop [n n xs coll] (let [s (if (pos? n) (seq xs) nil)] (if s (recur (dec n) (rest s)) xs))))
+(defn take-last [n coll]
+  (loop [s (seq coll) lead (seq (drop n coll))] (if lead (recur (next s) (next lead)) s)))
+(defn reverse [coll]
+  (if (if (prim* :jsQ) (vector? coll) false)
+    ;; cljs: (rseq v), a seq (or () when empty)
+    (if (seq coll) (seq (vec (reduce1 conj () coll))) ())
+    (reduce1 conj () coll)))
+(defn merge [& maps]
+  (if (some identity maps) (reduce1 (fn [a b] (prim* :merge2 a b)) (first maps) (next maps)) nil))
+(defn merge-with [f & maps]
+  (if (some identity maps)
+    (let [merge-entry (fn [m e]
+                        (let [k (key e) v (val e)]
+                          (if (contains? m k) (assoc m k (f (get m k) v)) (assoc m k v))))
+          merge2 (fn [m1 m2] (reduce1 merge-entry (if m1 m1 {}) (seq m2)))]
+      (reduce1 merge2 (first maps) (next maps)))
+    nil))
+(defn zipmap [keys vals]
+  (loop [map {} ks (seq keys) vs (seq vals)]
+    (if (if ks vs false) (recur (assoc map (first ks) (first vs)) (next ks) (next vs)) map)))
+(defn select-keys [map keyseq]
+  (loop [ret {} ks (seq keyseq)]
+    (if ks
+      (let [entry (find map (first ks))] (recur (if entry (conj ret entry) ret) (next ks)))
+      ret)))
+(defn get-in
+  ([m ks] (reduce1 get m ks))
+  ([m ks not-found]
+   (loop [sentinel (fn []) m m ks (seq ks)]
+     (if ks
+       (let [m (get m (first ks) sentinel)] (if (identical? sentinel m) not-found (recur sentinel m (next ks))))
+       m))))
+(defn assoc-in [m ks v]
+  (let [k (first ks) ks (next ks)]
+    (if ks (assoc m k (assoc-in (get m k) ks v)) (assoc m k v))))
+(defn update
+  ([m k f] (assoc m k (f (get m k))))
+  ([m k f x] (assoc m k (f (get m k) x)))
+  ([m k f x y] (assoc m k (f (get m k) x y)))
+  ([m k f x y z] (assoc m k (f (get m k) x y z)))
+  ([m k f x y z & more] (assoc m k (apply f (get m k) x y z more))))
+(defn update-in [m ks f & args]
+  (let [up (fn up [m ks f args]
+             (let [k (first ks) ks (next ks)]
+               (if ks (assoc m k (up (get m k) ks f args)) (assoc m k (apply f (get m k) args)))))]
+    (up m ks f args)))
+(defn reduce-kv [f init coll]
+  (if (nil? coll)
+    init
+    (if (map? coll)
+      (reduce1 (fn [acc e] (f acc (key e) (val e))) init coll)
+      (if (vector? coll)
+        (loop [i 0 acc init] (if (< i (count coll)) (recur (inc i) (f acc i (nth coll i))) acc))
+        (prim* :noClaim)))))
+(defn update-vals [m f] (reduce-kv (fn [acc k v] (assoc acc k (f v))) (if (map? m) m {}) m))
+(defn update-keys [m f] (reduce-kv (fn [acc k v] (assoc acc (f k) v)) {} m))
+(defn frequencies [coll] (reduce1 (fn [counts x] (assoc counts x (inc (get counts x 0)))) {} coll))
+(defn group-by [f coll] (reduce1 (fn [ret x] (let [k (f x)] (assoc ret k (conj (get ret k []) x)))) {} coll))
+(defn filterv [pred coll] (reduce1 (fn [v o] (if (pred o) (conj v o) v)) [] coll))
+(defn run! [proc coll] (reduce1 (fn [_ x] (proc x)) nil coll) nil)
+(defn doall ([coll] coll) ([n coll] coll))
+(defn dorun ([coll] nil) ([n coll] nil))
+(defn split-at [n coll] [(take n coll) (drop n coll)])
+(defn split-with [pred coll] [(take-while pred coll) (drop-while pred coll)])
+
+;; max-key/min-key: the JVM calls k once per item, cljs twice per comparison
+(defn max-key
+  ([k x] x)
+  ([k x y] (quiet* (if (> (k x) (k y)) x y)))
+  ([k x y & more] (quiet* (reduce1 (fn [a b] (if (> (k a) (k b)) a b)) (if (> (k x) (k y)) x y) more))))
+(defn min-key
+  ([k x] x)
+  ([k x y] (quiet* (if (< (k x) (k y)) x y)))
+  ([k x y & more] (quiet* (reduce1 (fn [a b] (if (< (k a) (k b)) a b)) (if (< (k x) (k y)) x y) more))))
+
+;; sort: stable (TimSort on the JVM, goog.array.stableSort on cljs), so its result is the stable
+;; order of any comparator that is a total preorder on the items. The prelude sorts by merging,
+;; then checks the comparator on every pair of the result: comparator results that are no total
+;; preorder (the hosts' orders differ, TimSort may throw) are no claim, as is an effect of it.
+;; The comparator's value as Comparator.compare / fn->comparator read it: a boolean asks again
+;; with the arguments swapped; a long in the int range is its sign.
+(defn sort-sign [c x y]
+  (let [r (c x y)]
+    (if (boolean? r)
+      (if r -1 (if (c y x) 1 0))
+      (if (int? r)
+        (if (<= -2147483648 r 2147483647) (if (neg? r) -1 (if (zero? r) 0 1)) (prim* :noClaim))
+        (prim* :noClaim)))))
+(defn sort-merge [c xs ys]
+  (loop [i 0 j 0 acc []]
+    (if (< i (count xs))
+      (if (< j (count ys))
+        (if (pos? (sort-sign c (nth xs i) (nth ys j)))
+          (recur i (inc j) (conj acc (nth ys j)))
+          (recur (inc i) j (conj acc (nth xs i))))
+        (recur (inc i) j (conj acc (nth xs i))))
+      (if (< j (count ys)) (recur i (inc j) (conj acc (nth ys j))) acc))))
+(defn sort-vec [c v]
+  (if (< (count v) 2)
+    v
+    (let [h (quot (count v) 2)]
+      (sort-merge c (sort-vec c (subvec v 0 h)) (sort-vec c (subvec v h (count v)))))))
+;; the end of the tie run from i (the first j > i not tied with i), or nil when a pair from i
+;; contradicts the order: a later item before i, a sign that is not reversed, a tie after a strict one
+(defn sort-run [c v i]
+  (loop [j (inc i) end nil]
+    (if (< j (count v))
+      (let [a (sort-sign c (nth v i) (nth v j)) b (sort-sign c (nth v j) (nth v i))]
+        (if (zero? a)
+          (if (if (zero? b) (nil? end) false) (recur (inc j) nil) nil)
+          (if (if (neg? a) (pos? b) false) (recur (inc j) (if end end j)) nil)))
+      (if end end j))))
+(defn sort-valid? [c v]
+  (let [ends (loop [i 0 acc []] (if (< i (count v)) (let [e (sort-run c v i)] (if e (recur (inc i) (conj acc e)) nil)) acc))]
+    (if ends
+      (loop [i 0]
+        (if (< i (count v))
+          (if (loop [k (inc i)] (if (< k (nth ends i)) (if (= (nth ends k) (nth ends i)) (recur (inc k)) false) true))
+            (recur (inc i))
+            false)
+          true))
+      false)))
+(defn sort
+  ([coll] (sort compare coll))
+  ([comp coll]
+   (if (seq coll)
+     (quiet* (let [v (vec coll)]
+               (if (<= (count v) 64)
+                 (let [s (sort-vec comp v)] (if (sort-valid? comp s) (seq s) (prim* :noClaim)))
+                 (prim* :noClaim))))
+     ())))
+(defn sort-by
+  ([keyfn coll] (sort-by keyfn compare coll))
+  ([keyfn comp coll] (sort (fn [x y] (sort-sign comp (keyfn x) (keyfn y))) coll)))
+
+;; ── lazy library functions (S4 stage 2): realized eagerly under quiet*, as map and filter ──────
+
+(defn lazy-items
+  "The items of the seqable xs appended to the vector acc."
+  [acc xs] (loop [acc acc s (seq xs)] (if s (recur (conj acc (first s)) (next s)) acc)))
+(defn remove ([pred] (prim* :noClaim)) ([pred coll] (filter (complement pred) coll)))
+(defn keep
+  ([f] (prim* :noClaim))
+  ([f coll] (quiet* (loop [s (seq coll) acc []]
+                      (if s (let [x (f (first s))] (recur (next s) (if (nil? x) acc (conj acc x)))) (prim* :lazyOf acc))))))
+(defn keep-indexed
+  ([f] (prim* :noClaim))
+  ([f coll] (quiet* (loop [i 0 s (seq coll) acc []]
+                      (if s (let [x (f i (first s))] (recur (inc i) (next s) (if (nil? x) acc (conj acc x)))) (prim* :lazyOf acc))))))
+(defn map-indexed
+  ([f] (prim* :noClaim))
+  ([f coll] (quiet* (loop [i 0 s (seq coll) acc []]
+                      (if s (recur (inc i) (next s) (conj acc (f i (first s)))) (prim* :lazyOf acc))))))
+(defn take
+  ([n] (prim* :noClaim))
+  ([n coll] (quiet* (loop [n n s (seq coll) acc []]
+                      (if (if (pos? n) s false) (recur (dec n) (next s) (conj acc (first s))) (prim* :lazyOf acc))))))
+(defn take-while
+  ([pred] (prim* :noClaim))
+  ([pred coll] (quiet* (loop [s (seq coll) acc []]
+                         (if (if s (pred (first s)) false) (recur (next s) (conj acc (first s))) (prim* :lazyOf acc))))))
+(defn drop-while
+  ([pred] (prim* :noClaim))
+  ([pred coll] (quiet* (loop [s (seq coll)]
+                         (if (if s (pred (first s)) false) (recur (next s)) (prim* :lazyOf (lazy-items [] s)))))))
+;; drop (1.12, cljs 1.12): a vector is IDrop, it drops to its seq after n items, or () (its seq
+;; when n <= 0); nil, a list, a lazy seq or a Cons cell drops lazily; another seq may be IDrop
+;; or not (a vector's or array map's seq, a range: IDrop; an argument seq: on cljs only): no claim
+(defn drop
+  ([n] (prim* :noClaim))
+  ([n coll]
+   (if (vector? coll)
+     (if (pos? n) (let [s (nthnext coll n)] (if s s ())) (let [s (seq coll)] (if s s ())))
+     (if (if (nil? coll) true (if (list? coll) true (prim* :lazyQ coll)))
+       (quiet* (prim* :lazyOf (lazy-items [] (nthnext coll n))))
+       (prim* :noClaim)))))
+(defn drop-last
+  ([coll] (drop-last 1 coll))
+  ([n coll] (quiet* (let [v (vec coll) k (- (count v) n)]
+                      (prim* :lazyOf (if (pos? k) (subvec v 0 (min k (count v))) []))))))
+(defn take-nth
+  ([n] (prim* :noClaim))
+  ([n coll] (if (pos? n)
+              (quiet* (loop [s (seq coll) acc []] (if s (recur (nthnext s n) (conj acc (first s))) (prim* :lazyOf acc))))
+              (prim* :noClaim))))
+(defn concat
+  ([] (prim* :lazyOf []))
+  ([x] (quiet* (prim* :lazyOf (lazy-items [] x))))
+  ([x y] (quiet* (prim* :lazyOf (lazy-items (lazy-items [] x) y))))
+  ([x y & zs] (quiet* (prim* :lazyOf (reduce1 lazy-items (lazy-items (lazy-items [] x) y) zs)))))
+(defn mapcat
+  ([f] (prim* :noClaim))
+  ([f coll] (quiet* (prim* :lazyOf (reduce1 (fn [acc x] (lazy-items acc (f x))) [] coll))))
+  ([f c1 c2] (quiet* (prim* :lazyOf (reduce1 lazy-items [] (map f c1 c2)))))
+  ([f c1 c2 & colls] (prim* :noClaim)))
+(defn interleave
+  ([] ())
+  ([c1] (quiet* (prim* :lazyOf (lazy-items [] c1))))
+  ([c1 c2] (quiet* (loop [s1 (seq c1) s2 (seq c2) acc []]
+                     (if (if s1 s2 false) (recur (next s1) (next s2) (conj (conj acc (first s1)) (first s2))) (prim* :lazyOf acc)))))
+  ([c1 c2 & colls] (prim* :noClaim)))
+(defn interpose
+  ([sep] (prim* :noClaim))
+  ([sep coll] (quiet* (loop [s (seq coll) acc []]
+                        (if s (recur (next s) (conj (if (= 0 (count acc)) acc (conj acc sep)) (first s))) (prim* :lazyOf acc))))))
+(defn distinct
+  ([] (prim* :noClaim))
+  ;; clojure.core's step destructures its argument ([f :as xs]): nth of a set or map throws
+  ([coll] (quiet* (loop [s (do (nth coll 0 nil) (seq coll)) seen #{} acc []]
+                    (if s
+                      (if (contains? seen (first s)) (recur (next s) seen acc) (recur (next s) (conj seen (first s)) (conj acc (first s))))
+                      (prim* :lazyOf acc))))))
+;; partition and partition-all: the parts are seqs over the taken items (doall (take n s)), a
+;; lazy seq on both hosts
+(defn partition
+  ([n coll] (partition n n coll))
+  ([n step coll]
+   (if (if (pos? n) (pos? step) false)
+     (quiet* (loop [s (seq coll) acc []]
+               (let [p (take n s)]
+                 (if (= n (count p)) (recur (nthnext s step) (conj acc p)) (prim* :lazyOf acc)))))
+     (prim* :noClaim)))
+  ([n step pad coll] (prim* :noClaim)))
+(defn partition-all
+  ([n] (prim* :noClaim))
+  ([n coll] (partition-all n n coll))
+  ([n step coll]
+   (if (if (pos? n) (pos? step) false)
+     (quiet* (loop [s (seq coll) acc []] (if s (recur (nthnext s step) (conj acc (take n s))) (prim* :lazyOf acc))))
+     (prim* :noClaim))))
+(defn partition-by
+  ([f] (prim* :noClaim))
+  ([f coll] (quiet* (loop [s (seq coll) acc [] part [] k nil]
+                      (if s
+                        (let [x (first s) fx (f x)]
+                          (if (if (= 0 (count part)) true (= fx k))
+                            (recur (next s) acc (conj part x) (if (= 0 (count part)) fx k))
+                            (recur (next s) (conj acc (partition-run part)) [x] fx)))
+                        (prim* :lazyOf (if (= 0 (count part)) acc (conj acc (partition-run part)))))))))
+;; a run of partition-by: (cons fst (take-while … (next s))), a Cons cell on a lazy seq
+(defn partition-run [part] (prim* :cons (first part) (prim* :lazyOf (lazy-items [] (next part)))))
+
+
 ;; ── state (S3, §1.5): vars, atoms, volatiles ────────────────────────────────────────────────
 
 (defn alter-var-root [v f & args] (prim* :alterRoot v f args))
@@ -228,3 +616,22 @@
 (defn prn [& args] (prim* :noClaim))
 (defn pr [& args] (prim* :noClaim))
 (defn newline [& args] (prim* :noClaim))
+
+;; ── clojure.string (the prelude's second namespace) ─────────────────────────────────────────
+
+(in-ns 'clojure.string)
+
+(defn join
+  ([coll] (apply str coll))
+  ([separator coll]
+   (let [sep (str separator)]
+     (loop [sb (str (first coll)) more (next coll)]
+       (if more (recur (str sb sep (first more)) (next more)) sb)))))
+(defn upper-case [s] (prim* :upperCase s))
+(defn lower-case [s] (prim* :lowerCase s))
+(defn capitalize [s]
+  (if (< (count s) 2) (prim* :upperCase s) (str (prim* :upperCase (subs s 0 1)) (prim* :lowerCase (subs s 1)))))
+(defn blank? [s] (prim* :blankQ s))
+(defn starts-with? [s substr] (prim* :startsWithQ s substr))
+(defn ends-with? [s substr] (prim* :endsWithQ s substr))
+(defn includes? [s substr] (prim* :includesQ s substr))

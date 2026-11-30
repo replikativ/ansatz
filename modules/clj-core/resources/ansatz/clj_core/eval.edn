@@ -480,7 +480,15 @@
     (List.nil) true
     (List.cons a r) (match x (List.nil) false (List.cons b s) (Bool.and (Nat.beq a b) (CljCore.isPrefix r s)))))
 
-(a/defn CljCore.isCore [g :- (List Nat)] Bool (CljCore.isPrefix CljCore.coreNs g))
+;; "clojure.string/": the prelude's second namespace (S4 stage 2); its vars are as fixed as clojure.core's
+(a/defn CljCore.stringNs [] (List Nat)
+  (List.cons Nat 99 (List.cons Nat 108 (List.cons Nat 111 (List.cons Nat 106 (List.cons Nat 117 (List.cons Nat 114
+  (List.cons Nat 101 (List.cons Nat 46 (List.cons Nat 115 (List.cons Nat 116 (List.cons Nat 114 (List.cons Nat 105
+  (List.cons Nat 110 (List.cons Nat 103 (List.cons Nat 47 (List.nil Nat)))))))))))))))))
+
+;; a var of the model's library (clojure.core, clojure.string): fixed after the prelude
+(a/defn CljCore.isCore [g :- (List Nat)] Bool
+  (Bool.or (CljCore.isPrefix CljCore.coreNs g) (CljCore.isPrefix CljCore.stringNs g)))
 
 (a/defn CljCore.isDyn [w :- CljCore.World, g :- (List Nat)] Bool
   (match (CljCore.lookup w g) (Option.none) false (Option.some c) (CljCore.VarCell.dynamic c)))

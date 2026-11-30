@@ -9,7 +9,8 @@
 (ns ansatz.clj-core-test
   "CljCore (ansatz.clj-core, doc/clj-core-design.md): S1b types, syntax operations and the
    embedding chain; S2 the evaluator, the loader and the front end; S3 state and the oracle;
-   S4 map entries, the kinds of sequences and the model corpus gate.
+   S4 map entries, the kinds of sequences and the model corpus gate; S4 stage 2 the library and
+   the jvm113 profile.
    Moved from ansatz.clj-model-test with the module."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.edn :as edn]
@@ -546,6 +547,60 @@
         (check = :rest "CljM.rest" [x] :refines? true)
         (check = :cons "CljM.cons" [(tm 0) x])
         (check = :conj "CljM.conj1" [x (tm 0)])))))
+
+(deftest clj-core-s4-stage2-prims-agree-with-cljm
+  ;; S4 stage 2's term-level primitives against the CljM operations they re-implement, on
+  ;; closure-free inputs: where both claim, the claims are equal (`=` for collections the term
+  ;; level orders by insertion, CljM by its own rule). Where CljM claims nothing the term level
+  ;; may claim (it refines CljM: maps of 9+ entries after dissoc stay hashed, strings outside the
+  ;; BMP, keys compared by `=` rather than as scalars); the host probes check those claims.
+  (clj-core-eval!)
+  (let [prims (core/core-fn "CljCore.primsJvm")
+        iotaM (core/core-fn "CljCore.iotaM")
+        piM (core/core-fn "CljCore.piM")
+        run (fn [op args] (let [res (prims (front/prim-op op) (apply list args))]
+                            (case (long (nth res 0)) 0 {:value (cev/decode (nth res 1))} 1 :throws 2 :no-claim)))
+        cljm (fn [k args] (let [vs (map piM args)]
+                            (if (some nil? vs) :none
+                                (if-let [{v :some} (m/opt-value (apply (m/model-fn k) vs))] (m/cljv->edn v) :none))))
+        tm (fn [x] (iotaM (m/edn->cljv x)))
+        check (fn [op k args]
+                (let [term (run op args) want (cljm k args)]
+                  (when (and (map? term) (not= :none want))
+                    (is (= (:value term) want) (str (name op) " " (pr-str args) ": " (pr-str term) " vs CljM " (pr-str want))))))
+        data [nil 0 1 -5 "" "ab" "a/b" "AbC" " \t" :k :a/b 'x 'a/b [] [1 2] '(1 2) {} {:a 1 :b 2} #{1 2} true]]
+    (doseq [x data]
+      (doseq [[op k] [[:keyword "CljM.keyword"] [:name "CljM.name"] [:upperCase "CljM.upperCase"]
+                      [:lowerCase "CljM.lowerCase"] [:blankQ "CljM.blankQ"] [:sequentialQ "CljM.sequentialQ"]
+                      [:charQ "CljM.charQ"] [:evenQ "CljM.evenQ"] [:oddQ "CljM.oddQ"]]]
+        (check op k [(tm x)]))
+      (doseq [y data]
+        (doseq [[op k] [[:containsQ "CljM.containsQ"] [:dissoc "CljM.dissoc"] [:startsWithQ "CljM.startsWithQ"]
+                        [:endsWithQ "CljM.endsWithQ"] [:includesQ "CljM.includesQ"] [:keyword2 "CljM.keyword2"]
+                        [:max2 "CljM.max2"] [:min2 "CljM.min2"] [:subs "CljM.subs"] [:conj "CljM.conj1"]]]
+          (check op k [(tm x) (tm y)]))))
+    (doseq [s ["" "abc" "hello"] i [-1 0 1 2 5] j [0 1 3 6]]
+      (check :subs3 "CljM.subs3" [(tm s) (tm i) (tm j)]))
+    (testing "set and hash-set: the items deduplicated, first kept"
+      (doseq [xs [[] [1 2 1] [:a :b :a :c] ["x" "x"]]]
+        (check :setOf "CljM.set" [(tm (seq xs))])
+        (check :setOf "CljM.hashSet" [(tm (seq xs))])))
+    (testing "the JVM's long division and compare"
+      (is (= {:value 3} (run :quot [(tm 7) (tm 2)])))
+      (is (= {:value -1} (run :rem [(tm -7) (tm 2)])))
+      (is (= {:value 1} (run :mod [(tm -7) (tm 2)])))
+      (is (= {:value Long/MIN_VALUE} (run :quot [(tm Long/MIN_VALUE) (tm -1)])))
+      (is (= :throws (run :quot [(tm 1) (tm 0)])))
+      (is (= :no-claim (run :div [(tm 1) (tm 2)])) "a Ratio is out of scope")
+      (is (= {:value -1} (run :compare [(tm "a") (tm "b")])))
+      (is (= {:value -31} (run :compare [(tm "a") (tm "")])) "String.compareTo's difference")
+      (is (= :throws (run :compare [(tm 1) (tm "a")]))))
+    (testing "double comparisons by their bits"
+      (is (= {:value true} (run :lt [(tm 1.5) (tm 2)])))
+      (is (= {:value false} (run :lt [(tm ##NaN) (tm 2)])))
+      (is (= {:value true} (run :numEq [(tm 0.0) (tm -0.0)])))
+      (is (= {:value true} (run :zeroQ [(tm -0.0)])))
+      (is (= :no-claim (run :lt [(tm 9007199254740993) (tm 1.0)])) "the JVM rounds the long"))))
 
 (defn- run-with-oracle
   "The jvm112 outcome of FORM under an oracle given by the functions hash (key term → position)
