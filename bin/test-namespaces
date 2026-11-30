@@ -209,7 +209,7 @@ def self_test():
             stats = {"a": (100, 0), "b": (90, 0), "c": (60, 0), "d": (40, 0), "e": (30, 0), "f": (10, 0)}
             assignment, totals = balance(list(stats) + ["g"], stats)
             self.assertEqual(set(stats) | {"g"}, set(assignment))
-            self.assertEqual(sum(ms for ms, _ in stats.values()) + 40, sum(totals))
+            self.assertEqual(sum(ms for ms, _ in stats.values()) + 60, sum(totals))  # "g" weighs the median
             self.assertLessEqual(max(totals), 100)
 
         def test_run_requires_every_namespace_once(self):

@@ -1017,7 +1017,18 @@ the Eclipse Public License 1.0 (see its [LICENSE](modules/clj-core/LICENSE) and
 
 `bin/run-unittests 0` through `bin/run-unittests 3` run disjoint groups of all
 `test/**/*_test.clj` namespaces, excluding `:wip` tests. Discovery includes new
-namespaces automatically. Discovery reads each file with the Clojure reader,
+namespaces automatically. The group of a namespace is stable: `bin/test-groups.json`
+records the group of every namespace measured so far (balanced by CI time), and a
+namespace not listed there goes to the group given by the SHA-256 of its name, so
+adding or removing a namespace never moves another one. `python3 bin/test-namespaces
+--rebalance <logs>` rewrites the file from CI logs when the groups' times drift apart.
+Each group runs in one JVM, one namespace at a time (`bin/run-test-group.clj`), which
+prints `NS-STATS <ns> ms=… peak-after-gc-mb=… live-after-mb=… live-decls=…` after each
+namespace: its wall time, the most heap in use after any GC while it ran, and the heap
+and kernel declarations still live after a full GC once it finished, and the full GCs
+heap pressure forced meanwhile. `live-after-mb` should stay flat along a group: a value
+that keeps rising means something retains every namespace's state, and the group's heap
+then depends on which namespaces share it. Discovery reads each file with the Clojure reader,
 checks its namespace against its path, rejects duplicate/ambiguous declarations,
 and verifies the four groups cover every eligible namespace exactly once. The
 runner compares its selected list with every `Testing <ns>` line and fails on

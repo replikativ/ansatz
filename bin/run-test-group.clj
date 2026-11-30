@@ -1,9 +1,20 @@
 (ns ci.run-test-group
-  "Run test namespaces in one JVM, one namespace at a time, and report each namespace's
-   wall time and heap: the peak heap in use after any GC while it ran (what an OOM is about)
-   and the heap still live after a full GC once it finished (what it leaves to the next one).
+  "Run test namespaces in one JVM, one namespace at a time, and report each namespace's wall
+   time and heap, so a CI group's memory can be attributed to the namespaces in it:
 
-   Usage: clojure -M:ci:test-group bin/run-test-group.clj NS...
+     NS-STATS <ns> ms=… peak-after-gc-mb=… live-after-mb=… live-decls=… full-gcs=…
+
+   peak-after-gc-mb  most heap in use right after any GC while the namespace ran (G1 leaves
+                     old-generation garbage until a mixed collection, so this bounds what the
+                     namespace needed from above);
+   live-after-mb     heap live after a full GC once it finished: what it leaves behind for the
+                     rest of the group. It should stay flat along a group;
+   live-decls        kernel declarations (ConstantInfo) still live — a bundled Init Env has
+                     ~7,300, so this counts the whole environments something still holds;
+   full-gcs          full collections the heap forced while it ran (not the measurement's own):
+                     nonzero means the namespace ran close to the heap limit.
+
+   Usage: clojure -M:ci:test-group NS...   (bin/run-unittests)
    Vars with :wip metadata are excluded, as `cognitect.test-runner -e :wip` does."
   (:require [clojure.string :as str]
             [clojure.test :as t])
@@ -14,53 +25,37 @@
 
 (def ^:private mb (* 1024.0 1024.0))
 
-(defn- heap-pools []
-  (filter #(= MemoryType/HEAP (.getType %)) (ManagementFactory/getMemoryPoolMXBeans)))
-
-(defn- heap-used []
-  (reduce + (map #(.getUsed (.getUsage %)) (heap-pools))))
-
-(def ^:private peak-after-gc
-  "Largest heap occupancy observed right after a GC since the last reset."
-  (atom 0))
+(def ^:private peak-after-gc (atom 0))
+(def ^:private full-gcs (atom 0))
 
 (defn- install-gc-listener! []
-  (let [heap-names (set (map #(.getName %) (heap-pools)))
+  (let [heap? (set (keep #(when (= MemoryType/HEAP (.getType %)) (.getName %))
+                         (ManagementFactory/getMemoryPoolMXBeans)))
         listener (reify NotificationListener
                    (handleNotification [_ n _]
                      (when (= (.getType n) GarbageCollectionNotificationInfo/GARBAGE_COLLECTION_NOTIFICATION)
                        (let [info (GarbageCollectionNotificationInfo/from ^CompositeData (.getUserData n))
                              after (reduce + (for [[pool usage] (.getMemoryUsageAfterGc (.getGcInfo info))
-                                                   :when (heap-names pool)]
+                                                   :when (heap? pool)]
                                                (.getUsed usage)))]
-                         (swap! peak-after-gc max after)))))]
+                         (swap! peak-after-gc max after)
+                         (when (and (= "end of major GC" (.getGcAction info))
+                                    (not (#{"System.gc()" "Heap Inspection Initiated GC"} (.getGcCause info))))
+                           (swap! full-gcs inc))))))]
     (doseq [gc (ManagementFactory/getGarbageCollectorMXBeans)]
       (.addNotificationListener ^NotificationEmitter gc listener nil nil))))
 
 (defn- live-heap
-  "Heap in use after a full GC (System/gc is a full collection with G1's default settings)."
-  []
-  (System/gc)
-  (heap-used))
-
-(defn- live-constants
-  "Live kernel declarations (ConstantInfo instances) on the heap: a bundled Init Env holds ~7,300,
-   so this counts how many whole environments are still reachable."
+  "{:bytes :decls} live after a full GC: the class histogram collects first, then counts."
   []
   (let [histogram (.invoke (ManagementFactory/getPlatformMBeanServer)
                            (ObjectName. "com.sun.management:type=DiagnosticCommand")
                            "gcClassHistogram" (object-array [(into-array String [])])
-                           (into-array String ["[Ljava.lang.String;"]))]
-    (or (some (fn [line]
-                (when-let [[_ n] (re-find #"^\s*\d+:\s+(\d+)\s+\d+\s+ansatz\.kernel\.ConstantInfo\s*$" line)]
-                  (parse-long n)))
-              (str/split-lines histogram))
-        0)))
-
-(def ^:private reset-session
-  "With ANSATZ_TEST_RESET_SESSION set: re-install the session captured before the first namespace
-   (nil Env, empty caches) after each namespace."
-  (atom nil))
+                           (into-array String ["[Ljava.lang.String;"]))
+        lines (str/split-lines histogram)
+        field (fn [re] (some #(some-> (re-find re %) second parse-long) lines))]
+    {:bytes (or (field #"^Total\s+\d+\s+(\d+)\s*$") 0)
+     :decls (or (field #"^\s*\d+:\s+(\d+)\s+\d+\s+ansatz\.kernel\.ConstantInfo\s*$") 0)}))
 
 (defn- exclude-wip!
   "Hide :wip tests the way cognitect.test-runner's -e :wip does; returns a restore thunk."
@@ -71,8 +66,11 @@
     (doseq [v hidden] (alter-meta! v #(-> % (assoc ::test (:test %)) (dissoc :test))))
     (fn [] (doseq [v hidden] (alter-meta! v #(-> % (assoc :test (::test %)) (dissoc ::test)))))))
 
+(def ^:private measuring-ms (atom 0))
+
 (defn- run-namespace [ns]
   (reset! peak-after-gc 0)
+  (reset! full-gcs 0)
   (let [start (System/nanoTime)
         counters (try
                    (require ns)
@@ -86,11 +84,13 @@
                      (println "ERROR loading or running" ns)
                      (.printStackTrace e)
                      {:test 0 :pass 0 :fail 0 :error 1}))
-        ms (quot (- (System/nanoTime) start) 1000000)
-        _ (when-let [reset @reset-session] (reset))
-        live (live-heap)]
-    (println (format "NS-STATS %s ms=%d peak-after-gc-mb=%.0f live-after-mb=%.0f live-decls=%d"
-                     ns ms (/ (max @peak-after-gc live) mb) (/ live mb) (live-constants)))
+        end (System/nanoTime)
+        forced @full-gcs
+        {:keys [bytes decls]} (live-heap)]
+    (swap! measuring-ms + (quot (- (System/nanoTime) end) 1000000))
+    (println (format "NS-STATS %s ms=%d peak-after-gc-mb=%.0f live-after-mb=%.0f live-decls=%d full-gcs=%d"
+                     ns (quot (- end start) 1000000) (/ (max @peak-after-gc bytes) mb) (/ bytes mb)
+                     decls forced))
     (flush)
     counters))
 
@@ -98,17 +98,13 @@
   (install-gc-listener!)
   ;; Load the code every namespace shares first, so the first namespace's time is its own.
   (let [start (System/nanoTime)]
-    (require 'ansatz.core 'ansatz.fixtures 'ansatz.test-env 'ansatz.session)
-    (when (System/getenv "ANSATZ_TEST_RESET_SESSION")
-      (let [pristine ((resolve 'ansatz.session/capture))
-            activate! (resolve 'ansatz.session/activate!)]
-        (reset! reset-session #(activate! pristine))))
+    (require 'ansatz.core 'ansatz.fixtures 'ansatz.test-env)
     (println (format "RUNNER-STARTUP ms=%d live-after-mb=%.0f"
-                     (quot (- (System/nanoTime) start) 1000000) (/ (live-heap) mb))))
-  (let [nses (map symbol names)
-        totals (apply merge-with + {:test 0 :pass 0 :fail 0 :error 0}
-                      (mapv run-namespace nses))
+                     (quot (- (System/nanoTime) start) 1000000) (/ (:bytes (live-heap)) mb))))
+  (let [totals (apply merge-with + {:test 0 :pass 0 :fail 0 :error 0}
+                      (mapv run-namespace (map symbol names)))
         {:keys [test pass fail error]} totals]
+    (println (format "RUNNER-MEASUREMENT ms=%d (full GCs after each namespace)" @measuring-ms))
     (println (format "\nRan %d tests containing %d assertions.\n%d failures, %d errors."
                      test (+ pass fail error) fail error))
     (shutdown-agents)
