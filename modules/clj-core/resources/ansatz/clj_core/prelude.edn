@@ -18,8 +18,10 @@
 ;; `(prim* :noClaim)`, never a guess. Calls of these functions at an arity where the JVM
 ;; inlines them become the primitive directly (front end); these definitions serve the other
 ;; arities and first-class uses ((apply + xs), (#'inc 1), (mapv inc v)).
-;; Not here, so a use is no claim: most lazy functions (S3 realizes map and filter under `quiet`),
-;; printing (M2), hashing, sorted collections, strings beyond str.
+;; Not here, so a use is no claim: printing (M2), hashing, sorted collections, transients,
+;; transducers, infinite seqs (S4b), regexes. The lazy functions realize their result eagerly
+;; under quiet* (S3: map and filter; S4 stage 2: the rest of the section "lazy library functions").
+;; Since S4 stage 2 a second library namespace, clojure.string, follows (in-ns at the end).
 
 (defn reduce1 [f val coll]
   (loop [acc val s (prim* :seq coll)]
