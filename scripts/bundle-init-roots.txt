@@ -2917,3 +2917,7 @@ List.getD
 String.ofList_toList
 String.toList_ofList
 Float.toBits
+Nat.add_eq
+Nat.sub_eq
+Nat.mul_eq
+Nat.le_eq

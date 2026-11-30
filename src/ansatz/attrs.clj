@@ -13,6 +13,9 @@
      unification-hint → :unification-hints (Lean unificationHintExtension: a DiscrTree of the
        hint declarations keyed by their patterns' left-hand sides, meta/add-unification-hint-entry)
      recursive → :recursive-defs, smart-unfolding → :smart-unfolding-defs
+     default-instance → :default-instances (Lean defaultInstanceExtension: class → [[instance
+       priority] …], latest registration first, as addDefaultInstanceEntry conses; see
+       ansatz.tactic.default-instance)
    plus :simp-priorities — {name → priority} for the @[simp] lemmas whose priority is NOT
    Lean's default (`@[simp low]` / `@[simp high]`). Priority is not decoration: `Bool.false_eq`
    and `Bool.true_eq` are confluent only because they are low.
@@ -43,7 +46,7 @@
   {"simp" :simp-lemmas, "unfold" :simp-unfold, "unfold-thms" :simp-unfold-thms,
    "extern" :extern, "csimp" :csimp, "impl" :implemented-by, "class" :classes,
    "reducibility" :reducibility-status, "recursive" :recursive-defs, "smart-unfolding" :smart-unfolding-defs,
-   "unification-hint" :unification-hints})
+   "unification-hint" :unification-hints, "default-instance" :default-instances})
 
 (def default-simp-priority
   "Lean's `eval_prio default` — the priority every @[simp] lemma has unless it says otherwise.
@@ -114,10 +117,11 @@
                            (cond
                              (= "reducibility" kind) (contains? metadata/reducibility-statuses target)
                              (= "unfold-thms" kind) (and (vector? target) (every? valid-name? target))
-                             (map-kinds kind) (valid-name? target)
+                             (or (map-kinds kind) (= "default-instance" kind)) (valid-name? target)
                              :else (nil? target))
-                           (if (= "simp" kind)
-                             (or (nil? priority) (and (integer? priority) (<= 0 priority metadata/max-priority)))
+                           (case kind
+                             "simp" (or (nil? priority) (and (integer? priority) (<= 0 priority metadata/max-priority)))
+                             "default-instance" (and (integer? priority) (<= 0 priority metadata/max-priority))
                              (nil? priority)))
               (throw (ex-info "Invalid persisted attribute tuple" {:kind kind :name declaration})))
             tuple)) tuples))
@@ -208,6 +212,9 @@
                                       (simp-sources/mark-local-registration n))
                      ;; Lean's unificationHintExtension: the hint enters the DiscrTree
                      (= "unification-hint" k) (meta/add-unification-hint-entry e n)
+                     ;; Meta/Instances.lean addDefaultInstanceEntry: cons onto the class's list
+                     (= "default-instance" k)
+                     (env/update-extension e ext-key {} update target #(into [[n (long prio)]] %))
                      (map-kinds k) (env/update-extension e ext-key {} assoc n target)
                      :else (env/update-extension e ext-key #{} conj n))
                    (update stats (if origin :simp-origins ext-key) (fnil inc 0))]

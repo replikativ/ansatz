@@ -140,7 +140,7 @@
 (clojure.core/defn init!
   "Load an Ansatz environment and build the instance index.
 
-   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,258 Lean 4.36.0
+   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,262 Lean 4.36.0
    `Init` declarations) straight from the jar, in TRUST mode. Enough for ordinary
    verified `defn`/`theorem` over Nat/List/Bool with no store to build. Also via
    the name \"medium\".
