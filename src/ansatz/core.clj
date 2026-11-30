@@ -38,6 +38,7 @@
             [ansatz.inductive :as inductive]
             [ansatz.elab.structural :as structural]
             [ansatz.elab.structural-eqns :as structural-eqns]
+            [ansatz.elab.eqns :as elab-eqns]
             [ansatz.elab.structural-smart-unfolding :as sunfold]
             [ansatz.surface.ingest :as ingest]
             [ansatz.meta.constructions.injective :as injective]
@@ -1763,9 +1764,31 @@
                         {:kind :tactic-error :limit :max-rec-depth :goal-state goals :failed-tactic tac}
                         ex))))))
 
+(def ^:private equation-tactics
+  "Tactics whose definition arguments request the definition's equations (Lean: simp/dsimp args →
+   mkSimpEntryOfDeclToUnfold → getEqnsFor?; rw → getEqnsFor?; grind [f] → getEqnsFor?)."
+  '#{simp simp_all dsimp rewrite rw grind})
+
+(clojure.core/defn- realize-tactic-equations
+  "Realize the equations a tactic requests into the proof's env before it runs (Lean realizes a
+   reserved equation name on first use, ReservedNameAction / getEqnsFor?): the lazily realized
+   definitions named as arguments of an equation-consuming tactic, and the definition of every
+   `f.eq_<i>` the tactic mentions. The new declarations are recorded in `:realized-decls`, so a
+   matcher split that restarts from the session env carries them over; they reach the session env
+   with the proof."
+  [ps tac]
+  (if-not (seq? tac)
+    ps
+    (let [syms (filter symbol? (tree-seq coll? seq (rest tac)))]
+      (elab-eqns/realize-requested
+       ps (if (contains? equation-tactics (first tac))
+            syms
+            (filter #(re-matches #".+\.eq_\d+" (str %)) syms))))))
+
 (clojure.core/defn run-tactic [ps tac]
   (try
-    (let [registry @tactic-registry]
+    (let [registry @tactic-registry
+          ps (realize-tactic-equations ps tac)]
       (if (symbol? tac)
         (if-let [f (get registry tac)] (f ps nil)
                 (throw (ex-info (str "Unknown tactic: " tac) {:kind :tactic-error :available (keys registry)})))
@@ -2494,8 +2517,15 @@
                   ctor-eq? (and rec-info
                                 (e/bvar? major) (< (e/bvar-idx major) n))
                   _ (when (and (not ctor-eq?) (not structural-matcher?))
-                      (let [eqn (install-unfold-equation! fn-name body-ansatz)]
-                        (swap! equation-names conj [cname eqn])))]
+                      (if (and (not recursive?) (not explicit-ih?))
+                        ;; Lean Meta/Eqns.lean: a non-recursive definition's equations are
+                        ;; reserved names realized on first request (getEqnsFor? →
+                        ;; Elab/PreDefinition/Eqns.lean mkEqns declName #[], realizeConst);
+                        ;; addDecl creates none. elab-eqns/realize-eqns builds them into the
+                        ;; requesting proof's env.
+                        (swap! ansatz-env elab-eqns/mark-lazy-eqns cname)
+                        (let [eqn (install-unfold-equation! fn-name body-ansatz)]
+                          (swap! equation-names conj [cname eqn]))))]
               (when ctor-eq?
                 (let [^ConstantInfo rci (env/lookup env' (e/const-name rec-head))
                       np (.numParams rci)
@@ -3070,7 +3100,12 @@
         _ (swap! ansatz-env
                  (fn [env]
                    (let [own (fn [owner] (mapv second (filter #(= owner (first %)) @equation-names)))
-                         env (eqns/register-eqn-thms env cname (own cname) @equation-errors)]
+                         ;; a lazily realized definition has no inventory until its equations
+                         ;; are requested (Lean registerEqnThms runs in getEqnsFor?)
+                         env (if (and (elab-eqns/lazy-eqns? env cname) (empty? (own cname))
+                                      (empty? @equation-errors))
+                               env
+                               (eqns/register-eqn-thms env cname (own cname) @equation-errors))]
                      (reduce (fn [env aux]
                                (eqns/register-eqn-thms env aux (own aux) @equation-errors))
                              env @equation-auxiliaries))))

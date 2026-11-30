@@ -45,6 +45,7 @@
             [ansatz.tactic.simp.simproc :as simproc]
             [ansatz.meta :as meta]
             [ansatz.meta.rec-ext :as rec-ext]
+            [ansatz.elab.eqns :as elab-eqns]
             [ansatz.elab.structural-smart-unfolding :as sunfold]
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.tc :as tc]
@@ -2499,6 +2500,100 @@
                       r))))]
       (visit value))))
 
+(defn- ctor-head
+  "The constructor at the head of `x` (a Nat literal as Nat.zero/Nat.succ), or nil."
+  [env x]
+  (cond
+    (e/lit-nat? x) (if (zero? (e/lit-nat-val x)) "Nat.zero" "Nat.succ")
+    :else (let [h (e/get-app-fn x)
+                ci (when (e/const? h) (env/lookup env (e/const-name h)))]
+            (when (and ci (.isCtor ^ConstantInfo ci)) (name/->string (e/const-name h))))))
+
+(defn- discr-cannot-match?
+  "Whether the matcher-equation pattern `pat` certainly fails to unify with the discriminant
+   `actual` at reducible transparency, as Lean's isDefEq decides it: `pat` is a constructor of a
+   type without structure eta, and `actual`, reduced without delta, is a different constructor,
+   a local, or an application of a constant that cannot unfold at reducible transparency (and is
+   no matcher). A cheap filter in front of tryTheorem?; anything else goes to isDefEq."
+  [st env pat actual]
+  (when-let [pc (ctor-head env pat)]
+    (let [ind (.inductName ^ConstantInfo (env/lookup! env (name/from-string pc)))
+          ^ConstantInfo ici (env/lookup! env ind)
+          structure-like? (and (= 1 (count (.ctors ici))) (zero? (.numIndices ici)))]
+      (when-not structure-like?
+        (let [w (red/whnf-no-delta env actual (:lctx st))
+              ac (ctor-head env w)
+              h (e/get-app-fn w)]
+          (cond
+            ac (not= ac pc)
+            (e/fvar? h) (nil? (:value (red/lctx-lookup (:lctx st) (e/fvar-id h))))
+            (e/const? h) (let [n (e/const-name h)]
+                           (and (not (meta/can-unfold-default? env n :reducible))
+                                (nil? (matcher-info/get-matcher-info-core? env (name/->string n)))
+                                (not (.endsWith ^String (name/->string n) ".casesOn"))
+                                (not (.endsWith ^String (name/->string n) ".rec"))))
+            :else false))))))
+
+(defn- try-match-eqn
+  "Lean simpMatchCore's `tryTheorem?` with the matcher equation `eq-ci` (alternative `i`):
+   `∀ params motive fields alts, guards → m params motive pats alts = rhs`. Lean's isDefEq of the
+   equation's LHS with the application compares their arguments (one head constant): params,
+   motive and alternatives are the application's own, the patterns are unified with the
+   discriminants (fields become metavariables), and the overlap hypotheses are discharged
+   (synthesizeArgs). Arguments beyond the alternatives are applied with congrFun
+   (tryTheoremWithExtraArgs)."
+  [st env lemma-index expr config ^ConstantInfo eq-ci info i]
+  (let [[head args] (e/get-app-fn-args expr)
+        args (vec args)
+        np (:num-params info) nd (:num-discrs info) na (count (:alts info))
+        arity (+ np 1 nd na)]
+    (when (>= (count args) arity)
+      (let [params (subvec args 0 np)
+            discrs (subvec args (inc np) (+ np 1 nd))
+            alts (subvec args (+ np 1 nd) arity)
+            extra (subvec args arity)
+            {:keys [num-fields unit-thunk]} (nth (:alts info) i)
+            nf (if unit-thunk 0 num-fields)
+            inst (fn [t xs] (reduce (fn [t x] (e/instantiate1 (e/forall-body t) x)) t xs))
+            ty (e/instantiate-level-params (.type eq-ci) (zipmap (vec (.levelParams eq-ci)) (e/const-levels head)))
+            ty (inst ty (conj params (nth args np)))
+            mctx (atom (meta/inc-depth meta/empty-context))
+            id-base (inc (reduce max 9000000 (meta/collect-expr-mvars expr)))
+            [fields _] (forall-meta-telescope mctx (:lctx st) id-base ty nf)
+            ty (inst (inst ty fields) alts)
+            n-guards (loop [t ty n 0] (if (e/forall? t) (recur (e/forall-body t) (inc n)) n))
+            [guards gbis] (forall-meta-telescope mctx (:lctx st) (+ id-base nf) ty n-guards)
+            concl (inst ty guards)
+            [_ [_ lhs rhs]] (e/get-app-fn-args concl)
+            pats (subvec (vec (e/get-app-args lhs)) (inc np) (+ np 1 nd))]
+        (when-not (some true? (map #(discr-cannot-match? st env %1 %2) pats discrs))
+          (when-let [matched (reduce (fn [ctx [p d]]
+                                       (when ctx (binding [meta/*transparency* :reducible]
+                                                   (meta/is-def-eq ctx st p d))))
+                                     @mctx (map vector pats discrs))]
+            (reset! mctx matched)
+            (when (synthesize-args mctx st env lemma-index config guards gbis)
+              (let [proof (meta/zonk-expr @mctx (apply e/app* (e/const' (.name eq-ci) (e/const-levels head))
+                                                       (concat params [(nth args np)] fields alts guards)))
+                    rhs (meta/zonk-expr @mctx rhs)]
+                (when-not (or (meta/has-assignable-mvar? @mctx proof) (meta/has-assignable-mvar? @mctx rhs))
+                  (let [[rf ra] (e/get-app-fn-args rhs)
+                        rhs (if (and (e/lam? rf) (seq ra)) (reduce (fn [f a] (if (e/lam? f) (e/instantiate1 (e/lam-body f) a) (e/app f a))) rf ra) rhs)]
+                    (reduce (fn [r a] (mk-congr-fun st r a)) (mk-result rhs proof) extra)))))))))))
+
+(defn- simp-match-core
+  "Lean Simp/Rewrite.lean simpMatchCore: rewrite the matcher application `expr` with the first
+   of its equations (Match.getEquationsFor's eqnNames, in order) that applies."
+  [st env lemma-index expr config]
+  (let [head (e/get-app-fn expr)]
+    (when (and env (e/const? head))
+      (when-let [{:keys [eqn-names info]} (get (env/get-extension env :match-eqns {})
+                                               (name/->string (e/const-name head)))]
+        (some (fn [[i eqn]]
+                (when-let [ci (env/lookup env (name/from-string eqn))]
+                  (try-match-eqn st env lemma-index expr config ci info i)))
+              (map-indexed vector eqn-names))))))
+
 (defn- try-reduce-matcher
   "Lean `Meta.reduceMatcher?` (Meta/WHNF.lean): reduce a matcher application whose
    discriminants select an alternative. The matcher is applied to its parameter, motive and
@@ -2699,6 +2794,11 @@
                                         false
                                         (throw ex)))))]
                       (if ok folded deq-only)))))))))
+      ;; Lean Simp/Rewrite.lean simpMatchCore: try the matcher's equations `m.eq_i` in order
+      ;; (withReducible tryTheorem?); an overlapping alternative's equation carries its overlap
+      ;; hypotheses, which the discharger proves. Only equations already in the env (realized
+      ;; with the definition or by `split`) are tried.
+      (simp-match-core st env lemma-index expr config)
       (when (:ground? config) (try-ground-eval st (:env st) expr))
       (try-simp-using-decide st expr config)
       ;; User-registered simprocs: dynamic var + persistent registry
@@ -4281,11 +4381,22 @@
     (binding [*out* *err*]
       (doseq [w ws] (println (str "warning: simp: " w))))))
 
+(defn- realize-arg-equations
+  "Lean elabSimpArgs → mkSimpEntryOfDeclToUnfold → getEqnsFor?: the equations of the lazily
+   realized definitions named in the simp arguments, realized into the proof's env."
+  [ps lemma-names]
+  (elab-eqns/realize-requested
+   ps (keep (fn [a] (cond (string? a) a
+                          (symbol? a) (str a)
+                          (map? a) (some-> (:name a) str)))
+            lemma-names)))
+
 (defn- simp-setup
   "The simp context for `goal`: [ps st env lemma-index config]. `:exclude-hyp` drops that local
    from the contextual / term lemmas (Lean erases the simplified hypothesis itself in `simp at h`)."
   [ps goal lemma-names opts]
-  (let [{:keys [decls decl-names terms erased erased-unfold simproc-erased simproc-sets simp-sets simproc-phases] arg-unfold :to-unfold}
+  (let [ps (realize-arg-equations ps lemma-names)
+        {:keys [decls decl-names terms erased erased-unfold simproc-erased simproc-sets simp-sets simproc-phases] arg-unfold :to-unfold}
         (elab-simp-args (:env ps) lemma-names (default-simp-arg-context (:env ps) opts))
         env (ensure-nat-packing
              (if (:only? opts)
@@ -4607,7 +4718,8 @@
    Phase 3: simp the goal in the updated lctx (eq-proof consistent).
    This order ensures the goal's Eq.mpr is built in the correct lctx."
   [ps lemma-names opts]
-  (let [goal (proof/current-goal ps)
+  (let [ps (realize-arg-equations ps lemma-names)
+        goal (proof/current-goal ps)
         _ (when-not goal (tactic-error! "No goals" {}))
         ;; Lean elabSimpArgs (Elab/Tactic/Simp.lean:415-470); the goal step below re-elaborates
         ;; the same arguments through simp-setup.

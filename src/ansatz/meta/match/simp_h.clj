@@ -5,7 +5,8 @@
             [ansatz.kernel.env :as env]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.tc :as tc]
-            [ansatz.meta.constructions.util :as u]))
+            [ansatz.meta.constructions.util :as u]
+            [ansatz.meta.fvar-subst :as subst]))
 
 (defn- constructor-app [environment expr]
   (let [[h args] (e/get-app-fn-args expr)
@@ -41,10 +42,32 @@
               [] (map vector (:fields a) (:fields b)))
       :else [[lhs rhs]])))
 
+(defn- simp-equalities
+  "Lean SimpH.lean processNextEq on the equalities `lhs = rhs` of a precedence condition, the
+   current alternative's pattern on the left and the earlier one's on the right: a reflexive
+   equality is dropped; one whose right side is a still-quantified field of the earlier
+   alternative eliminates that field (substRHS). Returns [equalities remaining-field-ids]."
+  [ctx pairs field-ids]
+  (loop [pending pairs kept [] fields field-ids]
+    (if-let [[lhs rhs] (first pending)]
+      (cond
+        (tc/is-def-eq @ctx lhs rhs)
+        (recur (rest pending) kept fields)
+
+        (and (e/fvar? rhs) (some #{(e/fvar-id rhs)} fields))
+        (let [s #(u/replace-fvars % [[rhs lhs]])
+              sub (fn [ps] (mapv (fn [[a b]] [(s a) (s b)]) ps))]
+          (recur (sub (rest pending)) (sub kept) (vec (remove #{(e/fvar-id rhs)} fields))))
+
+        :else (recur (rest pending) (conj kept [lhs rhs]) fields))
+      [kept fields])))
+
 (defn not-alt
-  "Instantiate Lean's mkNotAlt at current-patterns, then simplify constructor
-   equalities as simpH? does. prior-fields are local declarations in order.
-   nil means the patterns have distinct constructors and need no guard."
+  "Instantiate Lean's mkNotAlt at current-patterns, then simplify it as simpH? does: constructor
+   equalities by injection, reflexive ones dropped, an earlier field equal to a current pattern
+   substituted away; the remaining fields are quantified only when the condition mentions them.
+   prior-fields are local declarations in order. nil means the patterns have distinct
+   constructors and need no guard."
   [environment lctx current-patterns prior-patterns prior-fields]
   (let [lctx (reduce (fn [lc d] (assoc lc (:id d) d)) lctx prior-fields)
         ctx (atom (tc/attach-lctx (tc/mk-tc-state environment) lctx))
@@ -53,9 +76,20 @@
                                     (into acc more))))
                       [] (map vector current-patterns prior-patterns))]
     (when pairs
-      (let [equalities (mapv #(u/mk-eq-heq ctx (first %) (second %)) pairs)
+      (let [[pairs field-ids] (simp-equalities ctx pairs (mapv :id prior-fields))
+            equalities (mapv #(u/mk-eq-heq ctx (first %) (second %)) pairs)
             impossible (reduce (fn [body eq] (e/arrow eq body))
                                (e/const' (name/from-string "False") [])
                                (reverse equalities))
-            field-fvars (mapv (comp e/fvar :id) prior-fields)]
+            fvar-ids (fn [x] (let [ids (volatile! #{})]
+                               (subst/map-expr-fvars (fn [id] (vswap! ids conj id) (e/fvar id)) x)
+                               @ids))
+            ;; SimpH: `xs` are reverted only when the condition depends on them (with the
+            ;; fields their types mention)
+            needed (reduce (fn [needed id]
+                             (if (contains? needed id)
+                               (into needed (fvar-ids (:type (get (:lctx @ctx) id))))
+                               needed))
+                           (fvar-ids impossible) (reverse field-ids))
+            field-fvars (mapv e/fvar (filter needed field-ids))]
         (u/mk-forall-fvars ctx field-fvars impossible)))))
