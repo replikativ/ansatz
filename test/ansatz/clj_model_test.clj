@@ -60,11 +60,11 @@
 ;; ── The model ───────────────────────────────────────────────────────────────────────────
 
 (deftest constructors-are-fixed
-  (is (= 15 (count m/ctors)))
-  (is (= '[vnil vbool vlong vdouble vchar vstr vkw vsym vcons ventry vlist vlseq vvec vmap vset]
+  (is (= 16 (count m/ctors)))
+  (is (= '[vnil vbool vlong vdouble vchar vstr vkw vsym vcons ventry vlist vlseq vvec vmap vset vment]
          (mapv first m/ctors))
       "append-only: the runtime representation and every exhaustive match depend on this order")
-  (is (= 15 (alength (.ctors ^ansatz.kernel.ConstantInfo (env/lookup (a/env) (name/from-string "CljM.V")))))))
+  (is (= 16 (alength (.ctors ^ansatz.kernel.ConstantInfo (env/lookup (a/env) (name/from-string "CljM.V")))))))
 
 (deftest ops-at-runtime
   (doseq [[k args expected]

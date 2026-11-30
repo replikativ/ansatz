@@ -12,7 +12,7 @@
 
    The model is written as `a/defn ^:lean` forms generated below and installed lazily by
    `install-model!` (generated as code, not a literal, so AOT stays under the 64 KB limit).
-   Binary ops match the first argument, then a per-constructor helper (15 + 15 arms).
+   Binary ops match the first argument, then a per-constructor helper (16 + 16 arms).
    Recursive equality takes Nat fuel (sized from the operands); running out is `none`.
    The ops are specified on encodings of Clojure values; on an ill-formed `V` (a bare chain
    cell used as a value) they answer `none` where that is cheap and are otherwise unspecified.
@@ -49,7 +49,8 @@
     [vlseq [[ordered Bool] [items CljM.V]]] ;; other seqs; ordered=false: hash order unknown
     [vvec [[items CljM.V]]]
     [vmap [[entries CljM.V]]]            ;; insertion order, no duplicate keys
-    [vset [[items CljM.V]]]])
+    [vset [[items CljM.V]]]
+    [vment [[k CljM.V] [v CljM.V]]]])     ;; a map entry (map-entry? true): [k v] as a vector
 
 (def ctor-index (into {} (map-indexed (fn [i [c _]] [c i]) ctors)))
 
@@ -67,16 +68,29 @@
 (defn c [ctor & args]
   (let [s (symbol (str "CljM.V." ctor))] (if (seq args) (list* s args) s)))
 
-(defn vm
-  "`(match-as disc CljM.V ret …)`: `dflt` for every constructor except `overrides`
-   (ctor → [[field-binders] body])."
-  [disc ret dflt overrides]
+(defn- vm* [disc ret dflt overrides]
   (list* 'match-as disc 'CljM.V ret
          (map (fn [[ct fs]]
                 (if-let [[bs body] (get overrides ct)]
                   (if (empty? fs) (list ct body) (list ct (vec bs) body))
                   (if (empty? fs) (list ct dflt) (list ct (vec (repeatedly (count fs) #(gensym "_"))) dflt))))
               ctors)))
+
+(defn vm
+  "`(match-as disc CljM.V ret …)`: `dflt` for every constructor except `overrides`
+   (ctor → [[field-binders] body]).
+
+   A map entry (`vment k v`) is the vector [k v] to every op that does not name it: without a
+   `vment` override it takes the `vvec` arm with the items chain bound to (k v), or `dflt` when
+   there is no `vvec` arm. On every host a map entry is a 2-vector except for the few operations
+   that tell them apart (key, val, map-entry?, empty), which name `vment`."
+  [disc ret dflt overrides]
+  (let [overrides (if-let [[[it] body] (and (not (contains? overrides 'vment)) (get overrides 'vvec))]
+                    (let [k (gensym "ek_") w (gensym "ev_")]
+                      (assoc overrides 'vment
+                             [[k w] (list 'let [it (c 'vcons k (c 'vcons w (c 'vnil)))] body)]))
+                    overrides)]
+    (vm* disc ret dflt overrides)))
 
 (defn defm [nm params ret body]
   (list 'ansatz.core/defn nm (vec (mapcat (fn [[p t]] [p :- t]) params)) ret body))
@@ -209,7 +223,8 @@
                       ventry [[k w r] (+ 1 (+ (CljM.size k) (+ (CljM.size w) (CljM.size r))))]
                       vlist [[it] (+ 1 (CljM.size it))] vlseq [[o it] (+ 1 (CljM.size it))]
                       vvec [[it] (+ 1 (CljM.size it))] vmap [[it] (+ 1 (CljM.size it))]
-                      vset [[it] (+ 1 (CljM.size it))]}))
+                      vset [[it] (+ 1 (CljM.size it))]
+                      vment [[k w] (+ 4 (+ (CljM.size k) (CljM.size w)))]}))
     ;; a string in the Basic Multilingual Plane: code points = Java's UTF-16 units
     (defm 'CljM.bmpL '[[cs (List Char)]] 'Bool
       '(match-as cs (List Char) Bool (nil true) (cons [h t] (Bool.and (< (Char.toNat h) 65536) (CljM.bmpL t)))))
@@ -387,7 +402,8 @@
                       ventry [[k w r] (+ (+ (CljM.weight k) (+ (CljM.weight w) (CljM.weight r))) 1)]
                       vlist [[it] (+ (CljM.weight it) 1)] vlseq [[o it] (+ (CljM.weight it) 1)]
                       vvec [[it] (+ (CljM.weight it) 1)] vmap [[it] (+ (CljM.weight it) 1)]
-                      vset [[it] (+ (CljM.weight it) 1)]}))
+                      vset [[it] (+ (CljM.weight it) 1)]
+                      vment [[k w] (+ (+ (CljM.weight k) (CljM.weight w)) 4)]}))
     (defm 'CljM.toFuel [['r OV]] 'Nat
       (list 'Option.getD (list 'Option.bind 'r (list 'fn '[v :- CljM.V]
                                                      (vm 'v '(Option Nat) (none-of 'Nat)
@@ -450,6 +466,7 @@
     (symbol? x) [7 (str x)]
     (map? x) [13 (reduce (fn [acc [k v]] [9 (edn->cljv k) (edn->cljv v) acc]) [0] (reverse (seq x)))]
     (set? x) [14 (chain (map edn->cljv x))]
+    (map-entry? x) [15 (edn->cljv (key x)) (edn->cljv (val x))]
     (vector? x) [12 (chain (map edn->cljv x))]
     (list? x) [10 (chain (map edn->cljv x))]
     (seq? x) [11 true (chain (map edn->cljv x))]
@@ -484,6 +501,7 @@
     12 (vec (unchain (nth v 1)))
     13 (reduce (fn [m [k x]] (assoc m k x)) {} (unchain (nth v 1)))
     14 (set (unchain (nth v 1)))
+    15 (clojure.lang.MapEntry. (cljv->edn (nth v 1)) (cljv->edn (nth v 2)))
     (throw (ex-info "cljv->edn: a bare chain cell is not a value" {:v v}))))
 
 (defn pack-args

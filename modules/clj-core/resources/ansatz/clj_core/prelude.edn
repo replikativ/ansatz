@@ -100,6 +100,7 @@
 (defn second [x] (prim* :first (prim* :next x)))
 (defn nnext [x] (prim* :next (prim* :next x)))
 (defn cons [x seq] (prim* :cons x seq))
+(defn empty [coll] (prim* :empty coll))
 (defn empty? [coll] (prim* :not (prim* :seq coll)))
 (defn conj
   ([] [])
@@ -115,6 +116,10 @@
          (recur ret (prim* :first kvs) (prim* :first (prim* :next kvs)) (prim* :next (prim* :next kvs)))
          (prim* :noClaim))
        ret))))
+(defn find [map key] (prim* :find map key))
+(defn key [e] (prim* :key e))
+(defn val [e] (prim* :val e))
+(defn map-entry? [x] (prim* :mapEntryQ x))
 (defn vector [& args] (prim* :vecOf args))
 (defn list [& items] (prim* :listOf items))
 (defn vec [coll] (prim* :vecOf (prim* :seq coll)))
@@ -181,21 +186,22 @@
                            (recur (prim* :next s) (if (pred (prim* :first s)) (prim* :conj acc (prim* :first s)) acc))
                            (prim* :lazyOf acc))))))
 
-;; keys and vals of a map, in its iteration order (a hashed map's: the oracle's). Of another
+;; keys and vals of a map, in its iteration order (a hashed map's: the oracle's), as a seq (a
+;; KeySeq/ValSeq: not lazy). Of another
 ;; seqable, the hosts cast each element to Map.Entry (a vector throws, a map entry answers): no
 ;; claim unless it is empty (review R8)
 (defn keys [map]
   (let [s (prim* :seq map)]
     (if s
       (if (prim* :mapQ map)
-        (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :nth (prim* :first s) 0))) (prim* :lazyOf acc)))
+        (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :key (prim* :first s)))) (prim* :seq acc)))
         (prim* :noClaim))
       nil)))
 (defn vals [map]
   (let [s (prim* :seq map)]
     (if s
       (if (prim* :mapQ map)
-        (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :nth (prim* :first s) 1))) (prim* :lazyOf acc)))
+        (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :val (prim* :first s)))) (prim* :seq acc)))
         (prim* :noClaim))
       nil)))
 

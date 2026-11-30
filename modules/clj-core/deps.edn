@@ -14,8 +14,10 @@
         org.replikativ/ansatz {:local/root "../.."}}
  :aliases
  {;; the module's tests; the root `test` dir supplies the shared fixtures (ansatz.fixtures)
+  ;; tools/clj-hosts supplies the harness runner and the committed host claims for the corpus gate
   :test {:extra-paths ["test"]
          :extra-deps {ansatz/root-test {:local/root "../../test"}
+                      ansatz/clj-hosts {:local/root "../../tools/clj-hosts"}
                       io.github.cognitect-labs/test-runner {:git/tag "v0.5.1" :git/sha "dfb30dd"}
                       metosin/malli {:mvn/version "0.16.4"}}
          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]

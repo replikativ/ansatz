@@ -8,9 +8,11 @@
 
 (ns ansatz.clj-core-test
   "CljCore (ansatz.clj-core, doc/clj-core-design.md): S1b types, syntax operations and the
-   embedding chain; S2 the evaluator, the loader and the front end; S3 state and the oracle.
+   embedding chain; S2 the evaluator, the loader and the front end; S3 state and the oracle;
+   S4 map entries, the kinds of sequences and the model corpus gate.
    Moved from ansatz.clj-model-test with the module."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [clojure.edn :as edn]
             [ansatz.core :as a]
             [ansatz.fixtures :as fixtures]
             [ansatz.clj-model :as m]
@@ -214,7 +216,7 @@
    {:exhausted true} | {:rejected msg}."
   [p form & {:keys [setup fuel] :or {fuel 2000000}}]
   (let [[o _] (cev/run-probe (session p) {:setup setup :form form} :fuel fuel)]
-    (cond (:result o) (try (cev/result-value (:result o))
+    (cond (:result o) (try (binding [cev/*host* p] (cev/result-value (:result o)))
                            (catch clojure.lang.ExceptionInfo e
                              (if (:ansatz.clj-core.eval/unclaimable (ex-data e)) {:no-claim true} (throw e))))
           (:setup-failed o) {:setup-failed (:setup-failed o)}
@@ -501,6 +503,50 @@
         (when (= :none want)
           (is (not (map? term)) (str op " " (pr-str args) ": the term-level copy claims " (pr-str term) " where CljM does not")))))))
 
+(deftest clj-core-s4-prims-agree-with-cljm
+  ;; S4's term-level primitives against their CljM originals on closure-free inputs: map entries
+  ;; (key, val, map-entry?, find, empty, count) exactly; the sequence kinds CljM has no
+  ;; counterpart for (lazy seqs and Cons cells are CljM seqs) by `=`, with the same rule that a
+  ;; term-level copy claims nothing where CljM claims nothing
+  (clj-core-eval!)
+  (let [prims (core/core-fn "CljCore.primsJvm")
+        iotaM (core/core-fn "CljCore.iotaM")
+        piM (core/core-fn "CljCore.piM")
+        run (fn [op args] (let [res (prims (front/prim-op op) (apply list args))]
+                            (case (long (nth res 0)) 0 {:value (cev/decode (nth res 1))} 1 :throws 2 :no-claim)))
+        cljm (fn [k args] (let [vs (map piM args)]
+                            (if (some nil? vs) :none
+                                (if-let [{v :some} (m/opt-value (apply (m/model-fn k) vs))] (m/cljv->edn v) :none))))
+        check (fn [same? op k args & {:keys [refines?]}]
+                (let [term (run op args) want (cljm k args)]
+                  (if (= :none want)
+                    (when-not refines?
+                      (is (not (map? term)) (str (name op) " " (pr-str args) ": the term-level copy claims " (pr-str term) " where CljM does not")))
+                    (when (map? term)
+                      (is (same? (:value term) want) (str (name op) " " (pr-str args) ": " (pr-str term) " vs CljM " (pr-str want)))))))
+        tm (fn [x] (iotaM (m/edn->cljv x)))
+        data [(first {:a 1}) (first {:a [1 2]}) [:a 1] [1 2 3] '(1 2) {:a 1 :b 2} #{1} nil 5 "s" :k [] {} ()]]
+    (doseq [x data]
+      (doseq [[op k] [[:key "CljM.key"] [:val "CljM.val"] [:mapEntryQ "CljM.mapEntryQ"] [:empty "CljM.empty"] [:count "CljM.count"]]]
+        (check same-claim? op k [(tm x)]))
+      (doseq [key [:a :b 0 1 2 -1 4294967296 [1] nil]]
+        (check same-claim? :find "CljM.findV" [(tm x) (tm key)])))
+    (testing "find gives a map entry"
+      (is (map-entry? (:value (run :find [(tm {:a 1}) (tm :a)]))))
+      (is (map-entry? (:value (run :find [(tm [7 8]) (tm 1)])))))
+    (let [lazy (fn [xs] [1 [4] (apply list (map tm xs))])
+          cons-on (fn [t xs] [1 [5 t] (apply list (map tm xs))])
+          seqs [(lazy [1 2]) (lazy [1]) (lazy []) (cons-on [0] [1 2]) (cons-on [0] [1]) (cons-on [4] [1 2])
+                (cons-on [2 nil] [1 2 3]) (cons-on [5 [0]] [1 2 3])]]
+      (doseq [x seqs]
+        (doseq [[op k] [[:seq "CljM.seq"] [:first "CljM.first"] [:next "CljM.next"] [:count "CljM.count"]]]
+          (check = op k [x]))
+        ;; the rest after the last item is the kind's (a Cons cell's tail, an empty lazy seq),
+        ;; which CljM, with no such kinds, leaves open; the S4 host probes check it
+        (check = :rest "CljM.rest" [x] :refines? true)
+        (check = :cons "CljM.cons" [(tm 0) x])
+        (check = :conj "CljM.conj1" [x (tm 0)])))))
+
 (defn- run-with-oracle
   "The jvm112 outcome of FORM under an oracle given by the functions hash (key term → position)
    and lit (choice counter → permutation index)."
@@ -558,3 +604,32 @@
         (dotimes [_ 5]
           (let [k (+ n (.nextInt r 50))]
             (is (= full (run-c (:H s) (:orc s) k c)) (str "run with " k " >= " n " moves"))))))))
+
+;; ── CljCore S4: the model corpus gate (§7.2) ──────────────────────────────────────────────────
+
+(def ^:private hosts-dir "../../tools/clj-hosts")
+
+(deftest clj-core-model-corpus-gate
+  ;; the harness's model corpus (tools/clj-hosts/model-corpus.edn: the S2/S3 sections, the
+  ;; review probes and, since S4, the two contract corpora) on the four profiles, each against its
+  ;; host's committed claims (results/results.edn) with the runner's oracle search: no model-bug,
+  ;; the verdict `bb cljcore-compare` reports
+  (clj-core-eval!)
+  (let [run-corpus (requiring-resolve 'clj-hosts.cljcore-runner/run-corpus)
+        read-claims (requiring-resolve 'clj-hosts.cljcore-runner/read-claims)
+        results-dir (requiring-resolve 'clj-hosts.cljcore-runner/*results-dir*)
+        profiles @(requiring-resolve 'clj-hosts.verdict/profiles)
+        verdict (requiring-resolve 'clj-hosts.verdict/verdict)
+        files (mapv #(str hosts-dir "/" %) (edn/read-string (slurp (str hosts-dir "/model-corpus.edn"))))]
+    (with-bindings {results-dir (str hosts-dir "/results")}
+      (doseq [{:keys [profile host] :as p} profiles]
+        (let [claims (read-claims host)
+              bugs (atom [])
+              n (atom 0)]
+          (run-corpus (subs profile (count "model-")) files
+                      (fn [{:keys [id claim detail]}]
+                        (swap! n inc)
+                        (when (= :model-bug (verdict p id claim (get claims id) (:oracle detail)))
+                          (swap! bugs conj [id claim (get claims id)]))))
+          (is (< 3000 @n) (str profile ": the corpus ran"))
+          (is (empty? @bugs) (str profile ": model-bug on " (count @bugs) " probes, e.g. " (pr-str (take 5 @bugs)))))))))

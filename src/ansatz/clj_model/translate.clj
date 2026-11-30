@@ -96,7 +96,7 @@
     'cons {:fixed {2 "CljM.cons"}} 'nth {:fixed {2 "CljM.nth" 3 "CljM.nth3"}}
     'take {:fixed {2 "CljM.take"}} 'drop {:fixed {2 "CljM.drop"}}
     'get-in {:fixed {2 "CljM.getIn" 3 "CljM.getIn3"}} 'assoc-in {:fixed {3 "CljM.assocIn"}}
-    'select-keys {:fixed {2 "CljM.selectKeys"}}
+    'select-keys {:fixed {2 "CljM.selectKeys"}} 'find {:fixed {2 "CljM.findV"}}
     'subs {:fixed {2 "CljM.subs" 3 "CljM.subs3"}} 'keyword {:fixed {1 "CljM.keyword" 2 "CljM.keyword2"}}
     'merge {:args "CljM.merge"} 'concat {:args "CljM.concat"} 'str {:args "CljM.str"}
     'max {:args "CljM.max"} 'min {:args "CljM.min"} 'hash-set {:args "CljM.hashSet"}
@@ -129,7 +129,8 @@
       sort "CljM.sort" name "CljM.name" seq? "CljM.seqQ" list? "CljM.listQ" set? "CljM.setQ"
       coll? "CljM.collQ" sequential? "CljM.sequentialQ" boolean? "CljM.booleanQ"
       symbol? "CljM.symbolQ" char? "CljM.charQ" true? "CljM.trueQ" false? "CljM.falseQ"
-      boolean "CljM.boolean" even? "CljM.evenQ" odd? "CljM.oddQ"}
+      boolean "CljM.boolean" even? "CljM.evenQ" odd? "CljM.oddQ"
+      key "CljM.key" val "CljM.val" map-entry? "CljM.mapEntryQ" empty "CljM.empty"}
     fixed1)))
 
 (def string-ops

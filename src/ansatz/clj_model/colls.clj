@@ -93,7 +93,7 @@
 
 (def ^:private seq-forms
   [(defm 'CljM.entriesC '[[e CljM.V]] 'CljM.V
-     (vm 'e 'CljM.V vnil* {'ventry [['k 'w 'r] (vcons* (c 'vvec (vcons* 'k (vcons* 'w vnil*))) '(CljM.entriesC r))]}))
+     (vm 'e 'CljM.V vnil* {'ventry [['k 'w 'r] (vcons* (c 'vment 'k 'w) '(CljM.entriesC r))]}))
    (defm 'CljM.keysC '[[e CljM.V]] 'CljM.V (vm 'e 'CljM.V vnil* {'ventry [['k 'w 'r] (vcons* 'k '(CljM.keysC r))]}))
    (defm 'CljM.valsC '[[e CljM.V]] 'CljM.V (vm 'e 'CljM.V vnil* {'ventry [['k 'w 'r] (vcons* 'w '(CljM.valsC r))]}))
    ;; the elements of a seqable value, in its iteration order where known; none if not seqable
@@ -291,6 +291,9 @@
                (bindV '(CljM.findE m h) ['e]
                       (vm 'e OV noneV {'vnil [[] '(CljM.selC m t acc)]
                                        'ventry [['k 'w 'r] (bindV '(CljM.assocC k w acc) ['a2] '(CljM.selC m t a2))]})))
+   ;; (find m k): the map entry of k (the stored key, as RT.find gives it), nil when absent
+   (defm 'CljM.findV '[[m CljM.V] [k CljM.V]] OV
+     (bindV '(CljM.findE m k) ['e] (vm 'e OV noneV {'vnil [[] (someV vnil*)] 'ventry [['k2 'w 'r] (someV (c 'vment 'k2 'w))]})))
    (defm 'CljM.selectKeys '[[m CljM.V] [ks CljM.V]] OV
      (bindV '(CljM.elems ks) ['it] (bindV '(CljM.selC m it CljM.V.vnil) ['e] '(CljM.mapOk (CljM.ord ks) e))))
    (chain-fold 'CljM.getInC '[[m CljM.V] [cs CljM.V]] OV (someV 'm) (bindV '(CljM.get m h) ['x] '(CljM.getInC x t)))
@@ -513,6 +516,17 @@
 (def ^:private misc-forms
   [(m/pred 'CljM.seqQ '{vlist [[it] true] vlseq [[o it] true]})
    (m/pred 'CljM.listQ '{vlist [[it] true]})
+   (m/pred 'CljM.mapEntryQ '{vment [[k w] true]})
+   ;; key and val of a map entry; of anything else they throw (a vector is no Map.Entry)
+   (defm 'CljM.key '[[e CljM.V]] OV (vm 'e OV noneV {'vment [['k 'w] (someV 'k)]}))
+   (defm 'CljM.val '[[e CljM.V]] OV (vm 'e OV noneV {'vment [['k 'w] (someV 'w)]}))
+   ;; (empty coll): the empty collection of coll's kind (a seq's is ()); nil for nil, a map
+   ;; entry and anything that is not a collection
+   (defm 'CljM.empty '[[v CljM.V]] OV
+     (vm 'v OV (someV vnil*) {'vcons [['h 't] noneV] 'ventry [['k 'w 'r] noneV]
+                              'vlist [['it] (someV (c 'vlist vnil*))] 'vlseq [['o 'it] (someV (c 'vlist vnil*))]
+                              'vvec [['it] (someV (c 'vvec vnil*))] 'vmap [['it] (someV (c 'vmap vnil*))]
+                              'vset [['it] (someV (c 'vset vnil*))] 'vment [['k 'w] (someV vnil*)]}))
    (m/pred 'CljM.setQ '{vset [[it] true]})
    (m/pred 'CljM.collQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true] vmap [[it] true] vset [[it] true]})
    (m/pred 'CljM.sequentialQ '{vlist [[it] true] vlseq [[o it] true] vvec [[it] true]})

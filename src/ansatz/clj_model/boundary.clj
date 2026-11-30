@@ -141,7 +141,12 @@
                 'vmap [['e] (list 'if '(<= (CljM.clen e) 8)
                                   (bindVal '(CljM.toV true e) 'c '(Option.some (Value.vmap c))) noneVal)]
                 'vset [['e] (list 'if '(<= (CljM.clen e) 1)
-                                  (bindVal '(CljM.toV true e) 'c '(Option.some (Value.vset c))) noneVal)]})))
+                                  (bindVal '(CljM.toV true e) 'c '(Option.some (Value.vset c))) noneVal)]
+                ;; a map entry is the vector [k v] (Value has no map-entry value)
+                'vment [['k 'w] (list 'if 'chain noneVal
+                                      (bindVal '(CljM.toV false k) 'k2
+                                               (bindVal '(CljM.toV false w) 'w2
+                                                        '(Option.some (Value.vvec (Value.vcons k2 (Value.vcons w2 Value.vnil)))))))]})))
      (defm 'CljM.toValue? '[[v CljM.V]] OVal '(CljM.toV false v))]))
 
 (defn- installed-const? [n] (some? (env/lookup (a/env) (name/from-string n))))

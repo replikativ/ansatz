@@ -36,6 +36,7 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 | `(bigdec 1)` is `1M` on 1.12, `1.0M` on 1.13 | clj-1.12 vs 1.13 | `:lib/bigdec-long` | Out of scope (BigDecimal) |
 | nbb reads `-0.0` inside a fn body as `+0` | nbb | `cm :add/float` | Host bug |
 | Ill-typed arithmetic: `(+ "a" 1)` is `"a1"` on cljs, `(+ nil 1)` is `1` | JS | `:bad/*` | No claim |
+| Integer negation or product that is zero with a negative sign is `-0` (a double) on JS: `(- 0)`, `(* 0 -7)` | JS | `cm :neg/long`, `cm :mul/long`, `cd :mul/int`, `:s4n/*` | No claim on the js profiles (their tower has no integer `-0`) |
 
 ## Strings, characters, names
 
@@ -58,8 +59,8 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 | Hash iteration order: deterministic within a run; equal hash maps and sets with distinct hashes iterate alike whatever the insertion order | all | `:hord/same-map-twice`, `:hord/*` | Oracle (`hashOrder`: a key's position; a hashed collection iterates in insertion order stably sorted by its keys' positions, S3) |
 | Hash collisions keep insertion order (`"Aa"`/`"BB"` on all hosts; ints `0`/`2147483647` on JS) | all; JS | `:hord/str-collision-20`, `:hord/int-mod-collision-20` | Oracle (keys of equal position are a collision group and keep their insertion order, S3) |
 | `(dissoc (assoc m k v) k)` iterates differently from `m` when the `assoc` promoted an array map | all (at the host's threshold) | `:hord/*` | Oracle + Host (small-map rule) |
-| Small sets (≤ 8) iterate in insertion order on cljs/nbb (array-map backed), never on JVM | JS | `:hord/set-kw-3-hash-set`, `:hord/set-kw-8-into` | Host; the S3 model claims no order for them on the js profiles |
-| Small set literals: cljs keeps JVM hash order (JVM reader), nbb builds them in insertion order | cljs vs nbb | `#{:a :b :c}` contract rows | Host |
+| Small sets (≤ 8) iterate in insertion order on cljs/nbb (array-map backed), never on JVM | JS | `:hord/set-kw-3-hash-set`, `:hord/set-kw-8-into`, `:s4s/set-conj-order-*` | Host (S4: a js profile iterates a small set in the order of its items, which `conj` appends to) |
+| Small set literals: cljs keeps JVM hash order (JVM reader), nbb builds them in insertion order | cljs vs nbb | `cm :seq/any` (`#{:a :b :c}`), `:s4s/set-literal-order`, `:s4s/set-quoted` | Oracle (S4: on the js profiles a set literal or constant of 2+ elements is built in `litOrder`'s order) |
 | Number hashes differ (`(hash 1)`: 1 on cljs, 1392991556 on JVM); string, keyword and symbol hashes agree | JVM vs JS | `:hash/*` | Host (number hash); otherwise Model |
 | `merge` on non-maps: `(merge [1] [2 3])`, `(merge {:a 1} [:b 2])`, `(merge nil :a)` changed in 1.13 (now as cljs) | 1.12 vs 1.13 | `:lib/*`, `cm :merge/any` | Host (version); CljM claims the 1.12 result (pin to 1.12 or answer none) |
 | `select-keys` on a non-map throws on 1.12, returns `{}` on 1.13 and cljs | 1.12 vs 1.13/cljs | `cm :select-keys/*` | Host (version) |
@@ -67,7 +68,12 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 | `dissoc` of a record field keeps the record type on bb | bb | `:rec/dissoc-field` | Host bug; records out of scope in v1 |
 | `compare-and-set!` against an equal but distinct vector succeeds on cljs, fails on JVM | JVM vs JS | `:ident/atom-cas-equal-value` | Host (JVM: `identical?`, no claim on data identity; cljs: `=`) |
 | `(identical? :a :a)` true on JVM, false on cljs | JVM vs JS | `:ident/*` | No claim (identity of data) |
-| `(list? (cons 1 '(2)))`: a `Cons` is not a list on JVM, is one on cljs/nbb (it implements `IList`) | JVM vs JS | `:ev/recur-variadic-rest-as-seq` | Host (the js table's `cons` builds a list) |
+| `(list? (cons 1 '(2)))`: a `Cons` is not a list on JVM, is one on cljs/nbb (it implements `IList`); `conj` onto a seq or lazy seq makes a `Cons` too | JVM vs JS | `:ev/recur-variadic-rest-as-seq`, `cm :conj/coll`, `:s4s/cons-*-list-q`, `:s4s/conj-*` | Host (S4: `Kind.cons`, `list?` true on the js profiles) |
+| The rest of a `Cons` is the seq it was built on: `(rest (cons 1 '(2)))` is a list, `(rest (cons 1 [2 3]))` a seq | all | `:s4s/rest-cons-*`, `:s4s/next-cons-*` | Model (S4: `Kind.cons t` keeps the tail's kind) |
+| The realized cells of a lazy seq: `(seq (map inc [0 1]))` is a list on cljs/nbb (`Cons` cells) for an unchunked source (a vector of at most 32 elements), not for a chunked one; a seq on the JVM | JS; by source | `cm :seq/any`, `cm :next/any`, `cm :destr/rest`, `:s4s/seq-lazy-*` | No claim on the js profiles (S4: `Kind.realized`, whose `list?` is unknown) |
+| `nth` on a set (or anything not indexed) throws on cljs whatever the index; the JVM gives a negative index's default first | JVM vs JS | `cm :nth/default` | No claim on the js profiles |
+| `find` on a set or a string throws on the JVM, gives nil on cljs | JVM vs JS | `:s4e/find-set` | No claim |
+| A map entry is the vector `[k v]` to every operation except `key`, `val`, `map-entry?` and `empty` (nil for an entry) | all | `:s4e/*` | Model (S4: `ent`, CljM's `vment`) |
 
 ## Evaluation
 

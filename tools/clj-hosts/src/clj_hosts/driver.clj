@@ -87,10 +87,10 @@
 (def model-corpus
   "The corpus files the model profiles run by default: the evaluation and evaluator probes (S2),
    since S3 the review probes (every step's gate), equality and identity, state, and the
-   follow-ups (hash order). 17-review-resource is hosts only (a caught stack overflow: outside the
-   claim)."
-  ["corpus/10-evaluation.cljc" "corpus/15-evaluator.cljc" "corpus/16-review.cljc"
-   "corpus/20-data-equality.cljc" "corpus/50-dispatch-state-errors.cljc" "corpus/90-followups.cljc"])
+   follow-ups (hash order); since S4 the two contract corpora (CljM's and a/defn's). Also read by
+   the module test (modules/clj-core, clj-core-model-corpus-gate) from model-corpus.edn.
+   17-review-resource is hosts only (a caught stack overflow: outside the claim)."
+  (edn/read-string (slurp "model-corpus.edn")))
 
 (defn run-model!
   "Run the CljCore model profiles (clj-hosts.cljcore-runner) in one JVM slot and split their

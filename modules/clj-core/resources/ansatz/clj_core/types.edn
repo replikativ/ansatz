@@ -28,7 +28,17 @@
 
 ;; Iteration order: insertion (lists, vectors, seqs, array maps) or hashed (the oracle's, §3.5)
 (a/inductive CljCore.Ord [] (ins) (hashed))
-(a/inductive CljCore.Kind [] (list) (vec) (seq [o CljCore.Ord]) (set))   ; maps are `hmap`
+;; The kind of a collection term (maps are `hmap`). Sequences that are not lists come in four
+;; kinds (S4), told apart by what `rest`, `seq` and `list?` give on them:
+;; - seq:      a seq over a collection (a vector's or map's seq, a rest argument, a range);
+;; - lazy:     a lazy seq of a library function (map, filter); realizing it (seq, next) gives the
+;;             cells its body built, which on the JVM are seqs and on the js hosts depend on the
+;;             source's chunking (a Cons, an IList there, or a ChunkedCons, which is not);
+;; - cons t:   a Cons cell (cons, conj onto a seq) before items of kind t: its rest is the tail
+;;             it was built on; list? is false on the JVM and true on cljs (Cons is an IList);
+;; - realized: the realized cells of a lazy seq on the js hosts, whose list? is not known.
+(a/inductive CljCore.Kind [] (list) (vec) (seq [o CljCore.Ord]) (set)
+  (lazy) (cons [t CljCore.Kind]) (realized))
 
 (a/inductive CljCore.ErrKind []
   (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported)
@@ -49,6 +59,7 @@
 ;; them): atoms and volatiles (atom volatile reset vreset swap swapEnd cas volatileQ), the var
 ;; roots (alterRoot bindRoot rawRoot boundQ), litPerm (a literal's parts in the oracle's
 ;; order) and lazyOf (a lazy library function's eager result).
+;; S4's map entries: key val find mapEntryQ, and empty.
 (a/inductive CljCore.PrimOp []
   (add) (sub) (lt) (eq) (identical) (count) (conj) (get) (assoc)
   (mul) (inc) (dec) (neg) (le) (gt) (ge) (numEq) (zeroQ) (posQ) (negQ) (nilQ) (num) (boolean)
@@ -62,7 +73,8 @@
   (noClaim) (range)
   (atom) (volatile) (reset) (vreset) (swap) (swapEnd) (cas) (volatileQ)
   (alterRoot) (bindRoot) (rawRoot) (boundQ)
-  (litPerm) (lazyOf))
+  (litPerm) (lazyOf)
+  (key) (val) (find) (mapEntryQ) (empty))
 
 ;; ── Terms (§3.3): the mutual block {Tm, Arity, Entry, Catch} ───────────────────────────────
 ;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with

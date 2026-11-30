@@ -137,7 +137,7 @@ The CljCore model (modules/clj-core/doc/clj-core-design.md §7) runs the corpus 
 `model-jvm112`, `model-bb`, `model-js` (cljs) and `model-nbb`, each compared with its host:
 
 ```bash
-bb cljcore              # model profiles on the model corpus (clj-hosts.driver/model-corpus)
+bb cljcore              # model profiles on the model corpus (model-corpus.edn)
                         #   -> results/raw/model-*.run1.out (one JVM slot; Ansatz from ../..)
 bb cljcore-compare      # claim-level comparison with the hosts -> results/cljcore.md
 ```
@@ -153,7 +153,10 @@ model claims nothing or rejects statically against an SCI host (bb, nbb; D11), `
 the oracle search was cut off, `model-bug` otherwise (exit status 1). Host claims come from
 `results/raw/HOST.run1.out` when present, else from the committed `results/results.edn` (the
 runner reads them too, for the search). The gate since S3: no `model-bug` on any section of the
-model corpus, the review probes (`corpus/16-review.cljc`) included.
+model corpus, the review probes (`corpus/16-review.cljc`) included; since S4 the model corpus
+(`model-corpus.edn`) includes the two contract corpora and `corpus/21-entries-seqs.cljc`, and
+the CljCore module test `clj-core-model-corpus-gate` checks it in CI against the committed host
+claims, with the verdict rule of `clj-hosts.verdict` that `bb cljcore-compare` uses.
 
 ## Findings (run of 2026-11-29)
 
@@ -172,8 +175,10 @@ hosts, twice per host.
 | all | 3551 | 3003 | 493 | 55 | 0 | 0 |
 
 The committed `results/` also include the 80 follow-up probes of `corpus/90-followups.cljc`
-(565 hand probes, 3631 in all; see "Follow-up probes" below). Adding them changed the class of
-no earlier probe.
+(565 hand probes, 3631 in all; see "Follow-up probes" below), the review probes, and CljCore S4's
+112 probes of `corpus/21-entries-seqs.cljc` (map entries, `empty`, Cons cells, lazy seqs, small
+sets on the js hosts, -0, macros that expand to nil; re-run 2026-11-30: 3838 probes in all).
+Adding them changed the class of no earlier probe.
 
 The splits of the non-common probes:
 - library (JVM hosts vs JS hosts): 398;
