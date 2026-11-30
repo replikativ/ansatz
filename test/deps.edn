@@ -1,0 +1,5 @@
+;; The root test directory as a local dependency, so a module's tests can use the shared
+;; fixtures (ansatz.fixtures) without a path outside its own project: modules/clj-core's
+;; :test alias depends on {:local/root "../../test"}.
+{:paths ["."]
+ :deps {}}

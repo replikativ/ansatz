@@ -1,4 +1,4 @@
-;; Review probes for CljCore (doc/clj-core-design.md §10, "Review findings"): each section
+;; Review probes for CljCore (modules/clj-core/doc/clj-core-design.md §10, "Review findings"): each section
 ;; demonstrates a suspected gap or wrong claim of the model, or a host fact a design decision
 ;; rests on. Probe format: see ../README.md.
 

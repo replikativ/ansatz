@@ -1,0 +1,32 @@
+#!/bin/bash
+# The Apache-2.0 Ansatz never depends on the EPL-1.0 CljCore module (modules/clj-core):
+#  1. nothing under the root src/, src-java/, resources/, build.clj or deps.edn names it;
+#  2. the built root jar (target/ansatz-*.jar, or the jar given as $1) has no clj_core entry.
+set -euo pipefail
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$repo_root"
+
+# resources/ansatz/bundle.edn is excluded: its generation record lists the paths and hashes of
+# the source files present when the bundled Init tier was generated (provenance, not a use).
+if git grep -nE 'ansatz\.clj-core([.[:space:])"]|$)|ansatz/clj_core([/.]|$)|modules/clj-core' \
+     -- src src-java resources build.clj deps.edn ':!resources/ansatz/bundle.edn'; then
+  echo "The Apache sources above name the EPL CljCore module (modules/clj-core)" >&2
+  exit 1
+fi
+echo "No root source, resource or build file names ansatz.clj-core"
+
+jar=${1:-}
+if [[ -z "$jar" ]]; then
+  shopt -s nullglob
+  jars=(target/ansatz-0.2.*.jar)
+  [[ ${#jars[@]} -eq 1 ]] || { echo "Expected exactly one built root jar in target/, found ${#jars[@]}" >&2; exit 1; }
+  jar=${jars[0]}
+fi
+entries=$(python3 -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$jar")
+[[ -n "$entries" ]] || { echo "Could not list $jar" >&2; exit 1; }
+if grep -E '(^|/)clj_core([/.$_]|$)' <<< "$entries"; then
+  echo "The root jar $jar carries CljCore entries (above)" >&2
+  exit 1
+fi
+echo "The root jar $jar ($(wc -l <<< "$entries") entries) has no clj_core entry"

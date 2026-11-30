@@ -1,3 +1,11 @@
+;   Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+
 (ns ansatz.clj-core.embed
   "The embedding chain of the three Clojure data universes (doc/clj-core-design.md §3.4):
 
@@ -16,12 +24,12 @@
      under vvec/vmap/vset, longs in range, maps of at most 8 and sets of at most 1 entry (larger
      ones iterate in hash order, which CljM.toValue? refuses), no duplicate keys (CljM.keq);
    - CljCore.piM_iotaM:  wfM 0 x → piM (iotaM x) = some x, for a well-formed CljM.V: chains only
-     under collections, no doubles. Strings take the hypothesis `∀ s, String.ofList s.toList = s`
-     (Lean's String.ofList_toList, absent from the bundled Init tier).
+     under collections, no doubles. Strings round-trip by Lean's String.ofList_toList (bundled
+     Init tier); CljCore.piM_iotaM_all takes it as its hypothesis `hstr`.
    Doubles: Lean's Float is opaque, so their round trip cannot be proved; iotaM takes the bits
    with `CljCore.dblBits` (Lean's opaque Float.toBits, also absent from the bundled Init; at
    runtime Double/doubleToRawLongBits) and piM goes back with Float.ofBits. That round trip,
-   and the whole chain on generated values, are tested (test/ansatz/clj_model_test.clj).
+   and the whole chain on generated values, are tested (modules/clj-core/test/ansatz/clj_core_test.clj).
 
    `install!` installs CljCore (ansatz.clj-core/install!), the Value type, the CljM model with
    its codecs, and then these forms."

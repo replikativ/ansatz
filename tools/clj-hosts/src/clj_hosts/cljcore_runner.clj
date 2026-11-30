@@ -1,5 +1,5 @@
 (ns clj-hosts.cljcore-runner
-  "CljCore as a harness host (doc/clj-core-design.md §7.1): the model profiles run the corpus
+  "CljCore as a harness host (modules/clj-core/doc/clj-core-design.md §7.1): the model profiles run the corpus
    and print the same result lines as the hosts (clj-hosts.norm).
 
      clojure -M:cljcore -m clj-hosts.cljcore-runner PROFILE… -- CORPUS…

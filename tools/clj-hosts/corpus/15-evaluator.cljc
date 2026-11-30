@@ -1,4 +1,4 @@
-;; Evaluator probes for CljCore (doc/clj-core-design.md §7.3). S2 adds items 3, 7, 8 and 9:
+;; Evaluator probes for CljCore (modules/clj-core/doc/clj-core-design.md §7.3). S2 adds items 3, 7, 8 and 9:
 ;; forward references, recur positions, overlapping arities and apply, catch and finally; S3
 ;; items 2, 4, 5, 6 and 16: interning, redefinition, binding, with-redefs, hash-order consistency.
 ;; Probe format: see ../README.md.

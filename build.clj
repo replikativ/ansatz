@@ -30,10 +30,8 @@
 (def aot-excluded
   "Namespaces that must load from SOURCE, not be compiled into the jar: they require an
    OPTIONAL dependency that is not on the library's own classpath (ansatz.malli loads lazily
-   when malli is on the consumer's), or they install a model lazily and nothing in the library
-   requires them (CljCore, doc/clj-core-design.md: its forms are resources that `install!`
-   evaluates)."
-  '#{ansatz.malli ansatz.clj-core ansatz.clj-core.embed ansatz.clj-core.eval ansatz.clj-core.front})
+   when malli is on the consumer's)."
+  '#{ansatz.malli})
 
 (defn- aot-namespaces
   "Every namespace under src/, minus `aot-excluded`."

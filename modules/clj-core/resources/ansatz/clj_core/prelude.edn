@@ -8,8 +8,6 @@
 ;
 ;   Portions Copyright (c) 2026 Christian Weilbach.
 ;   Derived from clojure/core.clj (Clojure 1.12.0).
-;
-;   The Eclipse Public License 1.0 text is also in resources/ansatz/clj_core/epl-v10.html.
 
 ;; CljCore S2: the prelude (doc/clj-core-design.md §1.4). The clojure.core functions the model
 ;; covers, as Clojure source over the primitive table, loaded by the front end into the vars

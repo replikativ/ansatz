@@ -1,3 +1,11 @@
+;   Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+
 (ns ansatz.clj-core.eval
   "CljCore S2: the evaluator for the pure special forms (doc/clj-core-design.md §3.5), its
    primitive tables and host profiles (§1.4, §3.6), and the loader.
@@ -15,7 +23,7 @@
 
    Running: `run-move` drives the compiled `CljCore.move` in a Clojure loop, which is
    `CljCore.runC` unfolded, so a long run needs no stack depth from the compiled structural
-   recursion; test/ansatz/clj_model_test.clj checks that the two agree."
+   recursion; modules/clj-core/test/ansatz/clj_core_test.clj checks that the two agree."
   (:require [ansatz.core :as a]
             [ansatz.clj-core :as cc]
             [ansatz.clj-core.embed :as emb]
