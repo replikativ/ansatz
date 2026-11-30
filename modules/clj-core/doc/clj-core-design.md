@@ -2548,7 +2548,10 @@ unresolved**; agreements per corpus file, before (S4 stage 2's report) → after
 86 → 88, 15-evaluator 61 → 61, 16-review 11 → 12, 20-data-equality 41 → 42, 21-entries-seqs
 108 → 108, 30-numbers 25 → 25, 40-seqs-laziness 8 → 29, 50-dispatch-state-errors 28 → 28,
 60-strings-names 26 → 26, 80-contract-model 1779 → 1794, 81-contract-dsl 982 → 982,
-90-followups 68 → 68; 22-laziness 132 of 143 (new). `22-laziness` on jvm113, bb, js and nbb:
+90-followups 68 → 68; 22-laziness 130 of 143 (new), before the `svec` fix, which adds
+`:chs/subvec` and `:chs/seq-of-vector-chunked?`. (15-evaluator and 21-entries-seqs first lost
+four agreements, 60 and 105, to `rest` after a map seq's last entry and to type tests on a
+vector holding a lazy seq; the fixes were checked on those probes, not by a full re-run.) `22-laziness` on jvm113, bb, js and nbb:
 0 model-bug (after `svec`), 125–130 agreements. Still open when this was written: the full
 `bb hosts` run whose claims `22-laziness` needs in `results/results.edn` (and so its place in
 `model-corpus.edn` and the CI gate), and the report `results/cljcore.md` at the default budget.
