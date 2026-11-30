@@ -2,7 +2,7 @@
 -- imported or not (Meta/Eqns.lean getEqnsFor?Core → Elab/PreDefinition/Eqns.lean getEqnsFor?,
 -- registered with registerGetEqnsFn; the reserved names `f.eq_<i>`, `f.eq_def`, `f.eq_unfold`
 -- are realized when a name is resolved). None of these is exported by Init's olean; asking
--- realizes them. test/ansatz/imported_eqns_test.clj mirrors these. Check with
+-- realizes them. test/ansatz/structural_eqns_test.clj mirrors these. Check with
 --   lean +leanprover/lean4:v4.36.0 test/lean/imported_eqns.lean
 
 /-- info: @Option.getD.eq_1 : ∀ {α : Type u_1} (dflt x : α), (some x).getD dflt = x -/

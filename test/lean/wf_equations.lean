@@ -1,7 +1,7 @@
 -- Lean v4.36.0: the equations of a definition by well-founded recursion. `f.eq_def` is the unfold
 -- equation `∀ xs, f xs = body` (WF/Unfold.lean mkUnfoldEq, from fix_eq), `f.eq_<i>` split it at
 -- its matchers (Elab/PreDefinition/Eqns.lean mkEqns), `f.eq_unfold` is `f = fun xs => body`
--- (Meta/Tactic/EqUnfold.lean). An `if` is not split. test/ansatz/wf_equations_test.clj mirrors
+-- (Meta/Tactic/EqUnfold.lean). An `if` is not split. test/ansatz/structural_eqns_test.clj mirrors
 -- these (its definitions are named wq-g, wq-h, wq-m). Check with
 --   lean +leanprover/lean4:v4.36.0 test/lean/wf_equations.lean
 

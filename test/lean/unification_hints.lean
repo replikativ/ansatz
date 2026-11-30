@@ -2,7 +2,7 @@
 -- tree keyed by each pattern's left-hand side (`UnificationHints.discrTree`, mkPath at reducible
 -- transparency); a failed comparison asks it for candidates of either side (ExprDefEq.lean
 -- isDefEqOnFailure → tryUnificationHints, getMatch), unifies the pattern at reducible
--- transparency, then the constraints. test/ansatz/unification_hints_test.clj mirrors these.
+-- transparency, then the constraints. test/ansatz/meta_transparency_test.clj mirrors these.
 -- Check with
 --   lean +leanprover/lean4:v4.36.0 test/lean/unification_hints.lean
 -- (no output: every example is accepted, every refusal is the expected error).
