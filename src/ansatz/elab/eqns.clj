@@ -303,9 +303,10 @@
     (go leaf 0)))
 
 (defn- leaf-theorem
-  "saveEqn's statement `∀ binders, lhs = rhs` and its proof: `lhs` unfolds definitionally to the
-   original body; each matcher rewrite contributes `congrArg (fun z => C[z]) (m.eq_i …)`."
-  [ctx {:keys [lhs rhs binders steps]}]
+  "saveEqn's statement `∀ binders, lhs = rhs` and its proof: `base` proves `lhs` equal to the
+   original body at the leaf (by reflexivity: `lhs` unfolds definitionally to it, for a
+   non-recursive definition); each matcher rewrite contributes `congrArg (fun z => C[z]) (m.eq_i …)`."
+  [ctx {:keys [lhs rhs binders steps]} base]
   (let [alpha (u/infer-type ctx lhs)
         level (u/get-level ctx alpha)
         trans (fn [proof {:keys [app to before]} h]
@@ -317,9 +318,34 @@
                   (u/app (u/const' "Eq.trans" [level])
                          [alpha lhs before (replace-subterm before app to) proof congr])))
         proof (reduce (fn [p step] (trans p step (:proof step)))
-                      (u/mk-eq-refl ctx lhs) steps)]
+                      (base ctx lhs) steps)]
     {:type (u/mk-forall-fvars ctx binders (u/app (u/const' "Eq" [level]) [alpha lhs rhs]))
      :value (u/mk-lambda-fvars ctx binders proof)}))
+
+(defn split-equations
+  "Lean Elab/PreDefinition/Eqns.lean mkEqns for `fn-name` whose unfold equation is
+   `f xs = body` (`value` is `fun xs => body`): `f.eq_1 … f.eq_n`, one per leaf of splitting it at
+   its matchers (mkEqnTypes). `base` (fn [ctx lhs] → proof of `lhs = body` at the leaf, up to
+   definitional equality) starts each proof; nonrec-equations uses reflexivity, a well-founded
+   definition its fixed-point equation. Returns {:env :names :leaves n}, or nil when no matcher
+   splits and `always?` is false. Each theorem is kernel-checked."
+  [environment fn-name value level-params {:keys [base always?]
+                                          :or {base (fn [ctx lhs] (u/mk-eq-refl ctx lhs))}}]
+  (let [ctx (u/context environment)
+        lps (vec level-params)
+        arity (loop [v value n 0] (if (e/lam? v) (recur (e/lam-body v) (inc n)) n))
+        [xs body] (matcher-app/lambda-telescope ctx value arity)
+        fconst (e/const' (name/from-string (str fn-name)) (mapv lvl/param lps))
+        leaves (nonrec-eqn-leaves ctx {:lhs (u/app fconst xs) :rhs body :binders xs :steps []})]
+    (when (or always? (some :split? leaves))
+      (reduce (fn [{:keys [env names] :as acc} [i leaf]]
+                (u/set-env! ctx env)
+                (let [{:keys [type value]} (leaf-theorem ctx leaf base)
+                      eq-name (name/from-string (str fn-name ".eq_" (inc i)))]
+                  (assoc acc :env (env/check-constant env (env/mk-thm eq-name lps type value))
+                         :names (conj names eq-name))))
+              {:env (:env @ctx) :names [] :split? (boolean (some :split? leaves))}
+              (map-indexed vector leaves)))))
 
 (defn nonrec-equations
   "Lean getEqnsFor? for a non-recursive definition `fn-name` with value `value`
@@ -327,21 +353,7 @@
    splitting the unfold equation at its matchers. Returns {:env :names}, or nil when no matcher
    splits (the caller keeps the single unfold equation `f.eq_1`). Each theorem is kernel-checked."
   [environment fn-name value & [level-params]]
-  (let [ctx (u/context environment)
-        lps (vec level-params)
-        arity (loop [v value n 0] (if (e/lam? v) (recur (e/lam-body v) (inc n)) n))
-        [xs body] (matcher-app/lambda-telescope ctx value arity)
-        fconst (e/const' (name/from-string (str fn-name)) (mapv lvl/param lps))
-        leaves (nonrec-eqn-leaves ctx {:lhs (u/app fconst xs) :rhs body :binders xs :steps []})]
-    (when (some :split? leaves)
-      (reduce (fn [{:keys [env names]} [i leaf]]
-                (u/set-env! ctx env)
-                (let [{:keys [type value]} (leaf-theorem ctx leaf)
-                      eq-name (name/from-string (str fn-name ".eq_" (inc i)))]
-                  {:env (env/check-constant env (env/mk-thm eq-name lps type value))
-                   :names (conj names eq-name)}))
-              {:env (:env @ctx) :names []}
-              (map-indexed vector leaves)))))
+  (split-equations environment fn-name value level-params {}))
 
 ;; ── Lazy realization (Lean Meta/Eqns.lean getEqnsFor?/alreadyGenerated?, realizeConst) ─────────
 ;; A non-recursive definition's equations are reserved names: addDecl creates none, and the first
