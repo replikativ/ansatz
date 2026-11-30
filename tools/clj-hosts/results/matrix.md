@@ -127,7 +127,7 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:dyn/with-redefs` | `[(with-redefs [probe-static 9] probe-static) probe-static]` | common | `[9 1]` | = | = | = | = |
 | `:dyn/late-binding-1` | `(probe-caller)` | common | `1` | = | = | = | = |
 | `:dyn/late-binding-2` | `(probe-caller)` | common | `2` | = | = | = | = |
-| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x7c27b9df "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
+| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x1d069baf "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
 | `:dyn/bound-fn` (pred. H) | `(let [f (binding [*probe-dyn* 2] (bound-fn [] *probe-dyn*))] (f))` | host-dependent (evaluator-js) | `2` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `2` |
 | `:dyn/var-meta-dynamic` | `(boolean (:dynamic (meta (var *probe-dyn*))))` | common | `true` | = | = | = | = |
 | `:dyn/defonce` | `probe-once` | common | `1` | = | = | = | = |
@@ -191,9 +191,9 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 |---|---|---|---|---|---|---|---|
 | `:ev/fixed-preferred` | `(let [f (fn ([x] [:fixed x]) ([x & r] [:var x r]))] [(f 1) (f 1 2)])` | common | `[[:fixed 1] [:var 1 (2)]]` | = | = | = | = |
 | `:ev/variadic-zero-fixed` | `(let [f (fn ([] :none) ([& r] [:var r]))] [(f) (f 1)])` | common | `[:none [:var (1)]]` | = | = | = | = |
-| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x47a8d64a "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x771bf73f "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/two-variadic` | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | host-dependent (library) | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
-| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x52e73da9 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x41fc7a55 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/apply-0` | `(apply + [])` | common | `0` | = | = | = | = |
 | `:ev/apply-1` | `(apply + 1 [])` | common | `1` | = | = | = | = |
 | `:ev/apply-many` | `(apply + 1 2 [3 4])` | common | `10` | = | = | = | = |
@@ -219,6 +219,116 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:ev/throw-in-finally-replaces-throw` | `(try (try (throw (ex-info "body" {})) (finally (throw (ex-info "fin" {})))) (catch #?(:clj…` | common | `"fin"` | = | = | = | = |
 | `:ev/uncaught-through-finally` | `(try (throw (ex-info "x" {:k 1})) (finally 2))` | common | `throws ex-info "x" {:k 1}` | = | = | = | = |
 | `:ev/catch-arity-exception` | `(try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :default) e :arity))` | host-dependent (library) | `:arity` | = | = | `nil` | = |
+
+## 7.3 vars, binding and redefinition — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:ev/def-in-fn-bound-later` | `[(bound? #'probe-ev-h) (do (probe-ev-g) (bound? #'probe-ev-h))]` | host-dependent (evaluator-js) | `[false true]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[false true]` |
+| `:ev/redefine-callee-in-activation` | `(let [a (probe-ev-c)] (defn probe-ev-c [] 2) [a (probe-ev-c)])` | common | `[1 2]` | = | = | = | = |
+| `:ev/redefine-callee-via-caller` | `(let [a (probe-ev-c2-caller)] (def probe-ev-c2 (fn [] 2)) [a (probe-ev-c2-caller)])` | common | `[1 2]` | = | = | = | = |
+| `:ev/binding-throw-through` | `(try (binding [*probe-ev-d* 2] (throw (ex-info "x" {}))) (catch #?(:clj Exception :cljs :d…` | common | `1` | = | = | = | = |
+| `:ev/binding-nested-same-var` | `(binding [*probe-ev-d* 2] [(probe-ev-read) (binding [*probe-ev-d* 3] (probe-ev-read)) (pro…` | common | `[2 3 2]` | = | = | = | = |
+| `:ev/set-after-inner-binding` | `(binding [*probe-ev-d* 2] (binding [*probe-ev-d* 3] (set! *probe-ev-d* 4)) (probe-ev-read)…` | common | `2` | = | = | = | = |
+| `:ev/set-returns-value` | `(binding [*probe-ev-d* 2] [(set! *probe-ev-d* 5) (probe-ev-read)])` | common | `[5 5]` | = | = | = | = |
+| `:ev/binding-in-loop` | `(loop [i 0 acc []] (if (< i 3) (recur (inc i) (conj acc (binding [*probe-ev-d* i] (probe-e…` | common | `[0 1 2]` | = | = | = | = |
+| `:ev/with-redefs-restored-after-throw` | `[(try (with-redefs [probe-ev-r (fn [] :redef)] (throw (ex-info (str (probe-ev-r)) {}))) (c…` | common | `[":redef" :orig]` | = | = | = | = |
+| `:ev/with-redefs-value` | `[(with-redefs [probe-ev-r (fn [] :redef)] (probe-ev-r)) (probe-ev-r)]` | common | `[:redef :orig]` | = | = | = | = |
+| `:ev/alter-var-root` | `[(alter-var-root #'probe-ev-n + 10) probe-ev-n]` | host-dependent (evaluator-js) | `[11 11]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[11 11]` |
+| `:ev/alter-var-root-in-binding` | `(binding [*probe-ev-d* 7] [(alter-var-root #'*probe-ev-d* inc) (probe-ev-read)])` | host-dependent (evaluator-js) | `[2 7]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[2 7]` |
+
+## 7.3 hash-order consistency — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:ev/hord-same-seq-twice` | `(let [m (into {} (map (fn [k] [k k]) (range 20)))] (= (vec (seq m)) (vec (seq m))))` | common | `true` | = | = | = | = |
+| `:ev/hord-equal-maps-built-apart` | `(let [m1 (into {} (map (fn [k] [k 1]) (range 20))) m2 (into {} (map (fn [k] [(- 19 k) 1]) …` | common | `[true true]` | = | = | = | = |
+| `:ev/hord-equal-sets-built-apart` | `(let [s1 (into #{} (range 20)) s2 (into #{} (map (fn [k] (- 19 k)) (range 20)))] [(= s1 s2…` | common | `[true true]` | = | = | = | = |
+| `:ev/hord-keys-vals-align` | `(let [m (into {} (map (fn [k] [k (* 2 k)]) (range 20)))] (= (vec (map (fn [k] (* 2 k)) (ke…` | common | `true` | = | = | = | = |
+
+## review: primitive type hints — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/hint-double-param` | `((fn [^double x] x) 1)` | host-dependent (evaluator-jvm) | `1.0` | = | `1` | = | = |
+| `:rev/hint-long-param-double` | `#?(:clj ((fn [x] x) 1.5) :cljs :not-compiled)` | host-dependent (evaluator-jvm) | `1` | = | `1.5` | `:not-compiled` | = |
+| `:rev/hint-long-param-char` | `#?(:clj ((fn [x] x) \a) :cljs :not-compiled)` | host-dependent (evaluator-jvm) | `throws ClassCastException: class java.lang.Character cannot be cast to class java.lang.…` | = | `\a` | `:not-compiled` | = |
+| `:rev/hint-long-param-string` | `((fn [^long x] x) "a")` | host-dependent (evaluator-jvm) | `throws ClassCastException: class java.lang.String cannot be cast to class java.lang.Num…` | = | `"a"` | = | = |
+| `:rev/hint-return-long` | `#?(:clj ((fn [x] x) 1.5) :cljs :not-compiled)` | host-dependent (evaluator-jvm) | `1` | = | `1.5` | `:not-compiled` | = |
+| `:rev/hint-defn-double` | `(probe-rev-hinted 2)` | host-dependent (evaluator-jvm) | `2.0` | = | `2` | = | = |
+| `:rev/hint-object-tag` | `((fn [^String x] x) 1)` | common | `1` | = | = | = | = |
+
+## review: ^:const — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/const-redef` | `(probe-rev-kf)` | host-dependent (evaluator-js) | `1` | = | = | `rejected: ExceptionInfo: Can't redefine a constant` | `1` |
+
+## review: evaluated metadata — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/vector-meta-throws` | `^{:k (throw (ex-info "meta" {}))} [1 2]` | common | `throws ex-info "meta" {}` | = | = | = | = |
+| `:rev/fn-meta-throws` | `(let [f ^{:k (throw (ex-info "meta" {}))} (fn [] 1)] (f))` | common | `throws ex-info "meta" {}` | = | = | = | = |
+| `:rev/def-meta-throws` | `(def ^{:k (throw (ex-info "meta" {}))} probe-rev-m 1)` | host-dependent (evaluator-js) | `throws ex-info "meta" {}` | = | = | `1` | `throws ex-info "meta" {}` |
+
+## review: throw nil — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/throw-nil-cce` | `(try (throw nil) (catch #?(:clj ClassCastException :cljs :default) e :caught))` | host-dependent (library) | `throws NullPointerException: Cannot throw exception because "null" is null` | = | = | `:caught` | = |
+| `:rev/throw-nil-exception` | `(try (throw nil) (catch #?(:clj Exception :cljs :default) e :caught))` | common | `:caught` | = | = | = | = |
+
+## review: indices outside int range — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/get-vec-2p32` | `(get [1 2] 4294967296)` | host-dependent (library) | `1` | = | = | `nil` | = |
+| `:rev/invoke-vec-2p32` | `([1 2] 4294967296)` | host-dependent (library) | `1` | = | = | `throws #object[Error]: No item 4294967296 in vector of length 2` | = |
+| `:rev/assoc-vec-2p32` | `(assoc [1 2] 4294967296 :x)` | host-dependent (library) | `[:x 2]` | = | = | `throws #object[Error]: Index 4294967296 out of bounds  [0,2]` | = |
+| `:rev/nth3-vec-2p32` | `(nth [1 2] 4294967296 :d)` | host-dependent (library) | `throws ArithmeticException: integer overflow` | = | = | `:d` | = |
+| `:rev/get-vec-neg` | `(get [:a :b] -4294967295)` | host-dependent (library) | `:b` | = | = | `nil` | = |
+| `:rev/get3-vec-2p32` | `(get [1 2] 4294967297 :d)` | host-dependent (library) | `2` | = | = | `:d` | = |
+
+## review: rest parameter via apply — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/apply-rest-list` | `(apply (fn [& r] r) '(1 2))` | common | `(1 2)` | = | = | = | = |
+| `:rev/apply-rest-list?` | `(apply (fn [& r] (list? r)) '(1 2))` | common | `true` | = | = | = | = |
+| `:rev/apply-rest-tail-list?` | `(apply (fn [a & r] (list? r)) '(1 2 3))` | common | `true` | = | = | = | = |
+| `:rev/apply-rest-vector-list?` | `(apply (fn [& r] (list? r)) [1 2])` | common | `false` | = | = | = | = |
+| `:rev/call-rest-list?` | `((fn [& r] (list? r)) 1 2)` | common | `false` | = | = | = | = |
+
+## review: keys, vals, map entries on non-maps — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/keys-of-pairs` | `(vec (keys [[1 2]]))` | common | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:rev/vals-of-pairs` | `(vec (vals [[1 2]]))` | common | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:rev/keys-of-entries` | `(vec (keys [(first {:a 1})]))` | common | `[:a]` | = | = | = | = |
+| `:rev/key-of-vector` | `(key [1 2])` | common | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:rev/map-entry?-of-first` | `[(map-entry? (first {:a 1})) (map-entry? [1 2])]` | common | `[true false]` | = | = | = | = |
+
+## review: dynamic vars and binding — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/redef-clears-dynamic` | `(binding [probe-rev-dyn 3] probe-rev-dyn)` | host-dependent (evaluator-js, evaluator-jvm) | `throws IllegalStateException: Can't dynamically bind non-dynamic var: clj-hosts.scratch/pr…` | = | `3` | = | `throws #object[Error]: Can't dynamically bind non-dynamic var #'clj-hosts.scratch/p…` |
+| `:rev/binding-duplicate-var` | `[(binding [probe-rev-dd 1 probe-rev-dd 2] probe-rev-dd) probe-rev-dd]` | common | `[2 0]` | = | = | = | = |
+| `:rev/binding-parallel` | `(binding [probe-rev-pa 10 probe-rev-pb probe-rev-pa] [probe-rev-pa probe-rev-pb])` | common | `[10 1]` | = | = | = | = |
+
+## review: laziness and late binding — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/lazy-sees-redefinition` | `(let [s (map #(probe-rev-h %) [1 2])] (alter-var-root #'probe-rev-h (constantly (fn [x] (*…` | host-dependent (evaluator-js) | `[10 20]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[10 20]` |
+
+## review: resource limits — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:rev/catch-stack-overflow` | `(try (probe-rev-deep 1000000) (catch #?(:clj Throwable :cljs :default) _ :overflow))` | common | `:overflow` | = | = | = | = |
 
 ## 3.2 = on collections — predicted S
 

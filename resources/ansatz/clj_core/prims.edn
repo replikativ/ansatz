@@ -392,6 +392,14 @@
     (List.nil) (Option.none CljCore.Tm)
     (List.cons y r) (match n zero (Option.some CljCore.Tm y) (succ m) (CljCore.nthL r m))))
 
+;; an index the JVM reads as an int: vectors truncate a long key with intValue() (get, invoke,
+;; assoc) and nth throws outside the int range (RT.intCast), as CljM's guards say; outside it the
+;; term-level paths leave the answer to CljM (no claim there)
+(a/defn CljCore.intArg [t :- CljCore.Tm] (Option Int)
+  (match (CljCore.longArg t)
+    (Option.none) (Option.none Int)
+    (Option.some i) (match (CljM.inInt i) true (Option.some Int i) false (Option.none Int))))
+
 (a/defn CljCore.itemAt [ys :- (List CljCore.Tm), i :- Int] (Option CljCore.Tm)
   (if (< i 0) (Option.none CljCore.Tm) (CljCore.nthL ys (Int.toNat i))))
 
@@ -404,7 +412,7 @@
                        true (match d
                               (Option.none) (CljCore.lift2v CljM.nth c k)
                               (Option.some e) (CljCore.lift3v CljM.nth3 c k e))
-                       false (match (CljCore.longArg k)
+                       false (match (CljCore.intArg k)
                                (Option.none) CljCore.PrimRes.noClaim
                                (Option.some i) (match (CljCore.itemAt ys i)
                                                  (Option.some y) (CljCore.PrimRes.ok y)
@@ -443,7 +451,7 @@
                                         (Option.some v) (CljCore.PrimRes.ok v)))))
 
 (a/defn CljCore.getVec [ys :- (List CljCore.Tm), m :- CljCore.Tm, k :- CljCore.Tm, d :- (Option CljCore.Tm)] CljCore.PrimRes
-  (match (CljCore.longArg k)
+  (match (CljCore.intArg k)
     (Option.none) (CljCore.getCljM m k d)
     (Option.some i) (match (CljCore.itemAt ys i)
                       (Option.some y) (CljCore.PrimRes.ok y)
@@ -463,7 +471,7 @@
     (List.cons y r) (match i zero (List.cons CljCore.Tm v r) (succ j) (List.cons CljCore.Tm y (CljCore.setAt r j v)))))
 
 (a/defn CljCore.assocVec [ys :- (List CljCore.Tm), m :- CljCore.Tm, k :- CljCore.Tm, v :- CljCore.Tm] CljCore.PrimRes
-  (match (CljCore.longArg k)
+  (match (CljCore.intArg k)
     (Option.none) (CljCore.lift3v CljM.assoc m k v)
     (Option.some i) (match (Bool.or (< i 0) (< (Int.ofNat (List.length CljCore.Tm ys)) i))
                       true (CljCore.PrimRes.fail CljCore.ErrKind.index CljCore.nilTm)
@@ -617,9 +625,7 @@
 (a/defn CljCore.mapLitTm [xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match (CljCore.pairsOf xs)
     (Option.none) CljCore.PrimRes.noClaim
-    (Option.some es) (match (Nat.ble (List.length CljCore.Entry es) 8)
-                       true (CljCore.checked (CljCore.distinctL (CljCore.keysOf es)) (CljCore.Tm.hmap CljCore.Ord.ins es))
-                       false CljCore.PrimRes.noClaim)))
+    (Option.some es) (CljCore.checked (CljCore.distinctL (CljCore.keysOf es)) (CljCore.arrayMapOf es))))
 
 (a/defn CljCore.setLitTm [xs :- (List CljCore.Tm)] CljCore.PrimRes
   (CljCore.checked (CljCore.distinctL xs) (CljCore.Tm.coll CljCore.Kind.set xs)))
@@ -785,8 +791,9 @@
                    CljCore.primsJs true CljCore.catchesJs CljCore.DefVal.value
                    CljCore.SetRoot.sets true false true false 32))
 
-;; nbb: the cljs library under SCI; def gives the var (M0 :eval/def-returns-var)
+;; nbb: the cljs library under SCI; def gives the var (M0 :eval/def-returns-var), and SCI
+;; refuses to bind a non-dynamic var (M0 :dyn/binding-non-dynamic)
 (a/defn CljCore.nbb [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
                    CljCore.primsJs true CljCore.catchesJs CljCore.DefVal.var
-                   CljCore.SetRoot.sets true false false false 32))
+                   CljCore.SetRoot.sets false false false false 32))

@@ -82,19 +82,22 @@
   (into #{} (keep (fn [f] (when (and (seq? f) ('#{defn def} (first f))) (second f)))) forms))
 
 (defn- load-tm
-  "Run term t as a top-level form on session s (its defs `gs` interned first): [result s']."
-  [s gs t fuel]
-  (let [gs (map front/units gs)
+  "Run term t as a top-level form on session s (its defs `gs` interned first, the ^:dynamic ones
+   `ds` marked): [result s']."
+  [s gs ds t fuel]
+  (let [gs (apply list (map front/units gs))
+        ds (apply list (map front/units ds))
         load-form (cc/core-fn "CljCore.loadForm")
         [result c] (if (> fuel 100000)
-                     ;; loadForm's run, unfolded (run-move): intern,
+                     ;; loadForm's run, unfolded (run-move): intern, mark,
                      ;; stamp, then iterate `move`
                      (let [stamp (cc/core-fn "CljCore.stamp")
                            intern-all (cc/core-fn "CljCore.internAll")
+                           mark-all (cc/core-fn "CljCore.markDynAll")
                            [w s0 h a0 q out] (:config s)
                            [a1 t1] (stamp a0 t)]
-                       (run-move (:H s) (:orc s) fuel [(intern-all w (apply list gs)) s0 h a1 q out t1]))
-                     (load-form (:H s) (:orc s) fuel (:config s) (apply list gs) t))]
+                       (run-move (:H s) (:orc s) fuel [(mark-all (intern-all w gs) ds) s0 h a1 q out t1]))
+                     (load-form (:H s) (:orc s) fuel (:config s) gs ds t))]
     [result (assoc s :config c)]))
 
 (defn translate
@@ -112,13 +115,14 @@
         H (profile p)
         s0 {:H H :orc (oracle0) :profile p
             :config ((cc/core-fn "CljCore.config0") nil)
-            :env {:ns ns :profile p :interned (atom #{}) :core core}}
+            :env {:ns ns :profile p :interned (atom #{}) :dynamic (atom #{}) :consts (atom #{})
+                  :shadowed (atom #{}) :core core}}
         penv {:ns "clojure.core" :profile p :interned (atom #{}) :core core :prelude? true}]
     (reduce (fn [s form]
               (let [r (front/translate penv form)]
                 (when-not (:tm r)
                   (throw (ex-info "clj-core: the prelude does not translate" {:form form :outcome r})))
-                (let [[res s2] (load-tm s (:defs r) (:tm r) fuel)]
+                (let [[res s2] (load-tm s (:defs r) (:dyns r) (:tm r) fuel)]
                   (when-not (= 0 (nth res 0))
                     (throw (ex-info "clj-core: a prelude form does not load" {:form form :result res})))
                   s2)))
@@ -140,8 +144,12 @@
               (reduced [o s])
               (let [r (translate s f)]
                 (if-let [t (:tm r)]
-                  (let [[res s2] (load-tm s (:defs r) t fuel)] [{:result res} s2])
-                  [r s]))))
+                  (let [[res s2] (load-tm s (:defs r) (:dyns r) t fuel)] [{:result res} s2])
+                  (do
+                    ;; the host may still define names in it: later references are no claim
+                    (when-let [sh (and (:no-claim r) (get-in s [:env :shadowed]))]
+                      (swap! sh into (front/names-maybe-defined (:env s) f)))
+                    [r s])))))
           [nil s] (top-forms form)))
 
 (defn run-probe

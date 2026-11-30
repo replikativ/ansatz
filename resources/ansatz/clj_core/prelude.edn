@@ -7,8 +7,8 @@
 ;; `(prim* :noClaim)`, never a guess. Calls of these functions at an arity where the JVM
 ;; inlines them become the primitive directly (front end); these definitions serve the other
 ;; arities and first-class uses ((apply + xs), (#'inc 1), (mapv inc v)).
-;; Not here, so a use is no claim: laziness (map, filter, …; S3 realizes them under `quiet`),
-;; state (atoms; S3), printing (M2), hashing, sorted collections, strings beyond str.
+;; Not here, so a use is no claim: most lazy functions (S3 realizes map and filter under `quiet`),
+;; printing (M2), hashing, sorted collections, strings beyond str.
 
 (defn reduce1 [f val coll]
   (loop [acc val s (prim* :seq coll)]
@@ -131,19 +131,17 @@
 
 ;; ── functions ───────────────────────────────────────────────────────────────────────────────
 
-(defn spread [arglist]
-  (if (prim* :nilQ arglist)
-    nil
-    (if (prim* :nilQ (prim* :next arglist))
-      (prim* :seq (prim* :first arglist))
-      (prim* :cons (prim* :first arglist) (spread (prim* :next arglist))))))
+(defn spread-init [arglist]
+  (loop [s arglist acc []] (if (prim* :next s) (recur (prim* :next s) (prim* :conj acc (prim* :first s))) acc)))
 
+;; (prim* :apply f leading-args (seq last-arg)): RestFn.applyTo's rest parameter depends on where
+;; it starts (eval.edn applyPrim)
 (defn apply
-  ([f args] (prim* :apply f (prim* :seq args)))
-  ([f x args] (prim* :apply f (prim* :cons x args)))
-  ([f x y args] (prim* :apply f (prim* :cons x (prim* :cons y args))))
-  ([f x y z args] (prim* :apply f (prim* :cons x (prim* :cons y (prim* :cons z args)))))
-  ([f a b c d & args] (prim* :apply f (prim* :cons a (prim* :cons b (prim* :cons c (prim* :cons d (spread args))))))))
+  ([f args] (prim* :apply f [] (prim* :seq args)))
+  ([f x args] (prim* :apply f [x] (prim* :seq args)))
+  ([f x y args] (prim* :apply f [x y] (prim* :seq args)))
+  ([f x y z args] (prim* :apply f [x y z] (prim* :seq args)))
+  ([f a b c d & args] (prim* :apply f (into [a b c d] (spread-init args)) (prim* :seq (last args)))))
 
 (defn deref ([ref] (prim* :deref ref)) ([ref timeout-ms timeout-val] (prim* :noClaim)))
 
@@ -153,13 +151,61 @@
 (defn ex-data [ex] (prim* :exData ex))
 (defn ex-message [ex] (prim* :exMessage ex))
 
-;; ── not modelled yet: state (S3) and output (M2) ────────────────────────────────────────────
+;; ── lazy library functions: realized eagerly under quiet* (S3, §1.4) ──────────────────────────
+;; Their results are computed at once; a state change, throw or output while computing them, or a
+;; read of a var other than clojure.core's, would happen at a realization time the model does
+;; not track: no claim. Transducer arities and several collections are not modelled.
 
-(defn atom [& args] (prim* :noClaim))
-(defn swap! [& args] (prim* :noClaim))
-(defn reset! [& args] (prim* :noClaim))
-(defn volatile! [& args] (prim* :noClaim))
-(defn vreset! [& args] (prim* :noClaim))
+(defn map
+  ([f] (prim* :noClaim))
+  ([f coll] (quiet* (loop [s (prim* :seq coll) acc []]
+                      (if s (recur (prim* :next s) (prim* :conj acc (f (prim* :first s)))) (prim* :lazyOf acc)))))
+  ([f c1 c2] (prim* :noClaim))
+  ([f c1 c2 c3] (prim* :noClaim))
+  ([f c1 c2 c3 & colls] (prim* :noClaim)))
+(defn filter
+  ([pred] (prim* :noClaim))
+  ([pred coll] (quiet* (loop [s (prim* :seq coll) acc []]
+                         (if s
+                           (recur (prim* :next s) (if (pred (prim* :first s)) (prim* :conj acc (prim* :first s)) acc))
+                           (prim* :lazyOf acc))))))
+
+;; keys and vals of a map, in its iteration order (a hashed map's: the oracle's). Of another
+;; seqable, the hosts cast each element to Map.Entry (a vector throws, a map entry answers): no
+;; claim unless it is empty (review R8)
+(defn keys [map]
+  (let [s (prim* :seq map)]
+    (if s
+      (if (prim* :mapQ map)
+        (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :nth (prim* :first s) 0))) (prim* :lazyOf acc)))
+        (prim* :noClaim))
+      nil)))
+(defn vals [map]
+  (let [s (prim* :seq map)]
+    (if s
+      (if (prim* :mapQ map)
+        (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :nth (prim* :first s) 1))) (prim* :lazyOf acc)))
+        (prim* :noClaim))
+      nil)))
+
+;; ── state (S3, §1.5): vars, atoms, volatiles ────────────────────────────────────────────────
+
+(defn alter-var-root [v f & args] (prim* :alterRoot v f args))
+(defn bound? [& vars]
+  (loop [s vars] (if s (if (prim* :boundQ (prim* :first s)) (recur (prim* :next s)) false) true)))
+
+(defn atom ([x] (prim* :atom x)) ([x & options] (prim* :noClaim)))
+(defn reset! [atom newval] (prim* :reset atom newval))
+(defn swap! [atom f & args] (prim* :swap atom f args))
+(defn compare-and-set! [atom oldval newval] (prim* :cas atom oldval newval))
+(defn swap-vals! [& args] (prim* :noClaim))
+(defn reset-vals! [& args] (prim* :noClaim))
+(defn volatile! [val] (prim* :volatile val))
+(defn vreset! [vol newval] (prim* :vreset vol newval))
+(defn volatile? [x] (prim* :volatileQ x))
+
+;; ── not modelled yet: output (M2) ───────────────────────────────────────────────────────────
+
 (defn println [& args] (prim* :noClaim))
 (defn print [& args] (prim* :noClaim))
 (defn prn [& args] (prim* :noClaim))

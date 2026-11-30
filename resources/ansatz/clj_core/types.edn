@@ -23,7 +23,8 @@
 (a/inductive CljCore.Kind [] (list) (vec) (seq [o CljCore.Ord]) (set))   ; maps are `hmap`
 
 (a/inductive CljCore.ErrKind []
-  (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported))
+  (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported)
+  (npe))                               ; NullPointerException: (throw nil), calling nil (S3)
 
 ;; catch selectors: Throwable/:default, Exception (not Error kinds), ExceptionInfo, one kind
 (a/inductive CljCore.Sel [] (all) (exception) (exInfo) (kind [k CljCore.ErrKind]))
@@ -35,7 +36,11 @@
 ;;   range (finite) and the type predicates; ex-info/ex-data/ex-message;
 ;; - map and set literals with computed parts (mapLit, setLit: duplicates throw);
 ;; - control primitives handled by `ev` itself: apply (spread a seq into a call), deref (of a var);
-;; - noClaim: what the prelude does not model (an arity it leaves out, printing, atoms until S3).
+;; - noClaim: what the prelude does not model (an arity it leaves out, printing).
+;; S3's (resource eval.edn), all handled by `ev` (they read the world or the heap, or change
+;; them): atoms and volatiles (atom volatile reset vreset swap swapEnd cas volatileQ), the var
+;; roots (alterRoot bindRoot rawRoot boundQ), litPerm (a literal's parts in the oracle's
+;; order) and lazyOf (a lazy library function's eager result).
 (a/inductive CljCore.PrimOp []
   (add) (sub) (lt) (eq) (identical) (count) (conj) (get) (assoc)
   (mul) (inc) (dec) (neg) (le) (gt) (ge) (numEq) (zeroQ) (posQ) (negQ) (nilQ) (num) (boolean)
@@ -46,7 +51,10 @@
   (exInfo) (exData) (exMessage)
   (mapLit) (setLit)
   (apply) (deref)
-  (noClaim) (range))
+  (noClaim) (range)
+  (atom) (volatile) (reset) (vreset) (swap) (swapEnd) (cas) (volatileQ)
+  (alterRoot) (bindRoot) (rawRoot) (boundQ)
+  (litPerm) (lazyOf))
 
 ;; ── Terms (§3.3): the mutual block {Tm, Arity, Entry, Catch} ───────────────────────────────
 ;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with
@@ -152,17 +160,24 @@
 ;; The profiles (jvm112, bb, js, nbb) are defined with their primitive tables in prims.edn.
 
 ;; ── Oracle (§3.5) ──────────────────────────────────────────────────────────────────────────
-;; Every choice Clojure leaves unspecified. A permutation is chosen by an index (mod n!), so
-;; every oracle is valid by construction.
+;; Every choice Clojure leaves unspecified; every oracle is valid by construction.
+;; - hashOrder: the position of a key (a map's key, a set's element) in hash iteration order.
+;;   A hashed collection iterates in its insertion order stably sorted by the positions of its
+;;   keys (eval.edn `hashSort`): keys of equal position form a collision group and keep their
+;;   insertion order, as PersistentHashMap's collision nodes do; so equal collections whose keys
+;;   have distinct positions iterate alike whatever their insertion history.
+;; - litOrder: the evaluation order of a hash-ordered literal's parts at the choice counter, a
+;;   permutation chosen by an index (mod n!).
 
 (a/structure CljCore.Oracle []
-  (hashOrder (=> CljCore.Tm Nat))     ; iteration order of a hashed collection, by its value
-  (litOrder  (=> Nat Nat)))           ; evaluation order of a large map literal, by choice counter
+  (hashOrder (=> CljCore.Tm Nat))     ; a key's position in hash iteration order
+  (litOrder  (=> Nat Nat)))           ; a literal's evaluation order, by choice counter
 
 (a/defn CljCore.zeroTm [t :- CljCore.Tm] Nat 0)
 (a/defn CljCore.zeroNat [q :- Nat] Nat 0)
 
-;; The oracle that always picks permutation 0 (the identity).
+;; The oracle that always picks permutation 0 (the identity) and puts every key at position 0
+;; (hashed collections iterate in insertion order).
 (a/defn CljCore.oracle0 [] CljCore.Oracle
   (CljCore.Oracle.mk CljCore.zeroTm CljCore.zeroNat))
 

@@ -55,17 +55,17 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 |---|---|---|---|
 | Array maps iterate in insertion order up to 8 entries; clj-1.13 keeps keyword-keyed maps as array maps up to 64 | all; 1.13 | `:order/*`, `:hord/*` | Host (small-map rule, version-indexed) |
 | A 9+ entry map literal evaluates its values in hash order on 1.12/cljs/bb, in source order on 1.13 | 1.12 vs 1.13 | `:order/map-literal-9` | Oracle (`litOrder`), Host (1.13) |
-| Hash iteration order: deterministic within a run; equal hash maps and sets with distinct hashes iterate alike whatever the insertion order | all | `:hord/same-map-twice`, `:hord/*` | Oracle (function of the contents) |
-| Hash collisions keep insertion order (`"Aa"`/`"BB"` on all hosts; ints `0`/`2147483647` on JS) | all; JS | `:hord/str-collision-20`, `:hord/int-mod-collision-20` | Oracle (function of the value incl. insertion history) |
+| Hash iteration order: deterministic within a run; equal hash maps and sets with distinct hashes iterate alike whatever the insertion order | all | `:hord/same-map-twice`, `:hord/*` | Oracle (`hashOrder`: a key's position; a hashed collection iterates in insertion order stably sorted by its keys' positions, S3) |
+| Hash collisions keep insertion order (`"Aa"`/`"BB"` on all hosts; ints `0`/`2147483647` on JS) | all; JS | `:hord/str-collision-20`, `:hord/int-mod-collision-20` | Oracle (keys of equal position are a collision group and keep their insertion order, S3) |
 | `(dissoc (assoc m k v) k)` iterates differently from `m` when the `assoc` promoted an array map | all (at the host's threshold) | `:hord/*` | Oracle + Host (small-map rule) |
-| Small sets (≤ 8) iterate in insertion order on cljs/nbb (array-map backed), never on JVM | JS | `:hord/set-kw-3-hash-set`, `:hord/set-kw-8-into` | Host |
+| Small sets (≤ 8) iterate in insertion order on cljs/nbb (array-map backed), never on JVM | JS | `:hord/set-kw-3-hash-set`, `:hord/set-kw-8-into` | Host; the S3 model claims no order for them on the js profiles |
 | Small set literals: cljs keeps JVM hash order (JVM reader), nbb builds them in insertion order | cljs vs nbb | `#{:a :b :c}` contract rows | Host |
 | Number hashes differ (`(hash 1)`: 1 on cljs, 1392991556 on JVM); string, keyword and symbol hashes agree | JVM vs JS | `:hash/*` | Host (number hash); otherwise Model |
 | `merge` on non-maps: `(merge [1] [2 3])`, `(merge {:a 1} [:b 2])`, `(merge nil :a)` changed in 1.13 (now as cljs) | 1.12 vs 1.13 | `:lib/*`, `cm :merge/any` | Host (version); CljM claims the 1.12 result (pin to 1.12 or answer none) |
 | `select-keys` on a non-map throws on 1.12, returns `{}` on 1.13 and cljs | 1.12 vs 1.13/cljs | `cm :select-keys/*` | Host (version) |
 | `(contains? '(1) 0)`, `(reduce max [])`, `(get [1 2] 1.5)` throw on JVM, return on cljs | JVM vs JS | `:err/*` | Host (library profile) |
 | `dissoc` of a record field keeps the record type on bb | bb | `:rec/dissoc-field` | Host bug; records out of scope in v1 |
-| `compare-and-set!` against an equal but distinct vector succeeds on cljs, fails on JVM | JVM vs JS | `:ident/atom-cas-equal-value` | Host (identity of data); no claim on data identity |
+| `compare-and-set!` against an equal but distinct vector succeeds on cljs, fails on JVM | JVM vs JS | `:ident/atom-cas-equal-value` | Host (JVM: `identical?`, no claim on data identity; cljs: `=`) |
 | `(identical? :a :a)` true on JVM, false on cljs | JVM vs JS | `:ident/*` | No claim (identity of data) |
 | `(list? (cons 1 '(2)))`: a `Cons` is not a list on JVM, is one on cljs/nbb (it implements `IList`) | JVM vs JS | `:ev/recur-variadic-rest-as-seq` | Host (the js table's `cons` builds a list) |
 
@@ -83,7 +83,10 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 | `def` returns the var on JVM, the value on cljs | JVM vs cljs | `:eval/def-returns-var` | Host |
 | cljs compiles an undeclared var with only a warning and fails at run time; nbb rejects it at analysis time | cljs vs nbb | `:dyn/bound-fn`, `:state/future`, `:str/format`, `:big/bigdec` | Host |
 | cljs `case` on a grouped list constant emits a call and throws TypeError | cljs | `:case/list-test-vector-value` | Host bug |
-| A dynamic binding is not captured by a closure created inside `binding` | all | `:dyn/binding-not-captured` | Model |
+| A dynamic binding is not captured by a closure created inside `binding` | all | `:dyn/binding-not-captured` | Model (`bound` frames live in the term) |
+| `set!` of a dynamic var outside any `binding` throws on the JVM, sets the root on cljs/nbb; binding a non-dynamic var throws on the JVM hosts and nbb, works on cljs | JVM vs JS; cljs vs nbb | `:dyn/set-bang-root`, `:dyn/binding-non-dynamic` | Host (`setRoot`, `bindNonDyn`) |
+| `swap!` is a compare-and-set loop on the JVM (a write by the function itself retries it), a plain read-then-write on cljs | JVM vs JS | — | Host; the JVM retry is no claim (S3) |
+| A lazy result realized later observes the state then (dynamic bindings, atoms, redefined vars) | all | `:dyn/lazy-escapes-binding`, `:lazy/*` | No claim (eager under `quiet`: state changes, throws and reads of non-core vars and cells inside it) |
 | Core macro expansions (`when`, `cond`, `->`) agree; syntax-quote expansion differs by reader | all; by reader | `:macro/*` | Model (expansions); reader out of scope in v1 (M3) |
 
 ## Laziness and exceptions
@@ -102,3 +105,21 @@ Hosts: clj-1.12, clj-1.13 (1.13.0-alpha11), bb (babashka 1.12.200), cljs (1.12.1
 |---|---|---|---|
 | bb has no `println-str` | bb | — | Host (library table) |
 | `bound-fn`, `future`, `format`, `bigdec` are undeclared on cljs | cljs | `:dyn/bound-fn`, `:state/future`, `:str/format`, `:big/bigdec` | Host (library table) |
+
+## Found by the review (corpus/16-review.cljc, 17-review-resource.cljc)
+
+Host claims in `results/review-hosts.md`; treatments as built in S3 (`doc/clj-core-design.md`
+§1.1 for the fragment, §8 "S3 as built").
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| A `^long`/`^double` tag on a parameter, argument vector or `defn` name coerces (`1` → `1.0`, `1.5` → `1`) or throws (`\a`, `"a"`) on the compiling JVM; SCI and cljs ignore it | clj vs bb, JS | `:rev/hint-*` | Outside the fragment: no claim on every profile |
+| `^:const` is inlined: a later redefinition is not seen (clj, bb, nbb); cljs rejects the redefinition | all; cljs | `:rev/const-redef` | Outside the fragment: no claim (the def and every later def of the var) |
+| Metadata on literals and `fn` forms is evaluated everywhere; `def` metadata on the JVM hosts and nbb, not on cljs | all; cljs | `:rev/*-meta-throws` | Outside the fragment when a value is not a constant: no claim |
+| `(throw nil)` throws a `NullPointerException` on the JVM hosts (not a `ClassCastException`); cljs throws `nil` | JVM vs JS | `:rev/throw-nil-*` | Model (`ErrKind.npe`; calling nil too) |
+| Vector `get`/`invoke`/`assoc` wrap an index outside the int range (`intValue()`); `nth` throws there; cljs answers by the full number | JVM vs JS | `:rev/*-2p32`, `:rev/get-vec-neg` | Model where CljM answers: outside the int range the term-level paths defer to CljM's guard (no claim) |
+| A rest parameter filled by `apply` from a list is that list (`list?` true) | all | `:rev/apply-rest-*` | Model (`RestFn.applyTo`: the rest of the argument seq as passed) |
+| `keys`/`vals` of a non-map seqable throw unless its elements are map entries | all | `:rev/keys-of-*`, `:rev/vals-of-pairs`, `:rev/key-of-vector` | Model for maps and empty input; no claim otherwise |
+| A var repeated in one `binding` vector: the last value wins | all | `:rev/binding-duplicate-var` | Model |
+| A `def` without `^:dynamic` clears the flag on clj and nbb, not on bb and cljs | clj, nbb vs bb, cljs | `:rev/redef-clears-dynamic` | No claim |
+| A caught `StackOverflowError` (`catch Throwable` / `:default`) | all | `:rev/catch-stack-overflow` | Out of scope: a host run that hits a resource limit, even a caught one, is outside the claim |
