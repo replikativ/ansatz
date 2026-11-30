@@ -52,9 +52,11 @@
 ;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with
 ;; self) or the k group members (grp, letfn_), then n parameters, then the rest parameter.
 ;; let_ and a Catch handler bind 1. fnv/grp ids are activation stamps (0 = unstamped).
+;; One a/mutual block (Lean `mutual inductive … structure … end`): the structure members get
+;; their projections (CljCore.Arity.n, …), injectivity, and a record at runtime.
 
-(mutual-inductive
- (inductive CljCore.Tm []
+(a/mutual
+ (a/inductive CljCore.Tm []
    ;; values
    (lit    [a CljCore.Atom])
    (coll   [k CljCore.Kind] [items (List CljCore.Tm)])
@@ -81,9 +83,9 @@
    ;; runtime forms
    (bound  [fr (List (Prod (List Nat) CljCore.Tm))] [b CljCore.Tm])
    (quiet  [b CljCore.Tm]))
- (structure CljCore.Arity [] (n Nat) (rest Bool) (body CljCore.Tm))
- (structure CljCore.Entry [] (k CljCore.Tm) (v CljCore.Tm))
- (structure CljCore.Catch [] (sel CljCore.Sel) (h CljCore.Tm)))
+ (a/structure CljCore.Arity [] (n Nat) (rest Bool) (body CljCore.Tm))
+ (a/structure CljCore.Entry [] (k CljCore.Tm) (v CljCore.Tm))
+ (a/structure CljCore.Catch [] (sel CljCore.Sel) (h CljCore.Tm)))
 
 ;; The result of a primitive (§1.4): a value, a failure of a kind with a message (a term, as
 ;; exn's), or no claim.

@@ -289,11 +289,11 @@
         (is (empty? (get-in r [:axioms :other])) n)))))
 
 ;; Runtime terms in the tagged representation [ctor-index field…] (Tm: lit 0, coll 1, fnv 4,
-;; var 9, app 10, let_ 11); an Arity is [n rest body]; lists are Clojure lists.
+;; var 9, app 10, let_ 11); an Arity is its record (front/arity n rest body); lists are Clojure lists.
 (defn- tvar [i] [9 i])
 (def ^:private tnil [0 [0]])
 (defn- tapp [f & xs] [10 f (apply list xs)])
-(defn- tfn [id body] [4 id false (list [1 false body])])
+(defn- tfn [id body] [4 id false (list (front/arity 1 false body))])
 (defn- tvec [& xs] [1 [1] (apply list xs)])
 (defn- tlet [e b] [11 e b])
 
@@ -400,7 +400,7 @@
         (is (= [4 (emb/float-bits -0.0)] (lit -0.0)) "a double is its bit pattern")
         (is (= nil (nth (iotaM (m/edn->cljv {1 2})) 1)) "a small map is an array map (Ord.ins)")
         (is (= 1 (nth (iotaM (m/edn->cljv (zipmap (range 9) (range 9)))) 1)) "9 entries: hashed (Ord.hashed)")
-        (is (nil? (m/opt-value (piM [2 1 (list [tnil tnil])])))
+        (is (nil? (m/opt-value (piM [2 1 (list (front/entry tnil tnil))])))
             "a hashed map of at most 8 entries has no CljM counterpart")))
     (testing "πV (ιV v) = some v on generated well-formed Values (theorem: CljCore.piV_iotaV)"
       (doseq [x (repeatedly 300 #(gen-value r 3))]

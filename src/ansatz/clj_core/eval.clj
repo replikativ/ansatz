@@ -43,9 +43,9 @@
   :installed)
 
 ;; ── Runtime ─────────────────────────────────────────────────────────────────────────────────
-;; Runtime values in the tagged representation of ansatz codegen: an inductive value is
-;; [ctor-index field…], a structure-like single-constructor type is [field…], an enumeration is
-;; its index (0 as nil), Option is nil / the value, Prod is [fst snd], lists are seqs.
+;; Runtime values in the representation of ansatz codegen: an inductive value is
+;; [ctor-index field…], a structure (Arity, Entry, Catch, Host, …) is its record, an enumeration
+;; is its index (0 as nil), Option is nil / the value, Prod is [fst snd], lists are seqs.
 
 (defn profile
   "The compiled Host record of a profile: :jvm112, :bb, :js or :nbb."
@@ -196,8 +196,8 @@
           1 xs
           2 (if (seq xs) (seq xs) (lazy-seq nil))
           3 (set xs)))
-    2 (let [[_ _ es] t] (into {} (map (fn [[k v]] [(decode k) (decode v)])) es))
-    3 (let [[k v] (nth t 1)] (clojure.lang.MapEntry. (decode k) (decode v)))
+    2 (let [[_ _ es] t] (into {} (map (fn [e] [(decode (:k e)) (decode (:v e))])) es))
+    3 (let [e (nth t 1)] (clojure.lang.MapEntry. (decode (:k e)) (decode (:v e))))
     4 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) 0]})
     5 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) (inc (nth t 3))]})
     6 (var-value (nth t 1))
