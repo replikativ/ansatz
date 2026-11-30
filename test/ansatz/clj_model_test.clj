@@ -438,7 +438,7 @@
   (let [[o _] (cev/run-probe (session p) {:setup setup :form form} :fuel fuel)]
     (cond (:result o) (try (cev/result-value (:result o))
                            (catch clojure.lang.ExceptionInfo e
-                             (if (::cev/unclaimable (ex-data e)) {:no-claim true} (throw e))))
+                             (if (:ansatz.clj-core.eval/unclaimable (ex-data e)) {:no-claim true} (throw e))))
           (:setup-failed o) {:setup-failed (:setup-failed o)}
           :else o)))
 
