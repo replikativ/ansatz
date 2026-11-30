@@ -41,8 +41,15 @@ the Eclipse Public License 1.0) without Clojure's copyright and licence notice:
 
 As of this release the Clojure model (src/ansatz/clj_model) no longer contains
 that material: it calls the host's clojure.core/destructure and expands `loop`
-with the host's clojure.core/loop macro. The CljCore files (src/ansatz/clj_core,
-resources/ansatz/clj_core) are moved, in a later release, to the
-separately distributed module modules/clj-core (org.replikativ/ansatz-clj-core),
-licensed under the Eclipse Public License 1.0 and carrying Clojure's notice;
+with the host's clojure.core/loop macro.
+
+As of this release, and until the CljCore files move out of this distribution,
+resources/ansatz/clj_core/prelude.edn and src/ansatz/clj_core/front.clj (above
+its function expand-1) carry Clojure's copyright and licence notice, and the
+text of the Eclipse Public License 1.0 is included as
+resources/ansatz/clj_core/epl-v10.html. Those portions are licensed under the
+Eclipse Public License 1.0, not the Apache License, Version 2.0. In a later
+release the CljCore files (src/ansatz/clj_core, resources/ansatz/clj_core) move
+to the separately distributed module modules/clj-core
+(org.replikativ/ansatz-clj-core), licensed under the Eclipse Public License 1.0;
 Ansatz does not depend on that module.
