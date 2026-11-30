@@ -24,7 +24,10 @@
 
 (use-fixtures :once fixtures/isolated-session with-env)
 
-(defn- ci [n] (env/lookup (a/env) (name/from-string n)))
+(defn- ci
+  "The declaration `n`; a reserved equation name is realized first (Lean `#check @f.eq_1`)."
+  [n]
+  (a/realize-const! n))
 (defn- run [form] (binding [a/*verbose* false *ns* (the-ns 'ansatz.mutual-structural-fns-test)] (eval form)))
 
 (deftest a-mutual-block-over-a-mutual-inductive

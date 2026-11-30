@@ -340,7 +340,11 @@
         (reduce (fn [[env members] entry]
                   (let [m (simp-set-member entry)
                         n (when (map? m) (:name m))
-                        env (if (:inv m) (ensure env n) env)]
+                        env (if (:inv m) (ensure env n) env)
+                        ;; Lean addDeclToUnfold runs getEqnsFor? at registration: a definition's
+                        ;; lazily realized equations are realized now
+                        env (let [d (if (map? m) (:name m) m)]
+                              ((requiring-resolve 'ansatz.elab.eqns/realize-eqns) env d))]
                     (when (:inv m)
                       ;; Lean resolves the declaration before applying an attribute
                       (when-not (env/lookup env (name/from-string n))

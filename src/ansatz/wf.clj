@@ -9,6 +9,7 @@
             [ansatz.kernel.env :as env]
             [ansatz.meta.rec-ext :as rec-ext]
             [ansatz.eqns :as eqns]
+            [ansatz.elab.eqns :as elab-eqns]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.quotient :as quotient]
@@ -1051,6 +1052,138 @@
                                               body (or binfo :default))))))]
     {:param-types ptys :ret-ansatz ret :type-ansatz type-ansatz}))
 
+(clojure.core/defn- wf-equations
+  "Lean WF/Eqns.lean getEqnsFor? for a well-founded definition: its equations realized into
+   `environment` and registered (registerEqnThms), from what the definition recorded (`info`,
+   its :eqn-info). With the WellFounded.fix encoding, one `f.eq_<i>` per leaf of the fix_eq
+   unfolding; with the fuel encoding, the unfold equation (spelled `f.eq_unfold` here).
+   Returns {:env :added}."
+  [environment {:keys [fn-name n pairs param-types ret-ansatz fix-info encoding]}]
+  (let [cname (name/from-string (str fn-name))
+        eqn-env (atom environment)
+        ;; Meta/Eqns.lean registerEqnThms: record equations at their admission site.
+        equation-names (atom [])
+        equation-errors (atom [])
+        ;; Generate equation theorem: fn(args) = body[fn → fn]
+        ;; For the fuel-based Nat.rec approach, this is true by computation:
+        ;; Nat.rec motive base step (succ k) args = step k (Nat.rec ... k) args
+        ;; which is = body[ih → fn] (the original body with recursive calls intact).
+        ;; The proof is just Eq.refl (fn args).
+        ;; For the wf-fix encoding, whnf of fn(args) is STUCK on the Acc proof, so the equations
+        ;; come from WellFounded.Nat.fix_eq instead: per-leaf `<fn>.eq_N` theorems,
+        ;; each proven by the bare fix_eq instance + kernel defeq.
+        _ (if (= encoding :wf-fix)
+            (try
+              (let [env' @eqn-env
+                    [fixh fixargs] (e/get-app-fn-args (:fix fix-info))
+                    tc-eq (doto (ansatz.kernel.TypeChecker. env') (.setFuel (long config/*default-fuel*)))
+                    red-eq (doto (.getReducer tc-eq) (.setStructureEta false))
+                    eq-lvl (let [s (.inferType tc-eq ret-ansatz)]
+                             (if (e/sort? s) (e/sort-level s) (lvl/succ lvl/zero)))
+                    X2id (wf-fix-fresh) X2 (e/fvar X2id)
+                    _ (binding [*wf-checker* tc-eq] (open-local! red-eq X2id "x" (:packed-ty fix-info)))
+                    rawX2 (e/instantiate1 (:eqbody fix-info) X2)
+                    ;; the equation LHS uses the user-facing n-ary application: unpack a
+                    ;; Prod.mk-rooted pattern back into the argument list (defeq to the packed
+                    ;; fix application by delta+beta)
+                    unpack (fn [pattern]
+                             ;; right-nested (Prod.mk a (Prod.mk b …)) → the n-ary argument list
+                             (loop [t pattern acc [] left (:arity fix-info)]
+                               (if (= 1 left)
+                                 (conj acc t)
+                                 (let [[ph pas] (e/get-app-fn-args t)]
+                                   (if (and (e/const? ph) (= "Prod.mk" (name/->string (e/const-name ph)))
+                                            (= 4 (count pas)))
+                                     (recur (nth pas 3) (conj acc (nth pas 2)) (dec left))
+                                     (throw (ex-info "wf-fix eq: unsplit packed pattern" {})))))))
+                    leaves (binding [*wf-checker* tc-eq]
+                             (wf-fix-eq-leaves env' tc-eq red-eq rawX2 X2 [[X2id (:packed-ty fix-info)]] ret-ansatz))]
+                (doseq [[i {:keys [fields pattern rhs]}] (map-indexed vector leaves)]
+                  (let [ids (mapv first fields)
+                        eq-core (e/app* (e/const' (name/from-string "Eq") [eq-lvl])
+                                        ret-ansatz (apply e/app* (e/const' cname []) (unpack pattern)) rhs)
+                        eq-type (loop [k (dec (count fields)) acc (e/abstract-many eq-core ids)]
+                                  (if (< k 0) acc
+                                      (recur (dec k) (e/forall' "x" (e/abstract-many (second (nth fields k)) (subvec ids 0 k)) acc :default))))
+                        ;; WellFounded.Nat.fix -> Nat.fix_eq; WellFounded.fix (lex) -> fix_eq --
+                        ;; both take the fix's own args plus the scrutinee
+                        pf-core (apply e/app* (e/const' (name/from-string
+                                                         (str (name/->string (e/const-name fixh)) "_eq"))
+                                                        (vec (e/const-levels fixh)))
+                                       (conj (vec fixargs) pattern))
+                        pf (loop [k (dec (count fields)) acc (e/abstract-many pf-core ids)]
+                             (if (< k 0) acc
+                                 (recur (dec k) (e/lam "x" (e/abstract-many (second (nth fields k)) (subvec ids 0 k)) acc :default))))
+                        eq-name (name/from-string (str fn-name ".eq_" (inc i)))]
+                    (swap! eqn-env env/check-constant (env/mk-thm eq-name [] eq-type pf))
+                    (swap! equation-names conj eq-name)))
+                (when (verbose?)
+                  (println (str "  ✓ " fn-name ".eq_1.." (count leaves) " equations (fix_eq)"))))
+              (catch Exception e
+                (swap! equation-errors conj e)
+                (when (verbose?)
+                  (println (str "  ⚠ wf-fix equation generation failed: " (.getMessage e))))))
+            (try
+              (let [env' @eqn-env
+                    ;; Build: ∀ params, fn(params) = body-with-fn
+                    ;; Create fvars for params
+                    fv-base 8300000
+                    param-fvids (mapv #(+ fv-base %) (range n))
+                    param-fvars (mapv e/fvar param-fvids)
+                    ;; fn(params) applied
+                    fn-applied (reduce e/app (e/const' cname []) param-fvars)
+                    ;; fn-applied WHNF-reduces to the step body (fuel encoding), so Eq.refl works.
+                    tc-eq (ansatz.kernel.TypeChecker. env')
+                    _ (.setFuel tc-eq (long config/*default-fuel*))
+                    _ (doseq [i (range n)]
+                        (.addLocal tc-eq (long (nth param-fvids i))
+                                   (str (first (nth pairs i)))
+                                   (nth param-types i)))
+                    rhs (.whnf (.getReducer tc-eq) fn-applied)
+                    ;; Eq type: fn(args) = rhs — abstract the param fvars (a theorem must be
+                    ;; CLOSED; leaving them raw was the old "Unknown free variable" failure)
+                    eq-type (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
+                                    ret-ansatz fn-applied rhs)
+                    eq-type-abs (e/abstract-many eq-type param-fvids)
+                    ;; Wrap in foralls
+                    eq-full-type (loop [i (dec n) body eq-type-abs]
+                                   (if (< i 0) body
+                                       (recur (dec i)
+                                              (e/forall' (str (first (nth pairs i)))
+                                                         (nth param-types i) body :default))))
+                    ;; Proof: Eq.refl (fn(args)) — works because fn(args) def-eq rhs
+                    proof-core (e/app* (e/const' (name/from-string "Eq.refl") [(lvl/succ lvl/zero)])
+                                       ret-ansatz fn-applied)
+                    ;; Abstract fvars back to bvars
+                    proof-abs (e/abstract-many proof-core param-fvids)
+                    ;; Wrap in lambdas
+                    proof-full (loop [i (dec n) body proof-abs]
+                                 (if (< i 0) body
+                                     (recur (dec i)
+                                            (e/lam (str (first (nth pairs i)))
+                                                   (nth param-types i) body :default))))
+                    eq-name (name/from-string (str fn-name ".eq_unfold"))
+                    eq-ci (env/mk-thm eq-name [] eq-full-type proof-full)]
+                (swap! eqn-env env/check-constant eq-ci)
+                (swap! equation-names conj eq-name)
+                (when (verbose?)
+                  (println (str "  ✓ " fn-name ".eq_unfold equation theorem"))))
+              (catch Exception e
+                (swap! equation-errors conj e)
+                (when (verbose?)
+                  (println (str "  ⚠ equation theorem generation failed: " (.getMessage e)))))))
+
+        _ (swap! eqn-env eqns/register-eqn-thms cname @equation-names @equation-errors)]
+    {:env @eqn-env :added @equation-names}))
+
+(elab-eqns/register-eqns-generator!
+ :wf {:eqns (fn [environment _ info] (wf-equations environment info))
+      ;; the fuel encoding's unfold equation is its single equation (`f.eq_unfold`)
+      :unfold (fn [environment n info]
+                (if (= :fuel (:encoding info))
+                  (elab-eqns/realize-eqns* environment n)
+                  {:env environment :added []}))})
+
 (clojure.core/defn define-verified-wf
   "Define a verified function with well-founded recursion.
    Uses WellFounded.Nat.fix from the environment.
@@ -1361,119 +1494,12 @@
                                                        "kernel-enforced WellFounded.Nat.fix")
                                            "fuel + termination gate") ")")))
 
-        ;; Meta/Eqns.lean registerEqnThms: record equations at their admission site.
-        equation-names (atom [])
-        equation-errors (atom [])
-        ;; Generate equation theorem: fn(args) = body[fn → fn]
-        ;; For the fuel-based Nat.rec approach, this is true by computation:
-        ;; Nat.rec motive base step (succ k) args = step k (Nat.rec ... k) args
-        ;; which is = body[ih → fn] (the original body with recursive calls intact).
-        ;; The proof is just Eq.refl (fn args).
-        ;; For the wf-fix encoding, whnf of fn(args) is STUCK on the Acc proof, so the equations
-        ;; come from WellFounded.Nat.fix_eq instead: per-leaf `<fn>.eq_N` theorems,
-        ;; each proven by the bare fix_eq instance + kernel defeq.
-        _ (if (= encoding :wf-fix)
-            (try
-              (let [env' @ansatz-env
-                    [fixh fixargs] (e/get-app-fn-args (:fix fix-info))
-                    tc-eq (doto (ansatz.kernel.TypeChecker. env') (.setFuel (long config/*default-fuel*)))
-                    red-eq (doto (.getReducer tc-eq) (.setStructureEta false))
-                    eq-lvl (let [s (.inferType tc-eq ret-ansatz)]
-                             (if (e/sort? s) (e/sort-level s) (lvl/succ lvl/zero)))
-                    X2id (wf-fix-fresh) X2 (e/fvar X2id)
-                    _ (binding [*wf-checker* tc-eq] (open-local! red-eq X2id "x" (:packed-ty fix-info)))
-                    rawX2 (e/instantiate1 (:eqbody fix-info) X2)
-                    ;; the equation LHS uses the user-facing n-ary application: unpack a
-                    ;; Prod.mk-rooted pattern back into the argument list (defeq to the packed
-                    ;; fix application by delta+beta)
-                    unpack (fn [pattern]
-                             ;; right-nested (Prod.mk a (Prod.mk b …)) → the n-ary argument list
-                             (loop [t pattern acc [] left (:arity fix-info)]
-                               (if (= 1 left)
-                                 (conj acc t)
-                                 (let [[ph pas] (e/get-app-fn-args t)]
-                                   (if (and (e/const? ph) (= "Prod.mk" (name/->string (e/const-name ph)))
-                                            (= 4 (count pas)))
-                                     (recur (nth pas 3) (conj acc (nth pas 2)) (dec left))
-                                     (throw (ex-info "wf-fix eq: unsplit packed pattern" {})))))))
-                    leaves (binding [*wf-checker* tc-eq]
-                             (wf-fix-eq-leaves env' tc-eq red-eq rawX2 X2 [[X2id (:packed-ty fix-info)]] ret-ansatz))]
-                (doseq [[i {:keys [fields pattern rhs]}] (map-indexed vector leaves)]
-                  (let [ids (mapv first fields)
-                        eq-core (e/app* (e/const' (name/from-string "Eq") [eq-lvl])
-                                        ret-ansatz (apply e/app* (e/const' cname []) (unpack pattern)) rhs)
-                        eq-type (loop [k (dec (count fields)) acc (e/abstract-many eq-core ids)]
-                                  (if (< k 0) acc
-                                      (recur (dec k) (e/forall' "x" (e/abstract-many (second (nth fields k)) (subvec ids 0 k)) acc :default))))
-                        ;; WellFounded.Nat.fix -> Nat.fix_eq; WellFounded.fix (lex) -> fix_eq --
-                        ;; both take the fix's own args plus the scrutinee
-                        pf-core (apply e/app* (e/const' (name/from-string
-                                                         (str (name/->string (e/const-name fixh)) "_eq"))
-                                                        (vec (e/const-levels fixh)))
-                                       (conj (vec fixargs) pattern))
-                        pf (loop [k (dec (count fields)) acc (e/abstract-many pf-core ids)]
-                             (if (< k 0) acc
-                                 (recur (dec k) (e/lam "x" (e/abstract-many (second (nth fields k)) (subvec ids 0 k)) acc :default))))
-                        eq-name (name/from-string (str fn-name ".eq_" (inc i)))]
-                    (swap! ansatz-env env/check-constant (env/mk-thm eq-name [] eq-type pf))
-                    (swap! equation-names conj eq-name)))
-                (when (verbose?)
-                  (println (str "  ✓ " fn-name ".eq_1.." (count leaves) " equations (fix_eq)"))))
-              (catch Exception e
-                (swap! equation-errors conj e)
-                (when (verbose?)
-                  (println (str "  ⚠ wf-fix equation generation failed: " (.getMessage e))))))
-            (try
-              (let [env' @ansatz-env
-                    ;; Build: ∀ params, fn(params) = body-with-fn
-                    ;; Create fvars for params
-                    fv-base 8300000
-                    param-fvids (mapv #(+ fv-base %) (range n))
-                    param-fvars (mapv e/fvar param-fvids)
-                    ;; fn(params) applied
-                    fn-applied (reduce e/app (e/const' cname []) param-fvars)
-                    ;; fn-applied WHNF-reduces to the step body (fuel encoding), so Eq.refl works.
-                    tc-eq (ansatz.kernel.TypeChecker. env')
-                    _ (.setFuel tc-eq (long config/*default-fuel*))
-                    _ (doseq [i (range n)]
-                        (.addLocal tc-eq (long (nth param-fvids i))
-                                   (str (first (nth pairs i)))
-                                   (nth param-types i)))
-                    rhs (.whnf (.getReducer tc-eq) fn-applied)
-                    ;; Eq type: fn(args) = rhs — abstract the param fvars (a theorem must be
-                    ;; CLOSED; leaving them raw was the old "Unknown free variable" failure)
-                    eq-type (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
-                                    ret-ansatz fn-applied rhs)
-                    eq-type-abs (e/abstract-many eq-type param-fvids)
-                    ;; Wrap in foralls
-                    eq-full-type (loop [i (dec n) body eq-type-abs]
-                                   (if (< i 0) body
-                                       (recur (dec i)
-                                              (e/forall' (str (first (nth pairs i)))
-                                                         (nth param-types i) body :default))))
-                    ;; Proof: Eq.refl (fn(args)) — works because fn(args) def-eq rhs
-                    proof-core (e/app* (e/const' (name/from-string "Eq.refl") [(lvl/succ lvl/zero)])
-                                       ret-ansatz fn-applied)
-                    ;; Abstract fvars back to bvars
-                    proof-abs (e/abstract-many proof-core param-fvids)
-                    ;; Wrap in lambdas
-                    proof-full (loop [i (dec n) body proof-abs]
-                                 (if (< i 0) body
-                                     (recur (dec i)
-                                            (e/lam (str (first (nth pairs i)))
-                                                   (nth param-types i) body :default))))
-                    eq-name (name/from-string (str fn-name ".eq_unfold"))
-                    eq-ci (env/mk-thm eq-name [] eq-full-type proof-full)]
-                (swap! ansatz-env env/check-constant eq-ci)
-                (swap! equation-names conj eq-name)
-                (when (verbose?)
-                  (println (str "  ✓ " fn-name ".eq_unfold equation theorem"))))
-              (catch Exception e
-                (swap! equation-errors conj e)
-                (when (verbose?)
-                  (println (str "  ⚠ equation theorem generation failed: " (.getMessage e)))))))
-
-        _ (swap! ansatz-env eqns/register-eqn-thms cname @equation-names @equation-errors)
+        ;; Lean addDecl creates no equation theorem: they are realized on request (Meta/Eqns.lean
+        ;; getEqnsFor? → WF/Eqns.lean), from what the definition records here (`wf-equations`).
+        _ (swap! ansatz-env elab-eqns/mark-eqn-info cname
+                 {:kind :wf :fn-name (str fn-name) :n n :pairs pairs :param-types param-types
+                  :ret-ansatz ret-ansatz :fix-info (select-keys fix-info [:fix :eqbody :packed-ty :arity])
+                  :encoding encoding})
 
         ;; Basic.lean addAndCompilePartialRec: compile the predefinition with
         ;; direct calls. An unsupported runtime shape must not execute the kernel's

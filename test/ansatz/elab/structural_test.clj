@@ -14,14 +14,14 @@
       (binding [config/*lean-structural-matchers* true]
         (let [f (a/define-verified 'structuralNat '[^Nat n] 'Nat
                   '(match n 0 0 (Nat.succ k) (Nat.succ (structuralNat k))))
-              ci (env/lookup! (a/env) (name/from-string "structuralNat"))]
+              ci (a/realize-const! (name/from-string "structuralNat"))]
           (is (= 4 (f 4)))
           (is (.contains (e/->string (.value ci)) "Nat.brecOn"))
-          (is (some? (env/lookup (a/env) (name/from-string "structuralNat.match_1"))))
-          (is (some? (env/lookup (a/env) (name/from-string "structuralNat.eq_1"))))
-          (is (some? (env/lookup (a/env) (name/from-string "structuralNat.eq_2"))))
+          (is (some? (a/realize-const! (name/from-string "structuralNat.match_1"))))
+          (is (some? (a/realize-const! (name/from-string "structuralNat.eq_1"))))
+          (is (some? (a/realize-const! (name/from-string "structuralNat.eq_2"))))
           (is (not (.contains
-                    (e/->string (.type (env/lookup! (a/env) (name/from-string "structuralNat.eq_2"))))
+                    (e/->string (.type (a/realize-const! (name/from-string "structuralNat.eq_2"))))
                     "brecOn")))
           (is (empty? (:errors (:equation-generation (meta f))))))
         (let [f (a/define-verified 'structuralNested '[^Nat n] 'Nat
@@ -29,13 +29,13 @@
                           (Nat.succ k)
                           (match k 0 1 (Nat.succ j) (structuralNested j))))]
           (is (= 1 (f 5)))
-          (is (some? (env/lookup (a/env) (name/from-string "structuralNested.eq_2"))))
+          (is (some? (a/realize-const! (name/from-string "structuralNested.eq_2"))))
           (is (empty? (:errors (:equation-generation (meta f))))))
         (let [f (a/define-verified 'structuralChanging '[^Nat m ^Nat n] 'Nat
                   '(match n 0 m
                           (Nat.succ k) (structuralChanging (Nat.succ m) k)))]
           (is (= 7 (f 3 4)))
-          (is (some? (env/lookup (a/env) (name/from-string "structuralChanging.eq_2")))))
+          (is (some? (a/realize-const! (name/from-string "structuralChanging.eq_2")))))
         (let [f (a/define-verified 'structuralPoly '[S :- Type, xs :- (List S)] 'Nat
                   '(match xs nil 0
                           (List.cons h t) (Nat.succ (structuralPoly S t))))]
@@ -89,7 +89,7 @@
                 '(match xs nil 0
                         (cons h t) (Nat.succ (implicitStructuralLength t))))]
         (is (= 3 (f '(1 2 3))))
-        (is (some? (env/lookup (a/env) (name/from-string "implicitStructuralLength.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "implicitStructuralLength.match_1"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -102,8 +102,8 @@
                    (match xs nil z
                           (cons h t) (Nat.succ (wrappedListProbe t)))))]
         (is (= 3 (f '(1 2 3))))
-        (is (some? (env/lookup (a/env) (name/from-string "wrappedListProbe.match_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "wrappedListProbe.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "wrappedListProbe.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "wrappedListProbe.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -116,10 +116,10 @@
                 '(match-as xs (List Nat) Nat
                            (nil 0)
                            (cons [hd tl] (Nat.succ ih_tail))))
-            ci (env/lookup! (a/env) (name/from-string "explicitIhLength"))]
+            ci (a/realize-const! (name/from-string "explicitIhLength"))]
         (is (= 3 (f '(1 2 3))))
         (is (.contains (e/->string (.value ci)) "List.brecOn"))
-        (is (some? (env/lookup (a/env) (name/from-string "explicitIhLength.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "explicitIhLength.match_1"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -137,16 +137,16 @@
                 '(match v nil 0
                         (cons k x xs) (Nat.succ (indexedLength k xs))))]
         (is (= 2 (f 2 [1 17 [0 9 nil]])))
-        (is (some? (env/lookup (a/env) (name/from-string "indexedLength.match_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "indexedLength.eq_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "indexedLength.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "indexedLength.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "indexedLength.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "indexedLength.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (let [f (a/define-verified 'indexedLengthPoly
                 '[S :- Type, n :- Nat, v :- (IndexedLengthVec S n)] 'Nat
                 '(match v nil 0
                         (cons k x xs) (Nat.succ (indexedLengthPoly S k xs))))]
         (is (= 2 (f 'Nat 2 [1 17 [0 9 nil]])))
-        (is (some? (env/lookup (a/env) (name/from-string "indexedLengthPoly.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "indexedLengthPoly.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (reset! a/ansatz-env
               (ind/define-inductive (a/env) "TwoIndexedVec" '[a Type]
@@ -159,8 +159,8 @@
                 '(match v nil 0
                         (cons k l x xs) (Nat.succ (twoIndexedLength k l xs))))]
         (is (= 2 (f 2 2 [1 1 17 [0 0 9 nil]])))
-        (is (some? (env/lookup (a/env) (name/from-string "twoIndexedLength.eq_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "twoIndexedLength.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "twoIndexedLength.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "twoIndexedLength.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -186,9 +186,9 @@
                 '(match v nil 0
                         (cons k j xs) (Nat.succ (dependentIndexLength k j xs))))]
         (is (= 2 (f 2 nil [1 nil [0 nil nil]])))
-        (is (some? (env/lookup (a/env) (name/from-string "dependentIndexLength.match_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "dependentIndexLength.eq_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "dependentIndexLength.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "dependentIndexLength.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "dependentIndexLength.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "dependentIndexLength.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (let [f (a/define-verified 'dependentIndexLengthExtra
                 '[n :- Nat, i :- (StructuralFin (Nat.succ n))
@@ -198,8 +198,8 @@
                         (cons k j xs)
                         (Nat.succ (dependentIndexLengthExtra k j xs j))))]
         (is (= 2 (f 2 nil [1 nil [0 nil nil]] nil)))
-        (is (some? (env/lookup (a/env) (name/from-string "dependentIndexLengthExtra.eq_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "dependentIndexLengthExtra.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "dependentIndexLengthExtra.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "dependentIndexLengthExtra.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -215,8 +215,8 @@
                    0))]
         (is (= 3 (f true 3)))
         (is (= 0 (f false 3)))
-        (is (some? (env/lookup (a/env) (name/from-string "wrappedIfRec.match_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "wrappedIfRec.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "wrappedIfRec.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "wrappedIfRec.eq_1"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (let [f (a/define-verified 'outerMatchRec
                 '[flag :- Bool, n :- Nat] 'Nat
@@ -226,7 +226,7 @@
                    false 0))]
         (is (= 3 (f true 3)))
         (is (= 0 (f false 3)))
-        (is (some? (env/lookup (a/env) (name/from-string "outerMatchRec.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "outerMatchRec.eq_1"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -244,8 +244,8 @@
                           (Nat.succ k) (trySecondArgRec (Nat.succ m) k))))]
         (is (= 3 (f 0 3)))
         (is (= 5 (f 2 3)))
-        (is (some? (env/lookup (a/env) (name/from-string "trySecondArgRec.match_1"))))
-        (is (some? (env/lookup (a/env) (name/from-string "trySecondArgRec.eq_1"))))
+        (is (some? (a/realize-const! (name/from-string "trySecondArgRec.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "trySecondArgRec.eq_1"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -257,12 +257,12 @@
                 '[flag :- Bool, m :- Nat, n :- Nat] 'Nat
                 '(match n 0 m
                         (Nat.succ k) (fixedFlagRec flag (Nat.succ m) k)))
-            ci (env/lookup! (a/env) (name/from-string "fixedFlagRec"))]
+            ci (a/realize-const! (name/from-string "fixedFlagRec"))]
         (is (= 7 (f true 3 4)))
         (is (= 7 (f false 3 4)))
         (is (.contains (e/->string (.value ci))
                        "Nat.brecOn.{1} (fun : Nat => (∀ : Nat, Nat))"))
-        (is (some? (env/lookup (a/env) (name/from-string "fixedFlagRec.eq_2"))))
+        (is (some? (a/realize-const! (name/from-string "fixedFlagRec.eq_2"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
 
@@ -280,6 +280,6 @@
                                   false false))))]
         (is (true? (f 4 1)))
         (is (false? (f 1 2)))
-        (is (some? (env/lookup (a/env) (name/from-string "nestedCmpRec.match_1"))))
+        (is (some? (a/realize-const! (name/from-string "nestedCmpRec.match_1"))))
         (is (empty? (:errors (:equation-generation (meta f))))))
       (finally (reset! a/ansatz-env saved)))))
