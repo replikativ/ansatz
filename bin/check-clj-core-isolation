@@ -23,7 +23,7 @@ if [[ -z "$jar" ]]; then
   [[ ${#jars[@]} -eq 1 ]] || { echo "Expected exactly one built root jar in target/, found ${#jars[@]}" >&2; exit 1; }
   jar=${jars[0]}
 fi
-entries=$(unzip -Z1 "$jar")
+entries=$(python3 -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$jar")
 [[ -n "$entries" ]] || { echo "Could not list $jar" >&2; exit 1; }
 if grep -E '(^|/)clj_core([/.$_]|$)' <<< "$entries"; then
   echo "The root jar $jar carries CljCore entries (above)" >&2

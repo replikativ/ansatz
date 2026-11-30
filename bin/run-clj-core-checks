@@ -11,4 +11,4 @@ clojure -J-Xmx1g -J-Xss16m -M:test
 echo "Building the CljCore jar and its release receipt"
 release_version="0.2.$(git rev-list HEAD --count)"
 clojure -J-Xmx384m -T:build prepare-release :version "\"$release_version\""
-unzip -Z1 target/ansatz-clj-core.jar
+python3 -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' target/ansatz-clj-core.jar
