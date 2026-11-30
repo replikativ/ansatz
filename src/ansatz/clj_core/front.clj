@@ -368,10 +368,10 @@
   (let [[_ bv & body] form]
     (when-not (and (vector? bv) (even? (count bv))) (reject! "let* requires an even number of forms in the binding vector" form))
     (letfn [(go [env pairs]
-              (if-let [[[s e] & more] (seq pairs)]
-                (do (check-local-name form s)
-                    (let_ (tr-form (non-tail env) e) (go (push env s) more)))
-                (tr-body env body)))]
+                (if-let [[[s e] & more] (seq pairs)]
+                  (do (check-local-name form s)
+                      (let_ (tr-form (non-tail env) e) (go (push env s) more)))
+                  (tr-body env body)))]
       (go env (partition 2 bv)))))
 
 (defn- tr-if [env form]
@@ -403,10 +403,10 @@
     (let [pairs (partition 2 bv)
           syms (mapv first pairs)]
       (letfn [(go [env todo]
-                (if-let [[[s e] & more] (seq todo)]
-                  (do (check-local-name form s)
-                      (let_ (tr-form (non-tail env) e) (go (push env s) more)))
-                  (with-recur-target env syms #(tr-body % body))))]
+                  (if-let [[[s e] & more] (seq todo)]
+                    (do (check-local-name form s)
+                        (let_ (tr-form (non-tail env) e) (go (push env s) more)))
+                    (with-recur-target env syms #(tr-body % body))))]
         (go env pairs)))))
 
 (defn- tr-recur [env form]
@@ -558,7 +558,7 @@
       (swap! (:interned env) conj g)
       (swap! (:defs env) conj g)
       (def_ (name-units (def-ns env) nm)
-            (when-not (= init ::none) (tr-form (non-tail env) init))))))
+        (when-not (= init ::none) (tr-form (non-tail env) init))))))
 
 (defn- tr-var [env form]
   (let [s (second form)]

@@ -13,9 +13,9 @@
    and CljM) and then these forms, lazily, on the current env. Nothing is defined at load or AOT
    time (build.clj excludes ansatz.clj-core.* from the jar's AOT).
 
-   Running: `run-move` drives the compiled `CljCore.move` in a loop, which is `CljCore.runC`
-   unfolded (the compiled `runC` is structurally recursive in the fuel, one stack frame per move;
-   test/ansatz/clj_model_test.clj checks that the two agree)."
+   Running: `run-move` drives the compiled `CljCore.move` in a Clojure loop, which is
+   `CljCore.runC` unfolded, so a long run needs no stack depth from the compiled structural
+   recursion; test/ansatz/clj_model_test.clj checks that the two agree."
   (:require [ansatz.core :as a]
             [ansatz.clj-core :as cc]
             [ansatz.clj-core.embed :as emb]
@@ -87,7 +87,7 @@
   (let [gs (map front/units gs)
         load-form (cc/core-fn "CljCore.loadForm")
         [result c] (if (> fuel 100000)
-                     ;; loadForm's run, unfolded (one stack frame per move otherwise): intern,
+                     ;; loadForm's run, unfolded (run-move): intern,
                      ;; stamp, then iterate `move`
                      (let [stamp (cc/core-fn "CljCore.stamp")
                            intern-all (cc/core-fn "CljCore.internAll")
