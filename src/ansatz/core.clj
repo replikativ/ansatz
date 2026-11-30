@@ -140,7 +140,7 @@
 (clojure.core/defn init!
   "Load an Ansatz environment and build the instance index.
 
-   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (~2997 Lean
+   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,257 Lean 4.36.0
    `Init` declarations) straight from the jar, in TRUST mode. Enough for ordinary
    verified `defn`/`theorem` over Nat/List/Bool with no store to build. Also via
    the name \"medium\".
@@ -279,11 +279,12 @@
 (clojure.core/defn- bundled-medium-env
   "Replay the captured bundled bytes with the requested kernel admission mode."
   [verify?]
-  (let [payload (bundle/verified-bytes bundled-medium-resource)
-        text (with-open [in (java.util.zip.GZIPInputStream. (java.io.ByteArrayInputStream. payload))]
-               (slurp in))]
+  ;; Parse line by line from the decompressing stream: the export (~38 MB of NDJSON for Lean
+  ;; v4.36.0) never exists as one String.
+  (let [payload (bundle/verified-bytes bundled-medium-resource)]
     (parser/with-parser-state
-      (parser/parse-ndjson-string text)
+      (with-open [in (java.util.zip.GZIPInputStream. (java.io.ByteArrayInputStream. payload))]
+        (parser/parse-ndjson-file in))
       (fn [parsed] (:env (replay/replay (:decls parsed) :verify? verify? :stop-on-error? true))))))
 
 (clojure.core/defn- activate-bundled-medium! [verify?]

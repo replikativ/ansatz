@@ -70,7 +70,8 @@
         d (first (for [[id decl] (:lctx g) :when (= "d" (str (:name decl)))] id))
         ps (a/run-tactic ps '(by_cases hp :- p))
         [head args] (e/get-app-fn-args (meta/expr-assignment (:meta-mctx ps) (:id g)))]
-    (is (= "Decidable.casesOn" (name/->string (e/const-name head))))
+    ;; Lean v4.36.0 MVarId.byCasesDec: dite goal p dec (fun h => ?pos) (fun h => ?neg)
+    (is (= "dite" (name/->string (e/const-name head))))
     (is (= (e/fvar d) (nth args 2)))
     (let [ps (reduce a/run-tactic ps '[(left) (exact hp) (right) (exact hp)])
           term (extract/verify ps)]

@@ -30,7 +30,7 @@
    :matchers "scripts/dump_matchers.lean"
    :instances "scripts/dump_instances.lean"})
 (def ^:private generated-lean
-  {:version "4.33.1" :githash "819816b2e0a3bf405af45ae5c7af2491d8f5bee6"})
+  {:version "4.36.0" :githash "611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9"})
 
 (defn classpath-bytes
   "Read a classpath resource into a byte array, or nil if absent. No extraction,
@@ -97,7 +97,7 @@
           (= #{:commit :binary-sha256 :source-sha256 :toolchain} (set (keys exporter)))
           (string? (:commit exporter)) (re-matches #"[0-9a-f]{40}" (:commit exporter))
           (hash? (:binary-sha256 exporter)) (hash? (:source-sha256 exporter))
-          (= "leanprover/lean4:v4.33.1" (:toolchain exporter))
+          (= (str "leanprover/lean4:v" (:version generated-lean)) (:toolchain exporter))
           (vector? inputs) (seq inputs)
           (every? #(and (map? %) (= #{:path :sha256} (set (keys %)))
                         (relative-path? (:path %)) (hash? (:sha256 %))) inputs)

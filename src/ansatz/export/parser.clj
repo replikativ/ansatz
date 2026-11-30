@@ -670,7 +670,8 @@
     before-line!)))
 
 (defn parse-ndjson-file
-  "Parse an NDJSON file. Successful state contains caller-owned :exprs;
+  "Parse an NDJSON file (anything clojure.java.io/reader opens, e.g. an InputStream).
+   Successful state contains caller-owned :exprs;
    parsing failures close the allocated ExprStore."
   [path]
   (let [initial (mk-parser-state)]

@@ -165,7 +165,19 @@
 
 (defn- entry [erased arity emit] {:erased erased :arity arity :emit emit})
 (defn- call [f & fixed] (fn [& args] (apply list (rt-sym f) (concat fixed args))))
-(defn- decision [op] (fn [a b] (list (rt-sym 'decide) (list op a b))))
+(def ^:dynamic *bool-decisions*
+  "True while lowering for an environment whose `Decidable` is Lean v4.36's structure
+   `Decidable.intro (decide : Bool) (reflects_decide : …)`: a trivial structure, so a decision
+   runs as its Bool (Lean Compiler/LCNF hasTrivialStructure?). Otherwise (the inductive
+   `isFalse | isTrue` of Lean ≤ 4.35) a decision is the tagged `[cidx proof]`."
+  false)
+
+(defn decision-of
+  "The decision whose `decide` is the Bool form `c`, in the active representation."
+  [c]
+  (if *bool-decisions* c (list (rt-sym 'decide) c)))
+
+(defn- decision [op] (fn [a b] (decision-of (list op a b))))
 
 (def ^:private uint-widths
   {"UInt8" 8 "UInt16" 16 "UInt32" 32 "UInt64" 64 "USize" 64})
@@ -211,7 +223,7 @@
     "Nat.gcd" (entry 0 2 (call 'nat-gcd))
     "Nat.pred" (entry 0 1 (call 'nat-pred))
     "Nat.modCore" (entry 0 2 (fn [a b] (list 'ansatz.codegen.numeric/tmod a b)))
-    "Int.decNonneg" (entry 0 1 (fn [m] (list (rt-sym 'decide) (list 'clojure.core/>= m 0))))
+    "Int.decNonneg" (entry 0 1 (fn [m] (decision-of (list 'clojure.core/>= m 0))))
     "System.Platform.getNumBits" (entry 0 1 (fn [_] 64))
     "mixHash" (entry 0 2 (call 'mix-hash))
 
@@ -240,7 +252,7 @@
     "String.length" (entry 0 1 (call 'string-length))
     "String.Internal.length" (entry 0 1 (call 'string-length))
     "String.utf8ByteSize" (entry 0 1 (call 'utf8-byte-size))
-    "String.decidableLT" (entry 0 2 (fn [a b] (list (rt-sym 'decide) (list (rt-sym 'string-lt) a b))))
+    "String.decidableLT" (entry 0 2 (fn [a b] (decision-of (list (rt-sym 'string-lt) a b))))
     "String.hash" (entry 0 1 (call 'string-hash))
     "USize.repr" (entry 0 1 (fn [n] (list 'clojure.core/str n)))
 

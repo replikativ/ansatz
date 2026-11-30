@@ -9,7 +9,7 @@ clj -T:build javac
 
 ## Quick Tests
 
-- Bundled Init tier — `resources/ansatz/init-medium.ndjson.gz` (Lean 4.33.1, 6,619 declarations),
+- Bundled Init tier — `resources/ansatz/init-medium.ndjson.gz` (Lean 4.36.0, 7,257 declarations),
   loaded by `(a/load-init!)` / `(a/init!)` in ~3 s; `ansatz.test-env/bundled-init-env` in tests.
   Fast smoke test, always on the classpath.
 - Full Init — optional, not committed: `test-data/init-store` (PSS, branch `init`) or

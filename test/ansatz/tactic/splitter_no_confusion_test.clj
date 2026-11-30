@@ -11,8 +11,6 @@
             [ansatz.tactic.extract :as extract]
             [ansatz.tactic.proof :as proof]
             [ansatz.test-env :as test-env]
-            [ansatz.export.parser :as parser]
-            [ansatz.export.replay :as replay]
             [ansatz.kernel.env :as env]
             [ansatz.kernel.name :as name]))
 
@@ -114,20 +112,14 @@
                                '(Nat.succ n))]
                   'False '[(unify-h)])))))
 
-(def ^:private no-ctor-idx-env
+(defn- no-ctor-idx-env []
   ;; the bundled Init without Nat.ctorIdx, as a dependency closure may omit it (trust replay)
-  (delay
-    (parser/with-parser-state
-      (parser/parse-ndjson-string @test-env/bundled-init-text)
-      (fn [parsed]
-        (test-env/with-bundled-metadata
-          (:env (replay/replay (remove #(= "Nat.ctorIdx" (str (.name ^ansatz.kernel.ConstantInfo %))) (:decls parsed))
-                               :verify? false :stop-on-error? true)))))))
+  (test-env/bundled-init-without #{"Nat.ctorIdx"}))
 
 (deftest a-nat-clash-without-ctor-idx
   (let [saved @a/ansatz-env]
     (try
-      (reset! a/ansatz-env @no-ctor-idx-env)
+      (reset! a/ansatz-env (no-ctor-idx-env))
       (is (nil? (env/lookup (a/env) (name/from-string "Nat.ctorIdx"))))
       (is (= [{:status :solved :num-new-eqs 0}]
              (prove '[n :- Nat, h :- (= Nat (Nat.succ n) 0)] 'False '[(unify-h)]))
@@ -151,21 +143,15 @@
         (is (nil? (env/lookup (a/env) (name/from-string "SplQ.q.noConfusion"))) "the session env is unchanged")
         (is (some? (extract/verify (basic/all-goals ps #(a/run-tactic % '(rfl))))))))))
 
-(def ^:private no-tag-proof-env
+(defn- no-tag-proof-env []
   ;; the bundled Init without noConfusion_of_Nat (trust replay)
-  (delay
-    (parser/with-parser-state
-      (parser/parse-ndjson-string @test-env/bundled-init-text)
-      (fn [parsed]
-        (test-env/with-bundled-metadata
-          (:env (replay/replay (remove #(= "noConfusion_of_Nat" (str (.name ^ansatz.kernel.ConstantInfo %))) (:decls parsed))
-                               :verify? false :stop-on-error? true)))))))
+  (test-env/bundled-init-without #{"noConfusion_of_Nat"}))
 
 (deftest an-indexed-clash-without-the-tag-proof-keeps-the-equation
   (let [saved @a/ansatz-env]
     (try
       (binding [a/*verbose* false]
-        (reset! a/ansatz-env @no-tag-proof-env)
+        (reset! a/ansatz-env (no-tag-proof-env))
         (ind/define-inductive (a/env) "SplI2" [] [['a '[n Nat] ['(Nat.succ n)]] ['b '[n Nat] ['(Nat.succ n)]]]
           :indices '[k Nat])
         (let [ty (elab/elaborate (a/env) '(forall [h :- (= (SplI2 1) (SplI2.a 0) (SplI2.b 0))] False))

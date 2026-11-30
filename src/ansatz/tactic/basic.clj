@@ -3101,9 +3101,9 @@
     @result))
 
 (defn by-cases-dec
-  "Decidable case-split (Lean 4 MVarId.byCasesDec, Cases.lean:371). Given a Prop
-   `c` and a `Decidable c` instance term, produces two subgoals via Decidable.casesOn
-   with a CONSTANT motive (λ _:Decidable c, Goal):
+  "Decidable case-split (Lean v4.36.0 MVarId.byCasesDec, Cases.lean:376). Given a Prop
+   `c` and a `Decidable c` instance term, produces two subgoals, closed by
+   `dite Goal c inst (fun h => ?t) (fun h => ?e)`:
      Goal 1 (isTrue):  h : c  ⊢ goal
      Goal 2 (isFalse): h : ¬c ⊢ goal
    The caller reduces ite/dite using the new branch hypothesis."
@@ -3115,9 +3115,6 @@
         goal-sort (infer-in-goal ps (:lctx goal) (:type goal))
         goal-sort-whnf (whnf-in-goal ps (:lctx goal) goal-sort)
         motive-level (if (e/sort? goal-sort-whnf) (e/sort-level goal-sort-whnf) lvl/zero)
-        ;; constant motive: λ (_ : Decidable c), Goal
-        dec-c (e/app* (e/const' (name/from-string "Decidable") []) c)
-        motive (e/lam "d" dec-c (:type goal) :default)
         [ps' h-false-id] (proof/alloc-id ps)
         lctx-false (add-local (:lctx goal) h-false-id "h" not-c)
         [ps' false-goal-id] (proof/fresh-mvar-replacing ps' (:type goal) lctx-false (:id goal))
@@ -3128,14 +3125,14 @@
                            {:kind :by-cases-dec
                             :cond c
                             :inst inst
-                            :motive motive
+                            :goal-type (:type goal)
                             :motive-level motive-level
                             :not-c not-c
                             :h-false-id h-false-id
                             :h-true-id h-true-id
                             :false-goal false-goal-id
                             :true-goal true-goal-id})
-        ;; Cases.lean byCasesDec flips constructor order to positive-first.
+        ;; Cases.lean byCasesDec returns the positive subgoal first.
         (assoc :goals (into [true-goal-id false-goal-id] (rest (:goals ps))))
         (proof/record-tactic :by-cases-dec [c] (:id goal)))))
 

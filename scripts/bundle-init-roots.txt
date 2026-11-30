@@ -1,5 +1,6 @@
-# Lean 4.33 public roots, sorted; private names are reached through dependencies.
-# Explicit migration audit: scripts/bundle-root-migrations.json.
+# Lean 4.36 public roots; private names are reached through dependencies.
+# Explicit migration audit: scripts/bundle-root-migrations.json (legacy -> 4.33.1),
+# then scripts/bundle-root-migrations-4.36.0.json (4.33.1 -> 4.36.0).
 # Includes the List prelude, SizeOf API, and String equality dictionaries.
 Acc
 Acc.inv
@@ -48,7 +49,7 @@ Array.foldlM_toList
 Array.foldlM_toList.aux
 Array.foldlM_toList.aux._unary
 Array.foldl_toList
-Array.forIn'._proof_2
+Array.forIn'._proof_1
 Array.get!Internal
 Array.getD
 Array.getD_eq_getD_getElem?
@@ -101,8 +102,6 @@ BitVec.ushiftRight._proof_3
 Bool
 Bool.and
 Bool.and'
-Bool.and'_eq_and
-Bool.and.match_1
 Bool.and_eq_false_imp
 Bool.and_eq_left_iff_imp
 Bool.and_eq_right_iff_imp
@@ -206,8 +205,6 @@ Bool.if_true_left
 Bool.if_true_right
 Bool.instDecidableForallOfDecidablePred
 Bool.instDecidableForallOfDecidablePred._proof_1
-Bool.instDecidableForallOfDecidablePred._proof_2
-Bool.instDecidableForallOfDecidablePred._proof_3
 Bool.instDecidableForallOfDecidablePred.match_1
 Bool.instDecidableForallOfDecidablePred.match_3
 Bool.instDecidableLe
@@ -238,7 +235,6 @@ Bool.noConfusion
 Bool.noConfusionType
 Bool.not
 Bool.not'
-Bool.not'_eq_not
 Bool.not_and
 Bool.not_and_eq_left_iff_and
 Bool.not_and_self
@@ -261,7 +257,6 @@ Bool.not_true
 Bool.of_not_eq_true
 Bool.or
 Bool.or'
-Bool.or'_eq_or
 Bool.or_eq_false_iff
 Bool.or_eq_left_iff_imp
 Bool.or_eq_right_iff_imp
@@ -304,8 +299,6 @@ Classical.choice
 Classical.choose
 Classical.choose_spec
 Classical.decidable_of_decidable_not
-Classical.decidable_of_decidable_not._proof_1
-Classical.decidable_of_decidable_not.match_1
 Classical.decide_not
 Classical.em
 Classical.indefiniteDescription
@@ -1271,14 +1264,6 @@ List.getElem_toArray._proof_1
 List.getLast?.match_1
 List.hasDecEq
 List.hasDecEq._proof_1
-List.hasDecEq._proof_2
-List.hasDecEq._proof_3
-List.hasDecEq._proof_4
-List.hasDecEq._proof_5
-List.hasDecEq._proof_6
-List.hasDecEq.match_1
-List.hasDecEq.match_3
-List.hasDecEq.match_5
 List.head.match_1
 List.head?
 List.instAppend
@@ -1559,7 +1544,6 @@ Nat.instAndOp
 Nat.instDiv
 Nat.instDvd
 Nat.instIsLinearOrder
-Nat.instLawfulBEq
 Nat.instLawfulOrderLT
 Nat.instMax
 Nat.instMod
@@ -1845,9 +1829,9 @@ Option.get_dite._proof_1
 Option.get_filter
 Option.get_inj
 Option.get_ite
-Option.instBEq
-Option.instBEq.beq
-Option.instBEq.beq.match_1
+instBEqOption
+instBEqOption.beq
+instBEqOption.beq.match_1
 Option.instDecidableEq
 Option.instDecidableEq._proof_1
 Option.instDecidableEq._proof_2
@@ -2679,7 +2663,6 @@ instAddNat
 instBEqOfDecidableEq
 instDecidableAnd
 instDecidableAnd._proof_1
-instDecidableAnd._proof_2
 instDecidableAnd.match_1
 instDecidableEqBool
 instDecidableEqList
@@ -2687,7 +2670,6 @@ instDecidableEqList.match_1
 instDecidableEqNat
 instDecidableEqOfIff
 instDecidableEqOfIff._proof_1
-instDecidableEqOfIff.match_1
 instDecidableEqRaw
 instDecidableEqRaw._proof_1
 instDecidableEqRaw._proof_2
@@ -2699,9 +2681,6 @@ instDecidableForall
 instDecidableForall._proof_1
 instDecidableIff
 instDecidableIff._proof_1
-instDecidableIff._proof_2
-instDecidableIff._proof_3
-instDecidableIff._proof_4
 instDecidableIte
 instDecidableNot
 instDecidableOr
@@ -2933,3 +2912,8 @@ instLTFloat
 instLEFloat
 instBEqFloat
 instOfScientificFloat
+List.set
+List.getD
+String.ofList_toList
+String.toList_ofList
+Float.toBits

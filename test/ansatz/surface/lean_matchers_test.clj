@@ -40,33 +40,32 @@
 
 (defn- decl [n] (env/lookup (a/env) (name/from-string n)))
 
+;; Lean v4.36.0 Init: `match h : utf8DecodeChar? b i with | none => … | some c => …` in
+;; ByteArray.utf8Decode?.go (Init/Data/String/Decode.lean) is a named-discriminant matcher with a
+;; universe-polymorphic motive. (Nat.decEq.match_1, used before, eliminates into Prop since v4.36's
+;; Decidable is a structure whose match sits in the proof field `reflects_decide`.)
+(def ^:private named-matcher "ByteArray.utf8Decode?.go.match_1")
+
+(defn- named-match [discr]
+  (list 'ByteArray.utf8Decode?.go.match_1 '(fn [x :- (Option Char)] Nat) discr
+        (list 'fn ['h :- (list 'Eq '(Option Char) discr '(Option.none Char))] 1)
+        (list 'fn ['c :- 'Char 'h :- (list 'Eq '(Option Char) discr '(Option.some Char c))] 2)))
+
 (deftest imported-named-discriminant-matcher-equations-and-splitter
-  (let [result (match-eqns/get-equations-for "Nat.decEq.match_1")]
+  (let [result (match-eqns/get-equations-for named-matcher)]
     (is (= 2 (count (:eqn-names result))))
     (is (some? (decl (:splitter-name result))))
     (is (some? (second
                 (a/prove-law
-                 '[b :- Bool]
-                 '(= Nat
-                     (Nat.decEq.match_1 (fn [x :- Bool] Nat) b
-                                        (fn [h :- (Eq Bool b Bool.true)] 1)
-                                        (fn [h :- (Eq Bool b Bool.false)] 2))
-                     (Nat.decEq.match_1 (fn [x :- Bool] Nat) b
-                                        (fn [h :- (Eq Bool b Bool.true)] 1)
-                                        (fn [h :- (Eq Bool b Bool.false)] 2)))
+                 '[o :- (Option Char)]
+                 (list '= 'Nat (named-match 'o) (named-match 'o))
                  '[(split) (all_goals (rfl))]))))))
 
 (deftest split-transports-named-equalities-for-computed-discriminants
   (is (some? (second
               (a/prove-law
-               '[b :- Bool]
-               '(= Nat
-                   (Nat.decEq.match_1 (fn [x :- Bool] Nat) (Bool.not b)
-                                      (fn [h :- (Eq Bool (Bool.not b) Bool.true)] 1)
-                                      (fn [h :- (Eq Bool (Bool.not b) Bool.false)] 2))
-                   (Nat.decEq.match_1 (fn [x :- Bool] Nat) (Bool.not b)
-                                      (fn [h :- (Eq Bool (Bool.not b) Bool.true)] 1)
-                                      (fn [h :- (Eq Bool (Bool.not b) Bool.false)] 2)))
+               '[l :- (List Char)]
+               (list '= 'Nat (named-match '(List.head? Char l)) (named-match '(List.head? Char l)))
                '[(split) (all_goals (rfl))])))))
 
 (deftest heterogeneous-named-equality-transport-is-kernel-checked
