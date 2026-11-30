@@ -7,6 +7,7 @@
             [ansatz.clj-check :as cc]
             [ansatz.clj-model :as m]
             [ansatz.clj-model.translate :as tr]
+            [clojure.walk]
             [ansatz.clj-model.boundary :as b]
             [ansatz.kernel.env :as env]
             [ansatz.kernel.name :as name]
@@ -63,6 +64,83 @@
   (testing "what Clojure itself rejects is refused"
     (is (= :destructuring (:reason (try (tr/translate '(fn [x] (let [[a & b c] x] a)) 'ansatz.clj-model-sources-test 'f)
                                         (catch clojure.lang.ExceptionInfo ex (ex-data ex))))))))
+
+;; ── CljM's destructuring against clojure.core/destructure ─────────────────────────────
+
+(def ^:private destructure-gensym #"^(vec|seq|first|map|default)__\d+$")
+
+(defn- normalize-gensyms
+  "Rename destructure's gensyms in order of first appearance, so two expansions compare."
+  [form]
+  (let [order (distinct (filter #(and (symbol? %) (re-matches destructure-gensym (name %)))
+                                (tree-seq coll? seq form)))
+        ren (zipmap order (map #(symbol (str "g" %)) (range)))]
+    (clojure.walk/postwalk #(get ren % %) form)))
+
+(defn- seq-to-map->no-claim
+  "clojure.core/destructure's output with its keyword-argument conversion as CljM writes it."
+  [bv]
+  (vec (mapcat (fn [[s init]]
+                 [s (if (and (seq? init) (= 'if (first init)) (= s (last init))
+                             (some #{'clojure.lang.PersistentArrayMap/createAsIfByAssoc} (tree-seq coll? seq init)))
+                      (list 'if (list 'clojure.core/seq? s) '(throw nil) s)
+                      init)])
+               (partition 2 bv))))
+
+(def ^:private binding-cases
+  "[binding vector, values for v]: every vector binds `v` to each value."
+  (let [vs '[[1 2 3 4] [1] [] nil (1 2 3) [[5 6] {:b 7}]]
+        ms '[{:a 1 :b 2 "s" 3 p 4 q 5 :inner {:x 9} :n/a 7 :n/b 8} {:b nil} {} nil (:a 1 :b 2) (:a 1) ({:a 3})]]
+    [['[[a b] v] vs]
+     ['[[a & r] v] vs]
+     ['[[a b & r :as all] v] vs]
+     ['[[[a b] c] v] '[[[1 2] 3] [[1] nil] [] nil]]
+     ['[[a {:keys [b]}] v] '[[1 {:b 2}] [1] nil]]
+     ['[[a & {:keys [b]}] v] '[[1 :b 2] [1] nil (1 :b 3)]]
+     ['[{:keys [a b]} v] ms]
+     ['[{:keys [a b] :or {b 5} :as all} v] ms]
+     ['[{x :a [y z] :b, :strs [s]} v] '[{:a 1 :b [2 3] "s" 4} {} nil (:a 1)]]
+     ['[{:syms [p q] :or {q :none}} v] ms]
+     ['[{:keys [n/a] :n/keys [b]} v] ms]
+     ['[{{:keys [x]} :inner} v] ms]
+     ['[{:keys [a b] :or {a 1 b a}} v] ms]
+     ['[a 1 [b c] [a 2] {:keys [d]} {:d [b c]}] '[nil]]]))
+
+(defn- locals-of [expanded]
+  (vec (distinct (remove #(re-matches destructure-gensym (name %)) (take-nth 2 expanded)))))
+
+(defn- run-let [head bv out val]
+  (try {:value (eval (list 'let ['v (list 'quote val)] (list head bv out)))}
+       (catch Throwable t
+         (if (some #(= "kwargs-marker" (ex-message %)) (take-while some? (iterate ex-cause t)))
+           :kwargs
+           :threw))))
+
+(deftest destructuring-agrees-with-clojure-core
+  (doseq [[bv vals] binding-cases]
+    (let [ours (tr/destructure-bindings bv bv)
+          core (destructure bv)]
+      (testing (pr-str bv)
+        (is (= (normalize-gensyms (seq-to-map->no-claim core)) (normalize-gensyms ours))
+            "clojure.core/destructure's expansion, its seq-to-map conversion as no claim")
+        (let [out (locals-of core)]
+          (doseq [val vals]
+            (let [clj (run-let 'let bv out val)
+                  cljm (run-let 'let* ours out val)
+                  ;; does a seq reach a map pattern (keyword arguments)? core's own expansion,
+                  ;; its conversion replaced by a marker
+                  kwargs? (= :kwargs (run-let 'let* (clojure.walk/postwalk-replace
+                                                     {'(throw nil) '(throw (ex-info "kwargs-marker" {}))}
+                                                     (seq-to-map->no-claim core))
+                                              out val))]
+              (if kwargs?
+                (is (= :threw cljm) (str "a seq as keyword arguments is no claim: " (pr-str val)))
+                (is (= clj cljm) (pr-str val)))))))))
+  (testing "what clojure.core/destructure rejects, or let* would, is refused"
+    (doseq [bv '[[[a & b c] x] [a/b x] [{:keys [a]} x c/d 1] [#{a} x]]]
+      (is (= :destructuring (:reason (try (tr/destructure-bindings bv bv) nil
+                                          (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))
+          (pr-str bv)))))
 
 (deftest sources
   (testing "a/defmodel records the source; the foreign function translates it"
