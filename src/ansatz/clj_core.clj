@@ -39,8 +39,8 @@
 ;; a/-level form for a mutual block (gap G1). This one function is the switch point: a form
 ;; `(mutual-inductive (inductive T [] ctor…) (structure R [] field…) …)` in the resources is
 ;; routed here; with the surface, the forms become `(a/mutual (a/inductive …) (a/structure …))`.
-;; A structure member becomes a one-constructor `mk` type (no projections). Injectivity
-;; (`C.inj`/`C.injEq`) is derived per type (gap G2).
+;; A structure member becomes a one-constructor `mk` type (no projections). The builder
+;; generates injectivity (`C.inj`/`C.injEq`) for every type of the block (gap G2, closed).
 
 (defn define-mutual-block!
   "Define the mutual block `members` ((inductive T [] (ctor [f T]…)…) | (structure R [] (f T)…))
@@ -58,7 +58,6 @@
                         structure [(str tname) [['mk (vec (apply concat body))]]]))
                     members)]
     (ind/define-mutual-inductive (a/env) [] specs)
-    (doseq [[n] specs] (a/derive-injectivity! n))
     nil))
 
 ;; ── Reading and evaluating the resource forms ───────────────────────────────────────────────
