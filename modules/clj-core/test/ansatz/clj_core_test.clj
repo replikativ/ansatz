@@ -356,7 +356,7 @@
         (is (:rejected (tr f)) (pr-str f))))
     (testing "no claim where the model does not cover the form"
       (doseq [f '[(.toString 1) (String. "a") (atom-s2) (set! *warn-on-reflection* true)
-                  (for [x [1]] x) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
+                  (dotimes [i 1] i) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
         (let [r (tr f)] (is (or (:no-claim r) (:rejected r)) (pr-str f)))))
     (testing "case (S4 stage 2): = against each constant; a duplicate constant is rejected"
       (is (:tm (tr '(case 1 1 :a))))
