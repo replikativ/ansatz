@@ -2,8 +2,8 @@
   "The claim-level comparison of the CljCore model profiles with their hosts
    (modules/clj-core/doc/clj-core-design.md §7.2), run with bb: `bb cljcore-compare [CORPUS…]`.
 
-   Profiles and hosts: model-jvm112 ↔ clj-1.12, model-bb ↔ bb, model-js ↔ cljs,
-   model-nbb ↔ nbb. Host claims come from results/raw/HOST.run1.out when that file has the probe,
+   Profiles and hosts: model-jvm112 ↔ clj-1.12, model-jvm113 ↔ clj-1.13, model-bb ↔ bb,
+   model-js ↔ cljs, model-nbb ↔ nbb. Host claims come from results/raw/HOST.run1.out when that file has the probe,
    else from the committed results/results.edn. Per probe, against the host's claim h:
      agree      the model's claim equals h: under the default oracle, or under an oracle the
                 runner's bounded search found (clj-hosts.cljcore-runner/search)
@@ -35,14 +35,14 @@
            (map #(edn/read-string {:default tagged-literal} %))
            (filter :id)
            (map (fn [{:keys [id groups]}]
-                  [id (into {} (for [{:keys [hosts claim]} groups h hosts] [h claim]))]))
+                  [id (into {} (for [{:keys [hosts claim detail]} groups h hosts] [h (verdict/host-claim claim (get detail h))]))]))
            (into {})))))
 
 (defn- raw-claims
   "{id {host claim}} from results/raw/HOST.run1.out for the given hosts."
   [hosts]
   (reduce (fn [acc h]
-            (reduce (fn [acc m] (if (and (:id m) (:claim m)) (assoc-in acc [(:id m) h] (:claim m)) acc))
+            (reduce (fn [acc m] (if (and (:id m) (:claim m)) (assoc-in acc [(:id m) h] (verdict/host-claim (:claim m) (:detail m))) acc))
                     acc (driver/parse-raw (driver/raw-file h 1))))
           {} hosts))
 
@@ -119,7 +119,7 @@
          "host, D11); `unresolved` = the oracle search was cut off at its bound; `model-bug` = a\n"
          "disagreement. Coverage = agree / probes; `by search` = agreements under an oracle the bounded\n"
          "search found (the rest agree under the default oracle). Profiles: model-jvm112 ↔ clj-1.12,\n"
-         "model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb.\n\n"
+         "model-jvm113 ↔ clj-1.13, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb.\n\n"
          "## Summary\n\n"
          "| section | profile | probes | agree | by search | no-claim | unresolved | model-bug | coverage |\n|---|---|---|---|---|---|---|---|---|\n"
          (apply str (for [{:keys [section profile n agree searched no-claim unresolved model-bug missing]} summ]

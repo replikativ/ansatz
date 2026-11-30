@@ -25,6 +25,7 @@
    `CljCore.runC` unfolded, so a long run needs no stack depth from the compiled structural
    recursion; modules/clj-core/test/ansatz/clj_core_test.clj checks that the two agree."
   (:require [ansatz.core :as a]
+            [ansatz.codegen.lean-runtime :as rt]
             [ansatz.clj-core :as cc]
             [ansatz.clj-core.embed :as emb]
             [ansatz.clj-core.front :as front]
@@ -62,13 +63,46 @@
 
 (defn oracle0 [] (cc/core-fn "CljCore.oracle0"))
 
+(def ^:dynamic *max-depth*
+  "A resource bound for `run-move` (doc/clj-core-design.md §3.7, D14): when the evaluation
+   context nests more than this many control terms (a deep non-tail recursion, which overflows
+   every host's stack), the run ends `exhausted`, which is no claim. nil: no bound (the
+   semantics). Checked every 1024 moves."
+  nil)
+
+(defn context-depth>
+  "Does term t (runtime representation) nest more than `limit` control terms (constructor index
+   9 and above: var app let_ if_ … quiet) on some path? Values (literals, collections, closures)
+   are not entered, except the items of a collection of at most 8 (a literal with computed
+   parts)."
+  [t limit]
+  (loop [stack (list [t 0])]
+    (if-let [[[x d] & more] (seq stack)]
+      (cond
+        (> d limit) true
+        (vector? x)
+        (let [i (nth x 0 nil)]
+          (cond
+            (not (integer? i)) (recur more)
+            (>= i 9) (recur (into more (map (fn [f] [f (inc d)])) (subvec x 1)))
+            (and (= i 1) (<= (count (nth x 2)) 8)) (recur (into more (map (fn [y] [y d]) (nth x 2))))
+            :else (recur more)))
+        (map? x) (recur (into more (map (fn [y] [y d]) (vals x))))
+        (seq? x) (recur (into more (map (fn [y] [y d]) x)))
+        :else (recur more))
+      false)))
+
 (defn run-move
-  "`CljCore.runC H or fuel c` computed by iterating the compiled `CljCore.move`: [result config]."
+  "`CljCore.runC H or fuel c` computed by iterating the compiled `CljCore.move`: [result config].
+   Under `*max-depth*`, a context deeper than the bound ends the run exhausted."
   [H orc fuel c]
-  (let [move (cc/core-fn "CljCore.move")]
+  (let [move (cc/core-fn "CljCore.move")
+        limit *max-depth*]
     (loop [k fuel c c]
-      (if (zero? k)
-        [[3] c]
+      (cond
+        (zero? k) [[3] c]
+        (and limit (zero? (bit-and k 1023)) (context-depth> (nth c 6) limit)) [[3] c]
+        :else
         (let [m (move H orc c)]
           (if (= 0 (nth m 0))
             (recur (dec k) (nth m 1))
@@ -86,8 +120,20 @@
   (binding [*ns* (find-ns 'clojure.core) *read-eval* false]
     (cc/read-forms "ansatz/clj_core/prelude.edn")))
 
-(defn- prelude-names [forms]
-  (into #{} (keep (fn [f] (when (and (seq? f) ('#{defn def} (first f))) (second f)))) forms))
+(defn- in-ns-form
+  "The library namespace an `(in-ns 'ns)` form of the prelude selects (a string), else nil."
+  [f]
+  (when (and (seq? f) (= 'in-ns (first f))) (str (second (second f)))))
+
+(defn- prelude-names
+  "The library names the prelude defines, qualified by the namespace (clojure.core, or the one
+   an earlier in-ns selected)."
+  [forms]
+  (first (reduce (fn [[acc ns] f]
+                   (if-let [n (in-ns-form f)]
+                     [acc n]
+                     [(if (and (seq? f) ('#{defn def} (first f))) (conj acc (symbol ns (name (second f)))) acc) ns]))
+                 [#{} "clojure.core"] forms)))
 
 (defn- load-tm
   "Run term t as a top-level form on session s (its defs `gs` interned first, the ^:dynamic ones
@@ -126,15 +172,18 @@
             :env {:ns ns :profile p :interned (atom #{}) :dynamic (atom #{}) :consts (atom #{})
                   :shadowed (atom #{}) :core core}}
         penv {:ns "clojure.core" :profile p :interned (atom #{}) :core core :prelude? true}]
-    (reduce (fn [s form]
-              (let [r (front/translate penv form)]
-                (when-not (:tm r)
-                  (throw (ex-info "clj-core: the prelude does not translate" {:form form :outcome r})))
-                (let [[res s2] (load-tm s (:defs r) (:dyns r) (:tm r) fuel)]
-                  (when-not (= 0 (nth res 0))
-                    (throw (ex-info "clj-core: a prelude form does not load" {:form form :result res})))
-                  s2)))
-            s0 forms)))
+    (first
+     (reduce (fn [[s penv] form]
+               (if-let [n (in-ns-form form)]
+                 [s (assoc penv :lib-ns n)]
+                 (let [r (front/translate penv form)]
+                   (when-not (:tm r)
+                     (throw (ex-info "clj-core: the prelude does not translate" {:form form :outcome r})))
+                   (let [[res s2] (load-tm s (:defs r) (:dyns r) (:tm r) fuel)]
+                     (when-not (= 0 (nth res 0))
+                       (throw (ex-info "clj-core: a prelude form does not load" {:form form :result res})))
+                     [s2 penv]))))
+             [s0 penv] forms))))
 
 (defn- top-forms
   "A top-level do is split into its forms, as Compiler.eval does."
@@ -181,6 +230,12 @@
 
 (defn units->str "A string from UTF-16 code units." [us] (String. (char-array (map char us))))
 
+(defn- ns-str
+  "The namespace of a keyword or symbol atom: nil for none; some units, an empty namespace boxed
+   by codegen (`some []` is a SomeBox around the empty list)."
+  [o]
+  (when (some? o) (units->str (rt/some-val o))))
+
 (defn- decode-atom [x]
   (case (long (nth x 0))
     0 nil
@@ -190,8 +245,8 @@
     4 (Double/longBitsToDouble (.longValue (biginteger (nth x 1))))
     5 (char (nth x 1))
     6 (units->str (nth x 1))
-    7 (keyword (some-> (nth x 1) units->str) (units->str (nth x 2)))
-    8 (symbol (some-> (nth x 1) units->str) (units->str (nth x 2)))))
+    7 (keyword (ns-str (nth x 1)) (units->str (nth x 2)))
+    8 (symbol (ns-str (nth x 1)) (units->str (nth x 2)))))
 
 (defn- var-value [units]
   (let [[ns nm] (.split ^String (units->str units) "/" 2)]

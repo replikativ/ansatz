@@ -4,7 +4,7 @@
      Public License 1.0 (see ../LICENSE and ../NOTICE). Paths in this document are relative to the
      repository root; CljCore's own files live under modules/clj-core/. -->
 
-**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note.**
+**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note. S4 (the library and the five host profiles on the full M0 corpus) is built in two stages, "S4, stage 1 as built" and "S4, stage 2 as built" in §8.**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
 Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
@@ -978,7 +978,7 @@ Four normalizations connect them:
 (a/structure CljCore.Host []
   (tower      Tower)                         ; jvm | js
   (charIsStr  Bool)
-  (arrayMap   (=> Nat (=> Bool Bool)))       ; (entries, all keys keywords) → stays an array map
+  (arrayMap   (=> Nat (=> Bool Bool)))       ; (entries after an assoc, the new key a keyword) → stays an array map
   (hashOrd    HashOrd)                       ; any (quantified by the oracle) | fixed (a profile's order)
   (prims      (=> PrimOp (=> (List Tm) PrimRes)))
   (throwAny   Bool)
@@ -1004,9 +1004,9 @@ Four normalizations connect them:
 |---|---|---|---|---|---|---|
 | `tower` | jvm | jvm | jvm | js | js | jvm (checked; primitives refuse doubles and BigInt) |
 | `charIsStr` | false | false | false | true | true | — (no chars) |
-| `arrayMap n kw` | n ≤ 8 | per operation, not a function of the final map (below); interim: n ≤ 8, and no order claim for 9–64 entries | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
+| `arrayMap n kw` | n ≤ 8 | n ≤ 8, or kw and n ≤ 64 (per operation, below) | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
 | `hashOrd` | any | any | any | any | any | fixed: canonical (λK `cmp`) |
-| `prims` | CljM ops through the embedding, plus throw refinements | as jvm112, but `merge`/`select-keys` on non-maps are no claim (M0's 1.13 rows) | = jvm112 (0 of 3066 contract instances differ, M0) | js column (numbers, equality) | = cljs | λK `primApply` through `ιK` (`lk/prim.clj:225-252`) |
+| `prims` | CljM ops through the embedding, plus throw refinements | the jvm112 table under `arrayMap`, `merge` on non-maps no claim (M0's 1.13 rows; `select-keys` on a non-map is no claim on every JVM profile) | = jvm112 (0 of 3066 contract instances differ, M0) | js column (numbers, equality) | = cljs, but `merge` on non-maps no claim (nbb follows 1.13) | λK `primApply` through `ιK` (`lk/prim.clj:225-252`) |
 | `throwAny` | false | false | false | true | true | true |
 | `defValue` | var | var | var | value | var | nil (Δ14) |
 | `setRoot` | throws | throws | throws | sets | sets | — (no dynamic vars) |
@@ -1014,16 +1014,22 @@ Four normalizations connect them:
 | `arityCheck` | true | true | true | false | false | true |
 | `staticReject` | true | true | false | true | false | true (expander) |
 
-**The array-map rule is a known gap for 1.13.** Clojure 1.13 decides per operation:
-`PersistentArrayMap.assoc` stays an array map while the added key is a keyword and the array
-holds fewer than 64 entries, creation (`canBePAM`) requires the keys after the 8th to be keywords,
-and transients still promote at 8 (master `2cea6925`), while alpha11 keeps a 64-keyword `into`
-an array map (M0 `:order/kw-map-into-64`). So `(assoc (zipmap (range 8) (range 8)) :k 8)` is a
+**The array-map rule is per operation (Q13, resolved in S4 stage 2: D22).** Clojure 1.13 decides
+per operation: `PersistentArrayMap.assoc` stays an array map while the added key is a keyword
+and the array holds fewer than 64 entries, creation (`canBePAM`) requires the keys after the 8th
+to be keywords, and transients promote at 8 on master (`2cea6925`) but follow the assoc rule in
+alpha11 (M0 `:order/kw-map-into-64`). So `(assoc (zipmap (range 8) (range 8)) :k 8)` is a
 9-entry array map with mixed keys, which no function of `(entries, all keys keywords)`
-describes. Until `arrayMap` becomes a per-operation field, a jvm113 profile treats maps of 9–64
-entries as hashed: no order claim, which is sound, since the oracle can produce insertion order.
-The threshold comes from the Host; the copies of 8 in the code (§3.4 item 4) are right for the
-four profiles built.
+describes. `arrayMap` is therefore read per operation: `arrayMap n kw` says whether an array map
+that an assoc of a new key gives `n` entries stays one, `kw` being whether that key is a keyword;
+a literal or `array-map` is built as by assoc from `{}` (`createAsIfByAssoc`, `canBePAM`), so it
+is an array map when every entry passes at its position. Dissoc keeps an array map one, and the
+positions of its entries only decrease, so every array map's entries pass, and the rule over
+all entries is the rule for the new one. `arrayMap8` (n ≤ 8) gives jvm112, bb, cljs and nbb;
+`arrayMap113` (n ≤ 8, or kw and n ≤ 64) gives jvm113. The JVM table takes the rule as a parameter
+(`primsJvmA`). `hash-map` builds a hashed map whatever its size, on every profile. The 1.12
+reader of the harness loses a 9–64-entry literal's source order, which 1.13 keeps: on jvm113 such
+a literal is built in `litOrder`'s order (the oracle).
 
 **Hashing.**
 
@@ -1629,11 +1635,98 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
   on any `model-bug` (the verdict rule is `clj-hosts.verdict`, which `bb cljcore-compare` uses
   too).
 
+**S4, stage 2 as built** (the library and the profiles on the full M0 corpus; resources
+`ansatz/clj_core/{types,eval,prims,prelude}.edn`, `ansatz.clj-core.{front,eval}`, the harness
+runner and `clj-hosts.verdict`):
+
+- **Prelude.** clojure.core's everyday library as Clojure source over the primitives, from
+  clojure.core 1.12 (the EPL module only, D19). Numbers: `quot rem mod / max min abs compare even?
+  odd? integer? pos-int? neg-int? nat-int?`. Names: `keyword symbol name namespace subs ident?`
+  and the simple/qualified predicates. Functions: `constantly complement comp partial juxt fnil`.
+  Collections: `list* ffirst fnext nfirst not-empty every? not-every? some not-any? distinct?
+  contains? dissoc disj hash-map array-map hash-set set peek pop subvec butlast nthnext nthrest
+  take-last reverse merge merge-with zipmap select-keys get-in assoc-in update update-in
+  reduce-kv update-vals update-keys frequencies group-by filterv run! doall dorun split-at
+  split-with max-key min-key sort sort-by`, and `map` of two and three collections. A second
+  library namespace, `clojure.string`, holds `join upper-case lower-case capitalize blank?
+  starts-with? ends-with? includes?`: the prelude switches namespace with `in-ns`, the front end
+  resolves `clojure.string/…` (`library-nss`), and its vars are as fixed as clojure.core's
+  (`isCore`).
+- **Lazy functions, eager under `quiet`** (§1.4), written as `map` and `filter` are so that S4b
+  replaces them together: `remove keep keep-indexed map-indexed take take-while drop drop-while
+  drop-last take-nth concat mapcat interleave interpose distinct partition partition-all
+  partition-by`, and `map` of two and three collections. `drop` of a vector is not lazy: a vector
+  is `IDrop` in 1.12 and in cljs 1.12, so it drops to its seq, or to `()`; a seq that may be
+  `IDrop` or not (a vector's seq, a range, an argument seq) is no claim there.
+- **`quiet` for unspecified calls.** A function whose number or order of calls of its function
+  argument differs between the hosts (`sort`'s comparator under TimSort, `max-key`'s key fn,
+  once per item on the JVM and twice per comparison on cljs) calls it under `quiet`, so an effect
+  there is no claim.
+- **`sort`** is stable on every host, so its result is the stable order of any comparator that
+  is a total preorder on the items. The prelude merge-sorts, then checks the comparator on every
+  pair of the result (signs reversed, a tie run contiguous and shared by all its members); other
+  comparators are no claim, as are more than 64 items (the check is quadratic). The comparator's
+  value is read as `Comparator.compare` and `fn->comparator` read it: a boolean asks again with
+  the arguments swapped, a long in the int range is its sign.
+- **Primitives** (`PrimOp` appended): `quot rem mod div max2 min2 abs compare keyword keyword2
+  symbol symbol2 name namespace subs subs3 upperCase lowerCase blankQ startsWithQ endsWithQ
+  includesQ dissoc disj containsQ hashMap setOf peek pop subvec charQ sequentialQ integerQ evenQ
+  oddQ merge2 jsQ lazyQ noMatch`, and the JVM `:inline` arities of `max min / abs compare quot
+  rem`. Maps and sets compare keys and elements with `=` (`eqTm`), as the hosts' do, so closures
+  may be values and keys; `conj` and `assoc` on maps and sets are on terms. `hash-map` builds a
+  hashed map of any size; `=` and the type predicates use an order-free projection to CljM
+  (`piMq`), so a small hashed map compares as CljM's map. `jsQ` gives the tower to the prelude
+  where cljs.core's definition gives another value (`reverse` of a vector is an `RSeq` there);
+  `lazyQ` tells a lazy seq or Cons cell from other seqs, as clojure.core's `instance?` checks do.
+  Strings are UTF-16 units; case and whitespace are decided on ASCII units only. `compare` gives
+  String.compareTo's difference on the JVM and its sign on cljs; values of two comparable types
+  throw `ClassCastException` (they cannot be identical); lists, maps and closures are no claim
+  (`compare` is 0 on an identical object). `identical?` is false for values of two host classes.
+  `get` gives the default for anything that is no lookup (`RT.get`, cljs `ILookup`), a closure
+  default included (`get-in`'s sentinel).
+- **Doubles.** The JVM table compares a double exactly from its bits (`<`, `<=`, `>`, `>=`,
+  `==`, `zero?`, `pos?`, `neg?`): NaN false, ±0 equal; the JVM converts a long to double first,
+  which rounds beyond 2^53: no claim there. Arithmetic on doubles stays no claim (R12). On the js
+  tower an integral double literal in the safe range is the integer (cljs reads `1.0` as `1`);
+  the other doubles stay no claim there.
+- **Front end.** `case` is the expression once, then `=` against each test constant (a list
+  groups alternatives); no match throws `IllegalArgumentException` (`noMatch`; cljs: an Error);
+  duplicates are rejected (on nbb as its reader reads them, `\a` and `"a"` alike); cljs compiles
+  a list inside a group as a call (M0 `:case/list-test-vector-value`): no claim on the js
+  profile. A direct `hash-map` call with computed arguments evaluates the keys first on the js
+  profile (cljs's macro, M0 `:order/hash-map-fn-args`).
+- **jvm113** (D22): the jvm112 table under `arrayMap113`, with `merge` on non-maps no claim
+  (`merge113`, which nbb's table applies too); §3.6.
+- **Resource limits (D14) in the harness.** A host result that hit a resource limit (a
+  `StackOverflowError`, an `OutOfMemoryError`, a JS `RangeError` for the call stack) is read as
+  `{:resource-limit true}`, whose verdict is `no-claim` (`clj-hosts.verdict/host-claim`). The
+  model has no stack: `run-move` takes a bound `*max-depth*` on the control terms the evaluation
+  context nests, and the runner sets it to 1500 (a non-tail recursion about 1400 deep), beyond
+  which the run is exhausted. `17-review-resource` (a caught overflow) and `22-laziness` (S4b)
+  stay hosts-only.
+- **Oracle search.** Every permutation of every consulted literal is tried when `(n!)^q ≤ 216`,
+  `n` the largest literal and `q` the literals consulted (an index ranges over `n!`, a literal of
+  `k` parts takes it mod `k!`); before, only literals of one size.
+- **Result** (`results/cljcore.md`, the full corpus of 3837 probes: all corpus files but the two
+  hosts-only ones; host claims `results/results.edn`): 0 `model-bug` and 0 `unresolved` on the
+  five profiles. Coverage, jvm112 / jvm113 / bb / js / nbb: contract instances 90 / 90 / 90 / 79 /
+  79 % (before: 62 / – / 62 / 55 / 55 %), hand probes 60 / 59 / 59 / 50 / 49 % (before: 42 / – /
+  41 / 36 / 35 %). The guesses of the S4 row (≥ 60 % and ≥ 35 %) are met on every profile. The largest remaining causes: longs beyond 2^53 and
+  doubles on the js tower, `hash`, the reader probes, transducers (`into` with a transducer),
+  `meta`, printing (`pr-str`, M2), double arithmetic, `char`/`int` casts, and `clojure.string`'s
+  regex functions.
+- **The gate** (`clj-core-model-corpus-gate`) runs the full corpus on the five profiles, with
+  4M moves per form instead of the report's 50M (a million-step loop and a 5000-deep lazy
+  nesting are then exhausted there).
+
 **Every step's gate** includes the model corpus (`tools/clj-hosts/model-corpus.edn`: no
 `model-bug` on any profile; since S4 the module test checks it in CI), with the review probes
 (`corpus/16-review.cljc`) and the contract corpora, and every primitive `prims.edn` re-implements
 on terms is tested against its CljM original on closure-free inputs, since such copies can drop
-CljM's guards (as `itemAt`, `getVec`, `assocVec` and `nthTm` dropped the int-range guard).
+CljM's guards (as `itemAt`, `getVec`, `assocVec` and `nthTm` dropped the int-range guard); S4
+stage 2's in `clj-core-s4-stage2-prims-agree-with-cljm`, where a term-level copy may claim where
+CljM does not (it refines CljM: hashed maps after dissoc, keys by `=`), and the host probes check
+those claims.
 
 Besides S6 and S7, M2 holds, in the order of §5.4:
 
@@ -1709,10 +1802,11 @@ Laziness is not in M2: it is **S4b**, in M1b (D16, §10.11). Until S4b lands inf
 | D19 | Producers ported verbatim from clojure.core with attribution, into the EPL module only (Q18) | §10.4 |
 | D20 | S4b.3's producer list as proposed (Q19); transducers (`sequence`/`eduction`) are a follow-up after S4b (Q20) | §10.11 |
 | D21 | A1–A6 are the concurrency interface for Klara (Q22); jvm112 models Clojure 1.12.0 (before CLJ-2924, `74db134e`, first in 1.12.4), jvm113 1.13.0-alpha11 | §10.7, §10.8 |
+| D22 | `Host.arrayMap` is read per operation (Q13, resolved in S4 stage 2): whether an assoc of a new key keeps an array map, from the entries after it and whether the key is a keyword; a literal is built as by assoc from `{}`; jvm113 is the jvm112 table under 1.13's rule | §3.6, §8 |
 
 ### 9.2 Open
 
-The numbering is kept stable; Q6–Q9 and Q14 moved to §9.1. The **Klara questions (Q1–Q5, Q11) block only
+The numbering is kept stable; Q6–Q9, Q13 and Q14 moved to §9.1. The **Klara questions (Q1–Q5, Q11) block only
 the bridge** (S6, S7 in M2), not M1a or M1b.
 
 - **Q1. Small-map order (Δ9).** Keep canonical order (congruence of `=`) or insertion order
@@ -1736,8 +1830,6 @@ the bridge** (S6, S7 in M2), not M1a or M1b.
   - cljs and nbb function-object reuse for closure-free `fn*` (§3.3, D10);
   - the hash-order consistency probes (§7.3 item 16): run as `90-followups` F5 and S3's
     `15-evaluator` section "7.3 hash-order consistency" (done).
-- **Q13. The 1.13 array-map rule.** Model `Host.arrayMap` per operation (assoc, creation,
-  transients), or keep a jvm113 profile at "no order claim for 9–64 entries" (§3.6)?
 - **Q15–Q22. Laziness (S4b).** Resolved in review: D17–D21 (§10.12).
 
 ---
