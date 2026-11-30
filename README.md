@@ -628,6 +628,12 @@ right-nested, as Lean's `→`. `->` is always Clojure's threading macro, never a
     (match r (node kids) (+ (forest-size kids) 1)))
   (a/defn forest-size [rs :- (List Rose)] Nat
     (match rs nil 0 (cons r rs) (+ (rose-size r) (forest-size rs)))))
+
+;; Mutual inductive block: a/inductive and a/structure members are ONE declaration (Lean's
+;; `mutual inductive … structure … end`); each member gets what a single one gets
+(a/mutual
+  (a/inductive Expr [] (lit [n Nat]) (call [c Call]))
+  (a/structure Call [] (fn Nat) (args (List Expr))))
 ```
 
 Verified structural and well-founded definitions execute their predefinition bodies,

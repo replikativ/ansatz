@@ -9,6 +9,21 @@ example (_f : Nat → Nat) (x y : Nat) (h : x ≤ y) : x < y + 1 := by omega
 example (x y : Nat) (hx : 3 ≤ x) (hy : 5 ≤ y)
     (h : x / 3 = 0 ∨ y / 5 = 0) : False := by omega
 example (p q : Prop) (x : Nat) (k : 2 ≤ x) (_h : p ∨ q) (h2 : x = 0 ∨ x = 1) : False := by omega
+-- numerals as written (OmegaM groundNat?), unreduced atoms (OmegaM.lookup canon)
+example (n : Nat) (h : 65536 ≤ n) : n - 65536 + 65536 = n := by omega
+example (n : Nat) (h : n < 70000) : n - 65536 < 4464 := by omega
+example (n : Nat) (h1 : 65536 ≤ n) (h2 : n < 1114112) : 55296 + (n - 65536) / 1024 < 56320 := by omega
+example (n : Nat) (h : 65536 ≤ n) : 56320 + (n - 65536) % 1024 < 57344 := by omega
+example (n : Nat) : (n - 65536) * 2 ≤ 2 * n := by omega
+example (n m : Nat) (h : m + 65536 = n) : n - 65536 = m := by omega
+-- the negated goal is a fact (pushNot, addFact); its disjunctions are case split
+example (n m : Nat) (h : n + m = 3) : n ≤ 3 ∨ m = 7 := by omega
+example (n m : Nat) : n = m ∨ (n < m ∨ n > m) := by omega
+example (a b : Int) (h : a < b) : ¬(a = b ∧ b ≤ a) := by omega
+example (x y : Nat) : x = y → (x = 0 ∨ ¬y = 0) := by omega
+example (n : Nat) : n = 3 ∨ n = 4 ∨ True := by
+  fail_if_success have : n = 3 ∨ n = 4 := by omega
+  exact Or.inr (Or.inr trivial)
 example (x : Nat) : 3 * ((((((((((((x / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) ≤ (((((((((((x / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) / 3) := by omega
 
 example (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 x31 x32 x33 x34 x35 x36 x37 x38 x39 x40 x41 x42 x43 x44 x45 x46 x47 x48 x49 x50 x51 x52 x53 x54 x55 x56 x57 x58 x59 x60 x61 x62 x63 x64 x65 x66 x67 x68 x69 x70 x71 x72 x73 x74 x75 x76 x77 x78 x79 x80 x81 x82 x83 x84 x85 x86 x87 x88 x89 x90 x91 x92 x93 x94 x95 x96 x97 x98 x99 x100 x101 x102 x103 x104 x105 x106 x107 x108 x109 x110 x111 x112 x113 x114 x115 x116 x117 x118 x119 x120 x121 x122 x123 x124 x125 x126 x127 x128 x129 : Int)
