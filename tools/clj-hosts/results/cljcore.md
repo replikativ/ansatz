@@ -3,61 +3,191 @@
 
 Claim-level comparison (doc/clj-core-design.md §7.2): `agree` = the model's claim equals the
 host's; `no-claim` = the model claims nothing (or rejects statically where the host is an SCI
-host, D11); `model-bug` = a disagreement. Coverage = agree / probes. Profiles: model-jvm112 ↔
-clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S2).
+host, D11); `unresolved` = the oracle search was cut off at its bound; `model-bug` = a
+disagreement. Coverage = agree / probes; `by search` = agreements under an oracle the bounded
+search found (the rest agree under the default oracle). Profiles: model-jvm112 ↔ clj-1.12,
+model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb.
 
 ## Summary
 
-| section | profile | probes | agree | no-claim | model-bug | coverage |
-|---|---|---|---|---|---|---|
-| 3.1 truthiness | model-jvm112 | 4 | 2 | 2 | 0 | 50% |
-| 3.1 truthiness | model-bb | 4 | 2 | 2 | 0 | 50% |
-| 3.1 truthiness | model-js | 4 | 1 | 3 | 0 | 25% |
-| 3.1 truthiness | model-nbb | 4 | 1 | 3 | 0 | 25% |
-| 3.1 macroexpansion | model-jvm112 | 18 | 7 | 11 | 0 | 39% |
-| 3.1 macroexpansion | model-bb | 18 | 6 | 12 | 0 | 33% |
-| 3.1 macroexpansion | model-js | 18 | 6 | 12 | 0 | 33% |
-| 3.1 macroexpansion | model-nbb | 18 | 6 | 12 | 0 | 33% |
-| 3.1 map/set literal evaluation order (9+ entries) | model-jvm112 | 6 | 0 | 6 | 0 | 0% |
-| 3.1 map/set literal evaluation order (9+ entries) | model-bb | 6 | 0 | 6 | 0 | 0% |
-| 3.1 map/set literal evaluation order (9+ entries) | model-js | 6 | 0 | 6 | 0 | 0% |
-| 3.1 map/set literal evaluation order (9+ entries) | model-nbb | 6 | 0 | 6 | 0 | 0% |
-| 3.1 case | model-jvm112 | 15 | 0 | 15 | 0 | 0% |
-| 3.1 case | model-bb | 15 | 0 | 15 | 0 | 0% |
-| 3.1 case | model-js | 15 | 0 | 15 | 0 | 0% |
-| 3.1 case | model-nbb | 15 | 0 | 15 | 0 | 0% |
-| 7.3 forward references | model-jvm112 | 6 | 6 | 0 | 0 | 100% |
-| 7.3 forward references | model-bb | 6 | 6 | 0 | 0 | 100% |
-| 7.3 forward references | model-js | 6 | 2 | 4 | 0 | 33% |
-| 7.3 forward references | model-nbb | 6 | 4 | 2 | 0 | 67% |
-| 7.3 arities and apply | model-jvm112 | 15 | 15 | 0 | 0 | 100% |
-| 7.3 arities and apply | model-bb | 15 | 13 | 2 | 0 | 87% |
-| 7.3 arities and apply | model-js | 15 | 12 | 3 | 0 | 80% |
-| 7.3 arities and apply | model-nbb | 15 | 12 | 3 | 0 | 80% |
-| 3.1 arity errors | model-jvm112 | 5 | 5 | 0 | 0 | 100% |
-| 3.1 arity errors | model-bb | 5 | 3 | 2 | 0 | 60% |
-| 3.1 arity errors | model-js | 5 | 2 | 3 | 0 | 40% |
-| 3.1 arity errors | model-nbb | 5 | 0 | 5 | 0 | 0% |
-| 3.1 special forms core | model-jvm112 | 24 | 22 | 2 | 0 | 92% |
-| 3.1 special forms core | model-bb | 24 | 20 | 4 | 0 | 83% |
-| 3.1 special forms core | model-js | 24 | 22 | 2 | 0 | 92% |
-| 3.1 special forms core | model-nbb | 24 | 21 | 3 | 0 | 88% |
-| 3.1 argument and let evaluation order | model-jvm112 | 20 | 0 | 20 | 0 | 0% |
-| 3.1 argument and let evaluation order | model-bb | 20 | 0 | 20 | 0 | 0% |
-| 3.1 argument and let evaluation order | model-js | 20 | 0 | 20 | 0 | 0% |
-| 3.1 argument and let evaluation order | model-nbb | 20 | 0 | 20 | 0 | 0% |
-| 3.1 vars and dynamic binding | model-jvm112 | 13 | 2 | 11 | 0 | 15% |
-| 3.1 vars and dynamic binding | model-bb | 13 | 2 | 11 | 0 | 15% |
-| 3.1 vars and dynamic binding | model-js | 13 | 2 | 11 | 0 | 15% |
-| 3.1 vars and dynamic binding | model-nbb | 13 | 2 | 11 | 0 | 15% |
-| 7.3 catch and finally | model-jvm112 | 10 | 10 | 0 | 0 | 100% |
-| 7.3 catch and finally | model-bb | 10 | 10 | 0 | 0 | 100% |
-| 7.3 catch and finally | model-js | 10 | 7 | 3 | 0 | 70% |
-| 7.3 catch and finally | model-nbb | 10 | 7 | 3 | 0 | 70% |
-| 7.3 recur positions | model-jvm112 | 14 | 14 | 0 | 0 | 100% |
-| 7.3 recur positions | model-bb | 14 | 13 | 1 | 0 | 93% |
-| 7.3 recur positions | model-js | 14 | 14 | 0 | 0 | 100% |
-| 7.3 recur positions | model-nbb | 14 | 13 | 1 | 0 | 93% |
+| section | profile | probes | agree | by search | no-claim | unresolved | model-bug | coverage |
+|---|---|---|---|---|---|---|---|---|
+| 3.5 built-in errors (claim level: throws) | model-jvm112 | 34 | 10 | 0 | 24 | 0 | 0 | 29% |
+| 3.5 built-in errors (claim level: throws) | model-bb | 34 | 9 | 0 | 25 | 0 | 0 | 26% |
+| 3.5 built-in errors (claim level: throws) | model-js | 34 | 7 | 0 | 27 | 0 | 0 | 21% |
+| 3.5 built-in errors (claim level: throws) | model-nbb | 34 | 6 | 0 | 28 | 0 | 0 | 18% |
+| 3.1 truthiness | model-jvm112 | 4 | 2 | 0 | 2 | 0 | 0 | 50% |
+| 3.1 truthiness | model-bb | 4 | 2 | 0 | 2 | 0 | 0 | 50% |
+| 3.1 truthiness | model-js | 4 | 1 | 0 | 3 | 0 | 0 | 25% |
+| 3.1 truthiness | model-nbb | 4 | 1 | 0 | 3 | 0 | 0 | 25% |
+| review: evaluated metadata | model-jvm112 | 3 | 0 | 0 | 3 | 0 | 0 | 0% |
+| review: evaluated metadata | model-bb | 3 | 0 | 0 | 3 | 0 | 0 | 0% |
+| review: evaluated metadata | model-js | 3 | 0 | 0 | 3 | 0 | 0 | 0% |
+| review: evaluated metadata | model-nbb | 3 | 0 | 0 | 3 | 0 | 0 | 0% |
+| 3.2 hash iteration order | model-jvm112 | 13 | 5 | 5 | 8 | 0 | 0 | 38% |
+| 3.2 hash iteration order | model-bb | 13 | 5 | 5 | 8 | 0 | 0 | 38% |
+| 3.2 hash iteration order | model-js | 13 | 5 | 4 | 8 | 0 | 0 | 38% |
+| 3.2 hash iteration order | model-nbb | 13 | 5 | 4 | 8 | 0 | 0 | 38% |
+| review: rest parameter via apply | model-jvm112 | 5 | 5 | 0 | 0 | 0 | 0 | 100% |
+| review: rest parameter via apply | model-bb | 5 | 5 | 0 | 0 | 0 | 0 | 100% |
+| review: rest parameter via apply | model-js | 5 | 5 | 0 | 0 | 0 | 0 | 100% |
+| review: rest parameter via apply | model-nbb | 5 | 5 | 0 | 0 | 0 | 0 | 100% |
+| 3.1 macroexpansion | model-jvm112 | 18 | 9 | 0 | 9 | 0 | 0 | 50% |
+| 3.1 macroexpansion | model-bb | 18 | 8 | 0 | 10 | 0 | 0 | 44% |
+| 3.1 macroexpansion | model-js | 18 | 8 | 0 | 10 | 0 | 0 | 44% |
+| 3.1 macroexpansion | model-nbb | 18 | 8 | 0 | 10 | 0 | 0 | 44% |
+| 3.2 identical? on data | model-jvm112 | 8 | 1 | 0 | 7 | 0 | 0 | 13% |
+| 3.2 identical? on data | model-bb | 8 | 1 | 0 | 7 | 0 | 0 | 13% |
+| 3.2 identical? on data | model-js | 8 | 2 | 0 | 6 | 0 | 0 | 25% |
+| 3.2 identical? on data | model-nbb | 8 | 2 | 0 | 6 | 0 | 0 | 25% |
+| 3.2 records | model-jvm112 | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 records | model-bb | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 records | model-js | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 records | model-nbb | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 NaN | model-jvm112 | 8 | 0 | 0 | 8 | 0 | 0 | 0% |
+| 3.2 NaN | model-bb | 8 | 0 | 0 | 8 | 0 | 0 | 0% |
+| 3.2 NaN | model-js | 8 | 0 | 0 | 8 | 0 | 0 | 0% |
+| 3.2 NaN | model-nbb | 8 | 0 | 0 | 8 | 0 | 0 | 0% |
+| 3.2 hash | model-jvm112 | 13 | 0 | 0 | 13 | 0 | 0 | 0% |
+| 3.2 hash | model-bb | 13 | 0 | 0 | 13 | 0 | 0 | 0% |
+| 3.2 hash | model-js | 13 | 0 | 0 | 13 | 0 | 0 | 0% |
+| 3.2 hash | model-nbb | 13 | 0 | 0 | 13 | 0 | 0 | 0% |
+| review: keys, vals, map entries on non-maps | model-jvm112 | 5 | 0 | 0 | 5 | 0 | 0 | 0% |
+| review: keys, vals, map entries on non-maps | model-bb | 5 | 0 | 0 | 5 | 0 | 0 | 0% |
+| review: keys, vals, map entries on non-maps | model-js | 5 | 0 | 0 | 5 | 0 | 0 | 0% |
+| review: keys, vals, map entries on non-maps | model-nbb | 5 | 0 | 0 | 5 | 0 | 0 | 0% |
+| 3.1 map/set literal evaluation order (9+ entries) | model-jvm112 | 6 | 6 | 0 | 0 | 0 | 0 | 100% |
+| 3.1 map/set literal evaluation order (9+ entries) | model-bb | 6 | 6 | 0 | 0 | 0 | 0 | 100% |
+| 3.1 map/set literal evaluation order (9+ entries) | model-js | 6 | 6 | 0 | 0 | 0 | 0 | 100% |
+| 3.1 map/set literal evaluation order (9+ entries) | model-nbb | 6 | 6 | 2 | 0 | 0 | 0 | 100% |
+| 3.1 case | model-jvm112 | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.1 case | model-bb | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.1 case | model-js | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.1 case | model-nbb | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.2 metadata | model-jvm112 | 10 | 0 | 0 | 10 | 0 | 0 | 0% |
+| 3.2 metadata | model-bb | 10 | 0 | 0 | 10 | 0 | 0 | 0% |
+| 3.2 metadata | model-js | 10 | 0 | 0 | 10 | 0 | 0 | 0% |
+| 3.2 metadata | model-nbb | 10 | 0 | 0 | 10 | 0 | 0 | 0% |
+| library changes between Clojure 1.12 and 1.13 (found by the contract rows) | model-jvm112 | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| library changes between Clojure 1.12 and 1.13 (found by the contract rows) | model-bb | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| library changes between Clojure 1.12 and 1.13 (found by the contract rows) | model-js | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| library changes between Clojure 1.12 and 1.13 (found by the contract rows) | model-nbb | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| 7.3 hash-order consistency | model-jvm112 | 4 | 4 | 2 | 0 | 0 | 0 | 100% |
+| 7.3 hash-order consistency | model-bb | 4 | 4 | 2 | 0 | 0 | 0 | 100% |
+| 7.3 hash-order consistency | model-js | 4 | 4 | 2 | 0 | 0 | 0 | 100% |
+| 7.3 hash-order consistency | model-nbb | 4 | 4 | 2 | 0 | 0 | 0 | 100% |
+| 7.3 forward references | model-jvm112 | 6 | 6 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 forward references | model-bb | 6 | 6 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 forward references | model-js | 6 | 2 | 0 | 4 | 0 | 0 | 33% |
+| 7.3 forward references | model-nbb | 6 | 4 | 0 | 2 | 0 | 0 | 67% |
+| 7.3 vars, binding and redefinition | model-jvm112 | 12 | 12 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 vars, binding and redefinition | model-bb | 12 | 12 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 vars, binding and redefinition | model-js | 12 | 9 | 0 | 3 | 0 | 0 | 75% |
+| 7.3 vars, binding and redefinition | model-nbb | 12 | 10 | 0 | 2 | 0 | 0 | 83% |
+| review: dynamic vars and binding | model-jvm112 | 3 | 2 | 0 | 1 | 0 | 0 | 67% |
+| review: dynamic vars and binding | model-bb | 3 | 2 | 0 | 1 | 0 | 0 | 67% |
+| review: dynamic vars and binding | model-js | 3 | 2 | 0 | 1 | 0 | 0 | 67% |
+| review: dynamic vars and binding | model-nbb | 3 | 2 | 0 | 1 | 0 | 0 | 67% |
+| 7.3 arities and apply | model-jvm112 | 15 | 15 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 arities and apply | model-bb | 15 | 13 | 0 | 2 | 0 | 0 | 87% |
+| 7.3 arities and apply | model-js | 15 | 12 | 0 | 3 | 0 | 0 | 80% |
+| 7.3 arities and apply | model-nbb | 15 | 12 | 0 | 3 | 0 | 0 | 80% |
+| 3.2 array-map -> hash-map promotion (9-64 keyword keys; Clojure 1.13 alphas) | model-jvm112 | 15 | 2 | 0 | 13 | 0 | 0 | 13% |
+| 3.2 array-map -> hash-map promotion (9-64 keyword keys; Clojure 1.13 alphas) | model-bb | 15 | 2 | 0 | 13 | 0 | 0 | 13% |
+| 3.2 array-map -> hash-map promotion (9-64 keyword keys; Clojure 1.13 alphas) | model-js | 15 | 2 | 0 | 13 | 0 | 0 | 13% |
+| 3.2 array-map -> hash-map promotion (9-64 keyword keys; Clojure 1.13 alphas) | model-nbb | 15 | 2 | 0 | 13 | 0 | 0 | 13% |
+| 3.1 arity errors | model-jvm112 | 5 | 5 | 0 | 0 | 0 | 0 | 100% |
+| 3.1 arity errors | model-bb | 5 | 3 | 0 | 2 | 0 | 0 | 60% |
+| 3.1 arity errors | model-js | 5 | 2 | 0 | 3 | 0 | 0 | 40% |
+| 3.1 arity errors | model-nbb | 5 | 0 | 0 | 5 | 0 | 0 | 0% |
+| 3.1 special forms core | model-jvm112 | 24 | 23 | 0 | 1 | 0 | 0 | 96% |
+| 3.1 special forms core | model-bb | 24 | 21 | 0 | 3 | 0 | 0 | 88% |
+| 3.1 special forms core | model-js | 24 | 23 | 0 | 1 | 0 | 0 | 96% |
+| 3.1 special forms core | model-nbb | 24 | 22 | 0 | 2 | 0 | 0 | 92% |
+| 3.1 argument and let evaluation order | model-jvm112 | 20 | 14 | 0 | 6 | 0 | 0 | 70% |
+| 3.1 argument and let evaluation order | model-bb | 20 | 14 | 0 | 6 | 0 | 0 | 70% |
+| 3.1 argument and let evaluation order | model-js | 20 | 14 | 0 | 6 | 0 | 0 | 70% |
+| 3.1 argument and let evaluation order | model-nbb | 20 | 14 | 0 | 6 | 0 | 0 | 70% |
+| F3 keyword and symbol constructors | model-jvm112 | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| F3 keyword and symbol constructors | model-bb | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| F3 keyword and symbol constructors | model-js | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| F3 keyword and symbol constructors | model-nbb | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| 3.2 = on collections | model-jvm112 | 10 | 5 | 0 | 5 | 0 | 0 | 50% |
+| 3.2 = on collections | model-bb | 10 | 5 | 0 | 5 | 0 | 0 | 50% |
+| 3.2 = on collections | model-js | 10 | 4 | 0 | 6 | 0 | 0 | 40% |
+| 3.2 = on collections | model-nbb | 10 | 4 | 0 | 6 | 0 | 0 | 40% |
+| 3.5 protocols and multimethods | model-jvm112 | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| 3.5 protocols and multimethods | model-bb | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| 3.5 protocols and multimethods | model-js | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| 3.5 protocols and multimethods | model-nbb | 12 | 0 | 0 | 12 | 0 | 0 | 0% |
+| review: ^:const | model-jvm112 | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| review: ^:const | model-bb | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| review: ^:const | model-js | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| review: ^:const | model-nbb | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| 3.2 insertion order of small maps (<= 8 entries) | model-jvm112 | 4 | 1 | 0 | 3 | 0 | 0 | 25% |
+| 3.2 insertion order of small maps (<= 8 entries) | model-bb | 4 | 1 | 0 | 3 | 0 | 0 | 25% |
+| 3.2 insertion order of small maps (<= 8 entries) | model-js | 4 | 1 | 0 | 3 | 0 | 0 | 25% |
+| 3.2 insertion order of small maps (<= 8 entries) | model-nbb | 4 | 1 | 0 | 3 | 0 | 0 | 25% |
+| review: indices outside int range | model-jvm112 | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| review: indices outside int range | model-bb | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| review: indices outside int range | model-js | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| review: indices outside int range | model-nbb | 6 | 0 | 0 | 6 | 0 | 0 | 0% |
+| 3.1 vars and dynamic binding | model-jvm112 | 13 | 8 | 0 | 5 | 0 | 0 | 62% |
+| 3.1 vars and dynamic binding | model-bb | 13 | 8 | 0 | 5 | 0 | 0 | 62% |
+| 3.1 vars and dynamic binding | model-js | 13 | 8 | 0 | 5 | 0 | 0 | 62% |
+| 3.1 vars and dynamic binding | model-nbb | 13 | 8 | 0 | 5 | 0 | 0 | 62% |
+| review: primitive type hints | model-jvm112 | 7 | 1 | 0 | 6 | 0 | 0 | 14% |
+| review: primitive type hints | model-bb | 7 | 1 | 0 | 6 | 0 | 0 | 14% |
+| review: primitive type hints | model-js | 7 | 4 | 0 | 3 | 0 | 0 | 57% |
+| review: primitive type hints | model-nbb | 7 | 4 | 0 | 3 | 0 | 0 | 57% |
+| 3.5 atoms, volatiles, transients | model-jvm112 | 12 | 1 | 0 | 11 | 0 | 0 | 8% |
+| 3.5 atoms, volatiles, transients | model-bb | 12 | 1 | 0 | 11 | 0 | 0 | 8% |
+| 3.5 atoms, volatiles, transients | model-js | 12 | 1 | 0 | 11 | 0 | 0 | 8% |
+| 3.5 atoms, volatiles, transients | model-nbb | 12 | 1 | 0 | 11 | 0 | 0 | 8% |
+| F1 non-BMP strings (CljM answers only on BMP strings) | model-jvm112 | 11 | 4 | 0 | 7 | 0 | 0 | 36% |
+| F1 non-BMP strings (CljM answers only on BMP strings) | model-bb | 11 | 4 | 0 | 7 | 0 | 0 | 36% |
+| F1 non-BMP strings (CljM answers only on BMP strings) | model-js | 11 | 4 | 0 | 7 | 0 | 0 | 36% |
+| F1 non-BMP strings (CljM answers only on BMP strings) | model-nbb | 11 | 4 | 0 | 7 | 0 | 0 | 36% |
+| 7.3 catch and finally | model-jvm112 | 10 | 10 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 catch and finally | model-bb | 10 | 10 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 catch and finally | model-js | 10 | 7 | 0 | 3 | 0 | 0 | 70% |
+| 7.3 catch and finally | model-nbb | 10 | 7 | 0 | 3 | 0 | 0 | 70% |
+| F5 hash-order consistency (one host, one run) | model-jvm112 | 36 | 1 | 0 | 35 | 0 | 0 | 3% |
+| F5 hash-order consistency (one host, one run) | model-bb | 36 | 1 | 0 | 35 | 0 | 0 | 3% |
+| F5 hash-order consistency (one host, one run) | model-js | 36 | 1 | 0 | 35 | 0 | 0 | 3% |
+| F5 hash-order consistency (one host, one run) | model-nbb | 36 | 1 | 0 | 35 | 0 | 0 | 3% |
+| 3.5 exceptions | model-jvm112 | 11 | 5 | 0 | 6 | 0 | 0 | 45% |
+| 3.5 exceptions | model-bb | 11 | 5 | 0 | 6 | 0 | 0 | 45% |
+| 3.5 exceptions | model-js | 11 | 4 | 0 | 7 | 0 | 0 | 36% |
+| 3.5 exceptions | model-nbb | 11 | 4 | 0 | 7 | 0 | 0 | 36% |
+| review: throw nil | model-jvm112 | 2 | 2 | 0 | 0 | 0 | 0 | 100% |
+| review: throw nil | model-bb | 2 | 2 | 0 | 0 | 0 | 0 | 100% |
+| review: throw nil | model-js | 2 | 2 | 0 | 0 | 0 | 0 | 100% |
+| review: throw nil | model-nbb | 2 | 2 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 recur positions | model-jvm112 | 14 | 14 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 recur positions | model-bb | 14 | 13 | 0 | 1 | 0 | 0 | 93% |
+| 7.3 recur positions | model-js | 14 | 14 | 0 | 0 | 0 | 0 | 100% |
+| 7.3 recur positions | model-nbb | 14 | 13 | 0 | 1 | 0 | 0 | 93% |
+| 3.2 sorted collections and compare | model-jvm112 | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.2 sorted collections and compare | model-bb | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.2 sorted collections and compare | model-js | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| 3.2 sorted collections and compare | model-nbb | 15 | 0 | 0 | 15 | 0 | 0 | 0% |
+| F4 function-object reuse for closure-free fn* | model-jvm112 | 8 | 8 | 0 | 0 | 0 | 0 | 100% |
+| F4 function-object reuse for closure-free fn* | model-bb | 8 | 8 | 0 | 0 | 0 | 0 | 100% |
+| F4 function-object reuse for closure-free fn* | model-js | 8 | 8 | 0 | 0 | 0 | 0 | 100% |
+| F4 function-object reuse for closure-free fn* | model-nbb | 8 | 8 | 0 | 0 | 0 | 0 | 100% |
+| F2 Long/MIN_VALUE (cljs: the literal reads as a double) | model-jvm112 | 13 | 4 | 0 | 9 | 0 | 0 | 31% |
+| F2 Long/MIN_VALUE (cljs: the literal reads as a double) | model-bb | 13 | 4 | 0 | 9 | 0 | 0 | 31% |
+| F2 Long/MIN_VALUE (cljs: the literal reads as a double) | model-js | 13 | 0 | 0 | 13 | 0 | 0 | 0% |
+| F2 Long/MIN_VALUE (cljs: the literal reads as a double) | model-nbb | 13 | 0 | 0 | 13 | 0 | 0 | 0% |
+| 3.2 = on numbers | model-jvm112 | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 = on numbers | model-bb | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 = on numbers | model-js | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| 3.2 = on numbers | model-nbb | 7 | 0 | 0 | 7 | 0 | 0 | 0% |
+| review: laziness and late binding | model-jvm112 | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| review: laziness and late binding | model-bb | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| review: laziness and late binding | model-js | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
+| review: laziness and late binding | model-nbb | 1 | 0 | 0 | 1 | 0 | 0 | 0% |
 
 ## 3.1 special forms core
 
@@ -135,10 +265,10 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 | `:eval/try-finally-value` | model-bb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
 | `:eval/try-finally-value` | model-js | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
 | `:eval/try-finally-value` | model-nbb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
-| `:eval/try-finally-order` | model-jvm112 | `{:v [:vec [:body :finally :catch]]}` | no claim: the model makes no claim | no-claim |
-| `:eval/try-finally-order` | model-bb | `{:v [:vec [:body :finally :catch]]}` | no claim: the model makes no claim | no-claim |
-| `:eval/try-finally-order` | model-js | `{:v [:vec [:body :finally :catch]]}` | no claim: the model makes no claim | no-claim |
-| `:eval/try-finally-order` | model-nbb | `{:v [:vec [:body :finally :catch]]}` | no claim: the model makes no claim | no-claim |
+| `:eval/try-finally-order` | model-jvm112 | `{:v [:vec [:body :finally :catch]]}` | `{:v [:vec [:body :finally :catch]]}` | agree |
+| `:eval/try-finally-order` | model-bb | `{:v [:vec [:body :finally :catch]]}` | `{:v [:vec [:body :finally :catch]]}` | agree |
+| `:eval/try-finally-order` | model-js | `{:v [:vec [:body :finally :catch]]}` | `{:v [:vec [:body :finally :catch]]}` | agree |
+| `:eval/try-finally-order` | model-nbb | `{:v [:vec [:body :finally :catch]]}` | `{:v [:vec [:body :finally :catch]]}` | agree |
 | `:eval/try-catch-class` | model-jvm112 | `{:v [:map [[:a [:int "1"]]]]}` | `{:v [:map [[:a [:int "1"]]]]}` | agree |
 | `:eval/try-catch-class` | model-bb | `{:v [:map [[:a [:int "1"]]]]}` | `{:v [:map [[:a [:int "1"]]]]}` | agree |
 | `:eval/try-catch-class` | model-js | `{:v [:map [[:a [:int "1"]]]]}` | `{:v [:map [[:a [:int "1"]]]]}` | agree |
@@ -164,50 +294,50 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 
 | probe | profile | host claim | model claim | verdict |
 |---|---|---|---|---|
-| `:order/fn-position-first` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/fn-position-first` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/fn-position-first` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/fn-position-first` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/nested-args` | model-jvm112 | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/nested-args` | model-bb | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/nested-args` | model-js | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/nested-args` | model-nbb | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/let-bindings` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/let-bindings` | model-bb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/let-bindings` | model-js | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/let-bindings` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/vector-literal` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | no claim: the model makes no claim | no-claim |
-| `:order/vector-literal` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | no claim: the model makes no claim | no-claim |
-| `:order/vector-literal` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | no claim: the model makes no claim | no-claim |
-| `:order/vector-literal` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-3` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-3` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-3` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-3` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-keys-3` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-keys-3` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-keys-3` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-keys-3` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/apply` | model-jvm112 | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/apply` | model-bb | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/apply` | model-js | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/apply` | model-nbb | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/str-args` | model-jvm112 | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/str-args` | model-bb | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/str-args` | model-js | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/str-args` | model-nbb | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/do` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/do` | model-bb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/do` | model-js | `{:v [:vec [[:int "1"] [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/do` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/and-or-short-circuit` | model-jvm112 | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/and-or-short-circuit` | model-bb | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/and-or-short-circuit` | model-js | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/and-or-short-circuit` | model-nbb | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/if-one-branch` | model-jvm112 | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/if-one-branch` | model-bb | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/if-one-branch` | model-js | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/if-one-branch` | model-nbb | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | no claim: the model makes no claim | no-claim |
+| `:order/fn-position-first` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | agree |
+| `:order/fn-position-first` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | agree |
+| `:order/fn-position-first` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | agree |
+| `:order/fn-position-first` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:f :a :b :c]]]]}` | agree |
+| `:order/nested-args` | model-jvm112 | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | agree |
+| `:order/nested-args` | model-bb | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | agree |
+| `:order/nested-args` | model-js | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | agree |
+| `:order/nested-args` | model-nbb | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | `{:v [:vec [[:int "2"] [:vec [:f :g :a :b :c]]]]}` | agree |
+| `:order/let-bindings` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | agree |
+| `:order/let-bindings` | model-bb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | agree |
+| `:order/let-bindings` | model-js | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | agree |
+| `:order/let-bindings` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:vec [:a :b :c]]]]}` | agree |
+| `:order/vector-literal` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | agree |
+| `:order/vector-literal` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | agree |
+| `:order/vector-literal` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | agree |
+| `:order/vector-literal` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"]]] [:vec [:a :b :c…` | agree |
+| `:order/map-literal-3` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/map-literal-3` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/map-literal-3` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/map-literal-3` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]] [:c [:int "3"]]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/map-literal-keys-3` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/map-literal-keys-3` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/map-literal-keys-3` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/map-literal-keys-3` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/apply` | model-jvm112 | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | agree |
+| `:order/apply` | model-bb | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | agree |
+| `:order/apply` | model-js | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | agree |
+| `:order/apply` | model-nbb | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | `{:v [:vec [[:int "3"] [:vec [:f :a :b]]]]}` | agree |
+| `:order/str-args` | model-jvm112 | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | agree |
+| `:order/str-args` | model-bb | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | agree |
+| `:order/str-args` | model-js | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | agree |
+| `:order/str-args` | model-nbb | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | `{:v [:vec ["xy" [:vec [:a :b]]]]}` | agree |
+| `:order/do` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:order/do` | model-bb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:order/do` | model-js | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:order/do` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:order/and-or-short-circuit` | model-jvm112 | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | agree |
+| `:order/and-or-short-circuit` | model-bb | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | agree |
+| `:order/and-or-short-circuit` | model-js | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | agree |
+| `:order/and-or-short-circuit` | model-nbb | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | `{:v [:vec [nil [:int "2"] [:vec [:a :b :d :e]]]]}` | agree |
+| `:order/if-one-branch` | model-jvm112 | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | agree |
+| `:order/if-one-branch` | model-bb | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | agree |
+| `:order/if-one-branch` | model-js | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | agree |
+| `:order/if-one-branch` | model-nbb | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | `{:v [:vec [[:int "1"] [:vec [:test :then]]]]}` | agree |
 | `:order/case-one-branch` | model-jvm112 | `{:v [:vec [[:int "2"] [:vec [:test :two]]]]}` | no claim: the macro case (state, laziness or interop) | no-claim |
 | `:order/case-one-branch` | model-bb | `{:v [:vec [[:int "2"] [:vec [:test :two]]]]}` | no claim: the macro case (state, laziness or interop) | no-claim |
 | `:order/case-one-branch` | model-js | `{:v [:vec [[:int "2"] [:vec [:test :two]]]]}` | no claim: the macro case (state, laziness or interop) | no-claim |
@@ -232,47 +362,47 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 | `:order/array-map-fn-args` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
 | `:order/array-map-fn-args` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
 | `:order/array-map-fn-args` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
-| `:order/vector-fn-args` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/vector-fn-args` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/vector-fn-args` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/vector-fn-args` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/list-fn-args` | model-jvm112 | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/list-fn-args` | model-bb | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/list-fn-args` | model-js | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/list-fn-args` | model-nbb | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/assoc-fn-args` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/assoc-fn-args` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/assoc-fn-args` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
-| `:order/assoc-fn-args` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | no claim: the model makes no claim | no-claim |
+| `:order/vector-fn-args` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/vector-fn-args` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/vector-fn-args` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/vector-fn-args` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:vec [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/list-fn-args` | model-jvm112 | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/list-fn-args` | model-bb | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/list-fn-args` | model-js | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/list-fn-args` | model-nbb | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | `{:v [:vec [[:list [[:int "1"] [:int "2"] [:int "3"]]] [:vec [:a :b :c]]]]}` | agree |
+| `:order/assoc-fn-args` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/assoc-fn-args` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/assoc-fn-args` | model-js | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
+| `:order/assoc-fn-args` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | `{:v [:vec [[:map [[:a [:int "1"]] [:b [:int "2"]]]] [:vec [:ka :va :kb :vb]]]]}` | agree |
 
 ## 3.1 map/set literal evaluation order (9+ entries)
 
 | probe | profile | host claim | model claim | verdict |
 |---|---|---|---|---|
-| `:order/map-literal-8` | model-jvm112 | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-8` | model-bb | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-8` | model-js | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-8` | model-nbb | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | no claim: the model makes no claim | no-claim |
-| `:order/map-literal-9` | model-jvm112 | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9` | model-bb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9` | model-js | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9` | model-nbb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-12` | model-jvm112 | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-12` | model-bb | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-12` | model-js | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-12` | model-nbb | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9-int-keys` | model-jvm112 | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9-int-keys` | model-bb | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9-int-keys` | model-js | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/map-literal-9-int-keys` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"] [:int "6"] [:int "7"] [:…` | no claim: a map literal of 9+ entries with computed parts (hash order, S3) | no-claim |
-| `:order/set-literal-9` | model-jvm112 | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-9` | model-bb | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-9` | model-js | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-9` | model-nbb | `{:v [:vec [:h :b :g :a :c :i :f :e :d]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-3` | model-jvm112 | `{:v [:vec [:a :b :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-3` | model-bb | `{:v [:vec [:a :b :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-3` | model-js | `{:v [:vec [:a :b :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
-| `:order/set-literal-3` | model-nbb | `{:v [:vec [:a :b :c]]}` | no claim: a set literal with several computed elements (hash order, S3) | no-claim |
+| `:order/map-literal-8` | model-jvm112 | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | agree |
+| `:order/map-literal-8` | model-bb | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | agree |
+| `:order/map-literal-8` | model-js | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | agree |
+| `:order/map-literal-8` | model-nbb | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | `{:v [:vec [:a :b :c :d :e :f :g :h]]}` | agree |
+| `:order/map-literal-9` | model-jvm112 | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-9` | model-bb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-9` | model-js | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-9` | model-nbb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-12` | model-jvm112 | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-12` | model-bb | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-12` | model-js | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-12` | model-nbb | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/map-literal-9-int-keys` | model-jvm112 | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | agree |
+| `:order/map-literal-9-int-keys` | model-bb | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | agree |
+| `:order/map-literal-9-int-keys` | model-js | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | `{:v [:vec [[:int "7"] [:int "1"] [:int "4"] [:int "6"] [:int "3"] [:int "2"] [:int "9"] [:…` | agree |
+| `:order/map-literal-9-int-keys` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"] [:int "6"] [:int "7"] [:…` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"] [:int "4"] [:int "5"] [:int "6"] [:int "7"] [:…` | agree (oracle search, 2 runs) |
+| `:order/set-literal-9` | model-jvm112 | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | agree |
+| `:order/set-literal-9` | model-bb | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | agree |
+| `:order/set-literal-9` | model-js | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | `{:v [:vec [:a :b :g :i :d :h :e :f :c]]}` | agree |
+| `:order/set-literal-9` | model-nbb | `{:v [:vec [:h :b :g :a :c :i :f :e :d]]}` | `{:v [:vec [:h :b :g :a :c :i :f :e :d]]}` | agree (oracle search, 2 runs) |
+| `:order/set-literal-3` | model-jvm112 | `{:v [:vec [:a :b :c]]}` | `{:v [:vec [:a :b :c]]}` | agree |
+| `:order/set-literal-3` | model-bb | `{:v [:vec [:a :b :c]]}` | `{:v [:vec [:a :b :c]]}` | agree |
+| `:order/set-literal-3` | model-js | `{:v [:vec [:a :b :c]]}` | `{:v [:vec [:a :b :c]]}` | agree |
+| `:order/set-literal-3` | model-nbb | `{:v [:vec [:a :b :c]]}` | `{:v [:vec [:a :b :c]]}` | agree |
 
 ## 3.1 truthiness
 
@@ -389,34 +519,34 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 
 | probe | profile | host claim | model claim | verdict |
 |---|---|---|---|---|
-| `:dyn/binding-basic` | model-jvm112 | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | no claim: a dynamic var (S3) | no-claim |
-| `:dyn/binding-basic` | model-bb | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | no claim: a dynamic var (S3) | no-claim |
-| `:dyn/binding-basic` | model-js | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | no claim: a dynamic var (S3) | no-claim |
-| `:dyn/binding-basic` | model-nbb | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | no claim: a dynamic var (S3) | no-claim |
-| `:dyn/binding-not-captured` | model-jvm112 | `{:v [:int "1"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/binding-not-captured` | model-bb | `{:v [:int "1"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/binding-not-captured` | model-js | `{:v [:int "1"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/binding-not-captured` | model-nbb | `{:v [:int "1"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/lazy-escapes-binding` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/lazy-escapes-binding` | model-bb | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/lazy-escapes-binding` | model-js | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/lazy-escapes-binding` | model-nbb | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/set-bang-inside-binding` | model-jvm112 | `{:v [:int "3"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/set-bang-inside-binding` | model-bb | `{:v [:int "3"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/set-bang-inside-binding` | model-js | `{:v [:int "3"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/set-bang-inside-binding` | model-nbb | `{:v [:int "3"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/set-bang-root` | model-jvm112 | `{:throws :error}` | no claim: the special form set! | no-claim |
-| `:dyn/set-bang-root` | model-bb | `{:throws :error}` | no claim: the special form set! | no-claim |
-| `:dyn/set-bang-root` | model-js | `{:v [:int "5"]}` | no claim: the special form set! | no-claim |
-| `:dyn/set-bang-root` | model-nbb | `{:v [:int "5"]}` | no claim: the special form set! | no-claim |
-| `:dyn/binding-non-dynamic` | model-jvm112 | `{:throws :error}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/binding-non-dynamic` | model-bb | `{:throws :error}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/binding-non-dynamic` | model-js | `{:v [:int "2"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/binding-non-dynamic` | model-nbb | `{:throws :error}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/with-redefs` | model-jvm112 | `{:v [:vec [[:int "9"] [:int "1"]]]}` | no claim: the macro with-redefs (state, laziness or interop) | no-claim |
-| `:dyn/with-redefs` | model-bb | `{:v [:vec [[:int "9"] [:int "1"]]]}` | no claim: the macro with-redefs (state, laziness or interop) | no-claim |
-| `:dyn/with-redefs` | model-js | `{:v [:vec [[:int "9"] [:int "1"]]]}` | no claim: the macro with-redefs (state, laziness or interop) | no-claim |
-| `:dyn/with-redefs` | model-nbb | `{:v [:vec [[:int "9"] [:int "1"]]]}` | no claim: the macro with-redefs (state, laziness or interop) | no-claim |
+| `:dyn/binding-basic` | model-jvm112 | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | agree |
+| `:dyn/binding-basic` | model-bb | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | agree |
+| `:dyn/binding-basic` | model-js | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | agree |
+| `:dyn/binding-basic` | model-nbb | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"] [:int "2"]]] [:int "1"]]]}` | agree |
+| `:dyn/binding-not-captured` | model-jvm112 | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:dyn/binding-not-captured` | model-bb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:dyn/binding-not-captured` | model-js | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:dyn/binding-not-captured` | model-nbb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:dyn/lazy-escapes-binding` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:dyn/lazy-escapes-binding` | model-bb | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:dyn/lazy-escapes-binding` | model-js | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:dyn/lazy-escapes-binding` | model-nbb | `{:v [:vec [[:int "1"] [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:dyn/set-bang-inside-binding` | model-jvm112 | `{:v [:int "3"]}` | `{:v [:int "3"]}` | agree |
+| `:dyn/set-bang-inside-binding` | model-bb | `{:v [:int "3"]}` | `{:v [:int "3"]}` | agree |
+| `:dyn/set-bang-inside-binding` | model-js | `{:v [:int "3"]}` | `{:v [:int "3"]}` | agree |
+| `:dyn/set-bang-inside-binding` | model-nbb | `{:v [:int "3"]}` | `{:v [:int "3"]}` | agree |
+| `:dyn/set-bang-root` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:dyn/set-bang-root` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:dyn/set-bang-root` | model-js | `{:v [:int "5"]}` | `{:v [:int "5"]}` | agree |
+| `:dyn/set-bang-root` | model-nbb | `{:v [:int "5"]}` | `{:v [:int "5"]}` | agree |
+| `:dyn/binding-non-dynamic` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:dyn/binding-non-dynamic` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:dyn/binding-non-dynamic` | model-js | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:dyn/binding-non-dynamic` | model-nbb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:dyn/with-redefs` | model-jvm112 | `{:v [:vec [[:int "9"] [:int "1"]]]}` | `{:v [:vec [[:int "9"] [:int "1"]]]}` | agree |
+| `:dyn/with-redefs` | model-bb | `{:v [:vec [[:int "9"] [:int "1"]]]}` | `{:v [:vec [[:int "9"] [:int "1"]]]}` | agree |
+| `:dyn/with-redefs` | model-js | `{:v [:vec [[:int "9"] [:int "1"]]]}` | `{:v [:vec [[:int "9"] [:int "1"]]]}` | agree |
+| `:dyn/with-redefs` | model-nbb | `{:v [:vec [[:int "9"] [:int "1"]]]}` | `{:v [:vec [[:int "9"] [:int "1"]]]}` | agree |
 | `:dyn/late-binding-1` | model-jvm112 | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
 | `:dyn/late-binding-1` | model-bb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
 | `:dyn/late-binding-1` | model-js | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
@@ -429,10 +559,10 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 | `:dyn/unbound-var` | model-bb | `{:v [:unbound]}` | no claim: the model makes no claim | no-claim |
 | `:dyn/unbound-var` | model-js | `{:v nil}` | no claim: the model makes no claim | no-claim |
 | `:dyn/unbound-var` | model-nbb | `{:v [:unbound]}` | no claim: the model makes no claim | no-claim |
-| `:dyn/bound-fn` | model-jvm112 | `{:v [:int "2"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/bound-fn` | model-bb | `{:v [:int "2"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/bound-fn` | model-js | `{:throws :error}` | no claim: the macro binding (state, laziness or interop) | no-claim |
-| `:dyn/bound-fn` | model-nbb | `{:v [:int "2"]}` | no claim: the macro binding (state, laziness or interop) | no-claim |
+| `:dyn/bound-fn` | model-jvm112 | `{:v [:int "2"]}` | no claim: clojure.core/bound-fn* is not in the prelude | no-claim |
+| `:dyn/bound-fn` | model-bb | `{:v [:int "2"]}` | no claim: clojure.core/bound-fn* is not in the prelude | no-claim |
+| `:dyn/bound-fn` | model-js | `{:throws :error}` | no claim: clojure.core/bound-fn* is not in the prelude | no-claim |
+| `:dyn/bound-fn` | model-nbb | `{:v [:int "2"]}` | no claim: clojure.core/bound-fn* is not in the prelude | no-claim |
 | `:dyn/var-meta-dynamic` | model-jvm112 | `{:v true}` | no claim: clojure.core/meta is not in the prelude | no-claim |
 | `:dyn/var-meta-dynamic` | model-bb | `{:v true}` | no claim: clojure.core/meta is not in the prelude | no-claim |
 | `:dyn/var-meta-dynamic` | model-js | `{:v true}` | no claim: clojure.core/meta is not in the prelude | no-claim |
@@ -462,10 +592,10 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 | `:macro/expand-cond` | model-bb | `{:v "(if a b (clojure.core/cond :else c))"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
 | `:macro/expand-cond` | model-js | `{:v "(if a b (clojure.core/cond :else c))"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
 | `:macro/expand-cond` | model-nbb | `{:v "(if a b (clojure.core/cond :else c))"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
-| `:macro/threading` | model-jvm112 | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | no claim: clojure.core/map is not in the prelude | no-claim |
-| `:macro/threading` | model-bb | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | no claim: clojure.core/map is not in the prelude | no-claim |
-| `:macro/threading` | model-js | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | no claim: clojure.core/map is not in the prelude | no-claim |
-| `:macro/threading` | model-nbb | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | no claim: clojure.core/map is not in the prelude | no-claim |
+| `:macro/threading` | model-jvm112 | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | agree |
+| `:macro/threading` | model-bb | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | agree |
+| `:macro/threading` | model-js | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | agree |
+| `:macro/threading` | model-nbb | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | `{:v [:vec [[:int "4"] [:int "5"] [:int "2"] [:int "6"] [:int "2"]]]}` | agree |
 | `:macro/when-let-if-let` | model-jvm112 | `{:v [:vec [[:int "1"] :none [:vec [false]] :none]]}` | `{:v [:vec [[:int "1"] :none [:vec [false]] :none]]}` | agree |
 | `:macro/when-let-if-let` | model-bb | `{:v [:vec [[:int "1"] :none [:vec [false]] :none]]}` | `{:v [:vec [[:int "1"] :none [:vec [false]] :none]]}` | agree |
 | `:macro/when-let-if-let` | model-js | `{:v [:vec [[:int "1"] :none [:vec [false]] :none]]}` | `{:v [:vec [[:int "1"] :none [:vec [false]] :none]]}` | agree |
@@ -478,10 +608,10 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 | `:macro/dotimes` | model-bb | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | no claim: the macro dotimes (state, laziness or interop) | no-claim |
 | `:macro/dotimes` | model-js | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | no claim: the macro dotimes (state, laziness or interop) | no-claim |
 | `:macro/dotimes` | model-nbb | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | no claim: the macro dotimes (state, laziness or interop) | no-claim |
-| `:macro/while` | model-jvm112 | `{:v [:int "5"]}` | no claim: the model makes no claim | no-claim |
-| `:macro/while` | model-bb | `{:v [:int "5"]}` | no claim: the model makes no claim | no-claim |
-| `:macro/while` | model-js | `{:v [:int "5"]}` | no claim: the model makes no claim | no-claim |
-| `:macro/while` | model-nbb | `{:v [:int "5"]}` | no claim: the model makes no claim | no-claim |
+| `:macro/while` | model-jvm112 | `{:v [:int "5"]}` | `{:v [:int "5"]}` | agree |
+| `:macro/while` | model-bb | `{:v [:int "5"]}` | `{:v [:int "5"]}` | agree |
+| `:macro/while` | model-js | `{:v [:int "5"]}` | `{:v [:int "5"]}` | agree |
+| `:macro/while` | model-nbb | `{:v [:int "5"]}` | `{:v [:int "5"]}` | agree |
 | `:macro/syntax-quote` | model-jvm112 | `{:v [:list [clojure.core/seq [:list [clojure.core/concat [:list [clojure.core/list [:list …` | `{:v [:list [clojure.core/seq [:list [clojure.core/concat [:list [clojure.core/list [:list …` | agree |
 | `:macro/syntax-quote` | model-bb | `{:v [:list [clojure.core/sequence [:list [clojure.core/seq [:seq [clojure.core/concat [:li…` | no claim: syntax-quote, expanded by the 1.12 reader, not this host's | no-claim |
 | `:macro/syntax-quote` | model-js | `{:v [:list [clojure.core/sequence [:list [clojure.core/seq [:list [clojure.core/concat [:l…` | no claim: syntax-quote, expanded by the 1.12 reader, not this host's | no-claim |
@@ -718,3 +848,1419 @@ clj-1.12, model-bb ↔ bb, model-js ↔ cljs, model-nbb ↔ nbb; fixed oracle (S
 | `:ev/catch-arity-exception` | model-bb | `{:v :arity}` | `{:v :arity}` | agree |
 | `:ev/catch-arity-exception` | model-js | `{:v nil}` | no claim: the model makes no claim | no-claim |
 | `:ev/catch-arity-exception` | model-nbb | `{:v nil}` | no claim: the model makes no claim | no-claim |
+
+## 7.3 vars, binding and redefinition
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:ev/def-in-fn-bound-later` | model-jvm112 | `{:v [:vec [false true]]}` | `{:v [:vec [false true]]}` | agree |
+| `:ev/def-in-fn-bound-later` | model-bb | `{:v [:vec [false true]]}` | `{:v [:vec [false true]]}` | agree |
+| `:ev/def-in-fn-bound-later` | model-js | `{:throws :error}` | no claim: clojure.core/bound? is not in cljs.core | no-claim |
+| `:ev/def-in-fn-bound-later` | model-nbb | `{:v [:vec [false true]]}` | `{:v [:vec [false true]]}` | agree |
+| `:ev/redefine-callee-in-activation` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-in-activation` | model-bb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-in-activation` | model-js | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-in-activation` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-via-caller` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-via-caller` | model-bb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-via-caller` | model-js | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/redefine-callee-via-caller` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "1"] [:int "2"]]]}` | agree |
+| `:ev/binding-throw-through` | model-jvm112 | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:ev/binding-throw-through` | model-bb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:ev/binding-throw-through` | model-js | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:ev/binding-throw-through` | model-nbb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:ev/binding-nested-same-var` | model-jvm112 | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | agree |
+| `:ev/binding-nested-same-var` | model-bb | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | agree |
+| `:ev/binding-nested-same-var` | model-js | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | agree |
+| `:ev/binding-nested-same-var` | model-nbb | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | `{:v [:vec [[:int "2"] [:int "3"] [:int "2"]]]}` | agree |
+| `:ev/set-after-inner-binding` | model-jvm112 | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:ev/set-after-inner-binding` | model-bb | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:ev/set-after-inner-binding` | model-js | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:ev/set-after-inner-binding` | model-nbb | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:ev/set-returns-value` | model-jvm112 | `{:v [:vec [[:int "5"] [:int "5"]]]}` | `{:v [:vec [[:int "5"] [:int "5"]]]}` | agree |
+| `:ev/set-returns-value` | model-bb | `{:v [:vec [[:int "5"] [:int "5"]]]}` | `{:v [:vec [[:int "5"] [:int "5"]]]}` | agree |
+| `:ev/set-returns-value` | model-js | `{:v [:vec [[:int "5"] [:int "5"]]]}` | `{:v [:vec [[:int "5"] [:int "5"]]]}` | agree |
+| `:ev/set-returns-value` | model-nbb | `{:v [:vec [[:int "5"] [:int "5"]]]}` | `{:v [:vec [[:int "5"] [:int "5"]]]}` | agree |
+| `:ev/binding-in-loop` | model-jvm112 | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | agree |
+| `:ev/binding-in-loop` | model-bb | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | agree |
+| `:ev/binding-in-loop` | model-js | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | agree |
+| `:ev/binding-in-loop` | model-nbb | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | `{:v [:vec [[:int "0"] [:int "1"] [:int "2"]]]}` | agree |
+| `:ev/with-redefs-restored-after-throw` | model-jvm112 | `{:v [:vec [":redef" :orig]]}` | `{:v [:vec [":redef" :orig]]}` | agree |
+| `:ev/with-redefs-restored-after-throw` | model-bb | `{:v [:vec [":redef" :orig]]}` | `{:v [:vec [":redef" :orig]]}` | agree |
+| `:ev/with-redefs-restored-after-throw` | model-js | `{:v [:vec [":redef" :orig]]}` | `{:v [:vec [":redef" :orig]]}` | agree |
+| `:ev/with-redefs-restored-after-throw` | model-nbb | `{:v [:vec [":redef" :orig]]}` | `{:v [:vec [":redef" :orig]]}` | agree |
+| `:ev/with-redefs-value` | model-jvm112 | `{:v [:vec [:redef :orig]]}` | `{:v [:vec [:redef :orig]]}` | agree |
+| `:ev/with-redefs-value` | model-bb | `{:v [:vec [:redef :orig]]}` | `{:v [:vec [:redef :orig]]}` | agree |
+| `:ev/with-redefs-value` | model-js | `{:v [:vec [:redef :orig]]}` | `{:v [:vec [:redef :orig]]}` | agree |
+| `:ev/with-redefs-value` | model-nbb | `{:v [:vec [:redef :orig]]}` | `{:v [:vec [:redef :orig]]}` | agree |
+| `:ev/alter-var-root` | model-jvm112 | `{:v [:vec [[:int "11"] [:int "11"]]]}` | `{:v [:vec [[:int "11"] [:int "11"]]]}` | agree |
+| `:ev/alter-var-root` | model-bb | `{:v [:vec [[:int "11"] [:int "11"]]]}` | `{:v [:vec [[:int "11"] [:int "11"]]]}` | agree |
+| `:ev/alter-var-root` | model-js | `{:throws :error}` | no claim: clojure.core/alter-var-root is not in cljs.core | no-claim |
+| `:ev/alter-var-root` | model-nbb | `{:v [:vec [[:int "11"] [:int "11"]]]}` | no claim: the model makes no claim | no-claim |
+| `:ev/alter-var-root-in-binding` | model-jvm112 | `{:v [:vec [[:int "2"] [:int "7"]]]}` | `{:v [:vec [[:int "2"] [:int "7"]]]}` | agree |
+| `:ev/alter-var-root-in-binding` | model-bb | `{:v [:vec [[:int "2"] [:int "7"]]]}` | `{:v [:vec [[:int "2"] [:int "7"]]]}` | agree |
+| `:ev/alter-var-root-in-binding` | model-js | `{:throws :error}` | no claim: clojure.core/alter-var-root is not in cljs.core | no-claim |
+| `:ev/alter-var-root-in-binding` | model-nbb | `{:v [:vec [[:int "2"] [:int "7"]]]}` | no claim: the model makes no claim | no-claim |
+
+## 7.3 hash-order consistency
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:ev/hord-same-seq-twice` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-same-seq-twice` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-same-seq-twice` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-same-seq-twice` | model-nbb | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-equal-maps-built-apart` | model-jvm112 | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-maps-built-apart` | model-bb | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-maps-built-apart` | model-js | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-maps-built-apart` | model-nbb | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-sets-built-apart` | model-jvm112 | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-sets-built-apart` | model-bb | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-sets-built-apart` | model-js | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-equal-sets-built-apart` | model-nbb | `{:v [:vec [true true]]}` | `{:v [:vec [true true]]}` | agree (oracle search, 2 runs) |
+| `:ev/hord-keys-vals-align` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-keys-vals-align` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-keys-vals-align` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:ev/hord-keys-vals-align` | model-nbb | `{:v true}` | `{:v true}` | agree |
+
+## review: primitive type hints
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/hint-double-param` | model-jvm112 | `{:v [:double "1.0"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-double-param` | model-bb | `{:v [:int "1"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-double-param` | model-js | `{:v [:int "1"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-double-param` | model-nbb | `{:v [:int "1"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-double` | model-jvm112 | `{:v [:int "1"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-double` | model-bb | `{:v [:double "1.5"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-double` | model-js | `{:v :not-compiled}` | `{:v :not-compiled}` | agree |
+| `:rev/hint-long-param-double` | model-nbb | `{:v :not-compiled}` | `{:v :not-compiled}` | agree |
+| `:rev/hint-long-param-char` | model-jvm112 | `{:throws :error}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-char` | model-bb | `{:v [:char "a"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-char` | model-js | `{:v :not-compiled}` | `{:v :not-compiled}` | agree |
+| `:rev/hint-long-param-char` | model-nbb | `{:v :not-compiled}` | `{:v :not-compiled}` | agree |
+| `:rev/hint-long-param-string` | model-jvm112 | `{:throws :error}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-string` | model-bb | `{:v "a"}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-string` | model-js | `{:v "a"}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-long-param-string` | model-nbb | `{:v "a"}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-return-long` | model-jvm112 | `{:v [:int "1"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-return-long` | model-bb | `{:v [:double "1.5"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-return-long` | model-js | `{:v :not-compiled}` | `{:v :not-compiled}` | agree |
+| `:rev/hint-return-long` | model-nbb | `{:v :not-compiled}` | `{:v :not-compiled}` | agree |
+| `:rev/hint-defn-double` | model-jvm112 | `{:v [:double "2.0"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-defn-double` | model-bb | `{:v [:int "2"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-defn-double` | model-js | `{:v [:int "2"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-defn-double` | model-nbb | `{:v [:int "2"]}` | no claim: a primitive type hint (outside the fragment) | no-claim |
+| `:rev/hint-object-tag` | model-jvm112 | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:rev/hint-object-tag` | model-bb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:rev/hint-object-tag` | model-js | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+| `:rev/hint-object-tag` | model-nbb | `{:v [:int "1"]}` | `{:v [:int "1"]}` | agree |
+
+## review: ^:const
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/const-redef` | model-jvm112 | `{:v [:int "1"]}` | no claim: a ^:const def (outside the fragment) | no-claim |
+| `:rev/const-redef` | model-bb | `{:v [:int "1"]}` | no claim: a ^:const def (outside the fragment) | no-claim |
+| `:rev/const-redef` | model-js | `{:rejected true}` | no claim: a ^:const def (outside the fragment) | no-claim |
+| `:rev/const-redef` | model-nbb | `{:v [:int "1"]}` | no claim: a ^:const def (outside the fragment) | no-claim |
+
+## review: evaluated metadata
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/vector-meta-throws` | model-jvm112 | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/vector-meta-throws` | model-bb | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/vector-meta-throws` | model-js | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/vector-meta-throws` | model-nbb | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/fn-meta-throws` | model-jvm112 | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/fn-meta-throws` | model-bb | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/fn-meta-throws` | model-js | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/fn-meta-throws` | model-nbb | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/def-meta-throws` | model-jvm112 | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/def-meta-throws` | model-bb | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/def-meta-throws` | model-js | `{:v [:int "1"]}` | no claim: no claim: metadata with a computed value (outside the fragment) | no-claim |
+| `:rev/def-meta-throws` | model-nbb | `{:throws :ex-info, :msg "meta", :data [:map []]}` | no claim: no claim: metadata with a computed value (outside the fragment) | no-claim |
+
+## review: throw nil
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/throw-nil-cce` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:rev/throw-nil-cce` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:rev/throw-nil-cce` | model-js | `{:v :caught}` | `{:v :caught}` | agree |
+| `:rev/throw-nil-cce` | model-nbb | `{:v :caught}` | `{:v :caught}` | agree |
+| `:rev/throw-nil-exception` | model-jvm112 | `{:v :caught}` | `{:v :caught}` | agree |
+| `:rev/throw-nil-exception` | model-bb | `{:v :caught}` | `{:v :caught}` | agree |
+| `:rev/throw-nil-exception` | model-js | `{:v :caught}` | `{:v :caught}` | agree |
+| `:rev/throw-nil-exception` | model-nbb | `{:v :caught}` | `{:v :caught}` | agree |
+
+## review: indices outside int range
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/get-vec-2p32` | model-jvm112 | `{:v [:int "1"]}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-2p32` | model-bb | `{:v [:int "1"]}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-2p32` | model-js | `{:v nil}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-2p32` | model-nbb | `{:v nil}` | no claim: the model makes no claim | no-claim |
+| `:rev/invoke-vec-2p32` | model-jvm112 | `{:v [:int "1"]}` | no claim: the model makes no claim | no-claim |
+| `:rev/invoke-vec-2p32` | model-bb | `{:v [:int "1"]}` | no claim: the model makes no claim | no-claim |
+| `:rev/invoke-vec-2p32` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/invoke-vec-2p32` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/assoc-vec-2p32` | model-jvm112 | `{:v [:vec [:x [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
+| `:rev/assoc-vec-2p32` | model-bb | `{:v [:vec [:x [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
+| `:rev/assoc-vec-2p32` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/assoc-vec-2p32` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/nth3-vec-2p32` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/nth3-vec-2p32` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/nth3-vec-2p32` | model-js | `{:v :d}` | no claim: the model makes no claim | no-claim |
+| `:rev/nth3-vec-2p32` | model-nbb | `{:v :d}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-neg` | model-jvm112 | `{:v :b}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-neg` | model-bb | `{:v :b}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-neg` | model-js | `{:v nil}` | no claim: the model makes no claim | no-claim |
+| `:rev/get-vec-neg` | model-nbb | `{:v nil}` | no claim: the model makes no claim | no-claim |
+| `:rev/get3-vec-2p32` | model-jvm112 | `{:v [:int "2"]}` | no claim: the model makes no claim | no-claim |
+| `:rev/get3-vec-2p32` | model-bb | `{:v [:int "2"]}` | no claim: the model makes no claim | no-claim |
+| `:rev/get3-vec-2p32` | model-js | `{:v :d}` | no claim: the model makes no claim | no-claim |
+| `:rev/get3-vec-2p32` | model-nbb | `{:v :d}` | no claim: the model makes no claim | no-claim |
+
+## review: rest parameter via apply
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/apply-rest-list` | model-jvm112 | `{:v [:list [[:int "1"] [:int "2"]]]}` | `{:v [:list [[:int "1"] [:int "2"]]]}` | agree |
+| `:rev/apply-rest-list` | model-bb | `{:v [:list [[:int "1"] [:int "2"]]]}` | `{:v [:list [[:int "1"] [:int "2"]]]}` | agree |
+| `:rev/apply-rest-list` | model-js | `{:v [:list [[:int "1"] [:int "2"]]]}` | `{:v [:list [[:int "1"] [:int "2"]]]}` | agree |
+| `:rev/apply-rest-list` | model-nbb | `{:v [:list [[:int "1"] [:int "2"]]]}` | `{:v [:list [[:int "1"] [:int "2"]]]}` | agree |
+| `:rev/apply-rest-list?` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-list?` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-list?` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-list?` | model-nbb | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-tail-list?` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-tail-list?` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-tail-list?` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-tail-list?` | model-nbb | `{:v true}` | `{:v true}` | agree |
+| `:rev/apply-rest-vector-list?` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:rev/apply-rest-vector-list?` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:rev/apply-rest-vector-list?` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:rev/apply-rest-vector-list?` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:rev/call-rest-list?` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:rev/call-rest-list?` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:rev/call-rest-list?` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:rev/call-rest-list?` | model-nbb | `{:v false}` | `{:v false}` | agree |
+
+## review: keys, vals, map entries on non-maps
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/keys-of-pairs` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-pairs` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-pairs` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-pairs` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/vals-of-pairs` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/vals-of-pairs` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/vals-of-pairs` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/vals-of-pairs` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-entries` | model-jvm112 | `{:v [:vec [:a]]}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-entries` | model-bb | `{:v [:vec [:a]]}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-entries` | model-js | `{:v [:vec [:a]]}` | no claim: the model makes no claim | no-claim |
+| `:rev/keys-of-entries` | model-nbb | `{:v [:vec [:a]]}` | no claim: the model makes no claim | no-claim |
+| `:rev/key-of-vector` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:rev/key-of-vector` | model-bb | `{:throws :error}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:rev/key-of-vector` | model-js | `{:throws :error}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:rev/key-of-vector` | model-nbb | `{:throws :error}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:rev/map-entry?-of-first` | model-jvm112 | `{:v [:vec [true false]]}` | no claim: clojure.core/map-entry? is not in the prelude | no-claim |
+| `:rev/map-entry?-of-first` | model-bb | `{:v [:vec [true false]]}` | no claim: clojure.core/map-entry? is not in the prelude | no-claim |
+| `:rev/map-entry?-of-first` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/map-entry? is not in the prelude | no-claim |
+| `:rev/map-entry?-of-first` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/map-entry? is not in the prelude | no-claim |
+
+## review: dynamic vars and binding
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/redef-clears-dynamic` | model-jvm112 | `{:throws :error}` | no claim: a def that drops ^:dynamic | no-claim |
+| `:rev/redef-clears-dynamic` | model-bb | `{:v [:int "3"]}` | no claim: a def that drops ^:dynamic | no-claim |
+| `:rev/redef-clears-dynamic` | model-js | `{:v [:int "3"]}` | no claim: a def that drops ^:dynamic | no-claim |
+| `:rev/redef-clears-dynamic` | model-nbb | `{:throws :error}` | no claim: a def that drops ^:dynamic | no-claim |
+| `:rev/binding-duplicate-var` | model-jvm112 | `{:v [:vec [[:int "2"] [:int "0"]]]}` | `{:v [:vec [[:int "2"] [:int "0"]]]}` | agree |
+| `:rev/binding-duplicate-var` | model-bb | `{:v [:vec [[:int "2"] [:int "0"]]]}` | `{:v [:vec [[:int "2"] [:int "0"]]]}` | agree |
+| `:rev/binding-duplicate-var` | model-js | `{:v [:vec [[:int "2"] [:int "0"]]]}` | `{:v [:vec [[:int "2"] [:int "0"]]]}` | agree |
+| `:rev/binding-duplicate-var` | model-nbb | `{:v [:vec [[:int "2"] [:int "0"]]]}` | `{:v [:vec [[:int "2"] [:int "0"]]]}` | agree |
+| `:rev/binding-parallel` | model-jvm112 | `{:v [:vec [[:int "10"] [:int "1"]]]}` | `{:v [:vec [[:int "10"] [:int "1"]]]}` | agree |
+| `:rev/binding-parallel` | model-bb | `{:v [:vec [[:int "10"] [:int "1"]]]}` | `{:v [:vec [[:int "10"] [:int "1"]]]}` | agree |
+| `:rev/binding-parallel` | model-js | `{:v [:vec [[:int "10"] [:int "1"]]]}` | `{:v [:vec [[:int "10"] [:int "1"]]]}` | agree |
+| `:rev/binding-parallel` | model-nbb | `{:v [:vec [[:int "10"] [:int "1"]]]}` | `{:v [:vec [[:int "10"] [:int "1"]]]}` | agree |
+
+## review: laziness and late binding
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rev/lazy-sees-redefinition` | model-jvm112 | `{:v [:vec [[:int "10"] [:int "20"]]]}` | no claim: clojure.core/constantly is not in the prelude | no-claim |
+| `:rev/lazy-sees-redefinition` | model-bb | `{:v [:vec [[:int "10"] [:int "20"]]]}` | no claim: clojure.core/constantly is not in the prelude | no-claim |
+| `:rev/lazy-sees-redefinition` | model-js | `{:throws :error}` | no claim: clojure.core/alter-var-root is not in cljs.core | no-claim |
+| `:rev/lazy-sees-redefinition` | model-nbb | `{:v [:vec [[:int "10"] [:int "20"]]]}` | no claim: clojure.core/constantly is not in the prelude | no-claim |
+
+## 3.2 = on collections
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:eq/vec-list` | model-jvm112 | `{:v [:vec [true true true true false false]]}` | `{:v [:vec [true true true true false false]]}` | agree |
+| `:eq/vec-list` | model-bb | `{:v [:vec [true true true true false false]]}` | `{:v [:vec [true true true true false false]]}` | agree |
+| `:eq/vec-list` | model-js | `{:v [:vec [true true true true false false]]}` | `{:v [:vec [true true true true false false]]}` | agree |
+| `:eq/vec-list` | model-nbb | `{:v [:vec [true true true true false false]]}` | `{:v [:vec [true true true true false false]]}` | agree |
+| `:eq/vec-set-map` | model-jvm112 | `{:v [:vec [false false false false true]]}` | `{:v [:vec [false false false false true]]}` | agree |
+| `:eq/vec-set-map` | model-bb | `{:v [:vec [false false false false true]]}` | `{:v [:vec [false false false false true]]}` | agree |
+| `:eq/vec-set-map` | model-js | `{:v [:vec [false false false false true]]}` | `{:v [:vec [false false false false true]]}` | agree |
+| `:eq/vec-set-map` | model-nbb | `{:v [:vec [false false false false true]]}` | `{:v [:vec [false false false false true]]}` | agree |
+| `:eq/map-order-free` | model-jvm112 | `{:v [:vec [true true true]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:eq/map-order-free` | model-bb | `{:v [:vec [true true true]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:eq/map-order-free` | model-js | `{:v [:vec [true true true]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:eq/map-order-free` | model-nbb | `{:v [:vec [true true true]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:eq/set-sorted` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/sorted-set is not in the prelude | no-claim |
+| `:eq/set-sorted` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/sorted-set is not in the prelude | no-claim |
+| `:eq/set-sorted` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/sorted-set is not in the prelude | no-claim |
+| `:eq/set-sorted` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/sorted-set is not in the prelude | no-claim |
+| `:eq/map-entry-vector` | model-jvm112 | `{:v [:vec [true true :a [:int "1"]]]}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:eq/map-entry-vector` | model-bb | `{:v [:vec [true true :a [:int "1"]]]}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:eq/map-entry-vector` | model-js | `{:v [:vec [true true :a [:int "1"]]]}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:eq/map-entry-vector` | model-nbb | `{:v [:vec [true true :a [:int "1"]]]}` | no claim: clojure.core/key is not in the prelude | no-claim |
+| `:eq/nested` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:eq/nested` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:eq/nested` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:eq/nested` | model-nbb | `{:v true}` | `{:v true}` | agree |
+| `:eq/string-vs-seq` | model-jvm112 | `{:v [:vec [false false]]}` | `{:v [:vec [false false]]}` | agree |
+| `:eq/string-vs-seq` | model-bb | `{:v [:vec [false false]]}` | `{:v [:vec [false false]]}` | agree |
+| `:eq/string-vs-seq` | model-js | `{:v [:vec [false false]]}` | no claim: the model makes no claim | no-claim |
+| `:eq/string-vs-seq` | model-nbb | `{:v [:vec [false false]]}` | no claim: the model makes no claim | no-claim |
+| `:eq/keyword-symbol-string` | model-jvm112 | `{:v [:vec [false false false true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:eq/keyword-symbol-string` | model-bb | `{:v [:vec [false false false true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:eq/keyword-symbol-string` | model-js | `{:v [:vec [false false false true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:eq/keyword-symbol-string` | model-nbb | `{:v [:vec [false false false true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:eq/record-vs-map` | model-jvm112 | `{:v [:vec [false false true true true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:eq/record-vs-map` | model-bb | `{:v [:vec [false false true true true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:eq/record-vs-map` | model-js | `{:v [:vec [false false true true true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:eq/record-vs-map` | model-nbb | `{:v [:vec [false false true true true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:eq/fn-identity` | model-jvm112 | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:eq/fn-identity` | model-bb | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:eq/fn-identity` | model-js | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:eq/fn-identity` | model-nbb | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+
+## 3.2 = on numbers
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:eq/long-double` | model-jvm112 | `{:v [:vec [false true false true true]]}` | no claim: the model makes no claim | no-claim |
+| `:eq/long-double` | model-bb | `{:v [:vec [false true false true true]]}` | no claim: the model makes no claim | no-claim |
+| `:eq/long-double` | model-js | `{:v [:vec [true true true true true]]}` | no claim: a double on the js tower | no-claim |
+| `:eq/long-double` | model-nbb | `{:v [:vec [true true true true true]]}` | no claim: a double on the js tower | no-claim |
+| `:eq/long-bigint` | model-jvm112 | `{:v [:vec [true true false]]}` | no claim: a BigInt in long range | no-claim |
+| `:eq/long-bigint` | model-bb | `{:v [:vec [true true false]]}` | no claim: a BigInt in long range | no-claim |
+| `:eq/long-bigint` | model-js | `{:v [:vec [true true true]]}` | no claim: a BigInt in long range | no-claim |
+| `:eq/long-bigint` | model-nbb | `{:v [:vec [true true true]]}` | no claim: a BigInt in long range | no-claim |
+| `:eq/ratio-double` | model-jvm112 | `{:v [:vec [false true true]]}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:eq/ratio-double` | model-bb | `{:v [:vec [false true true]]}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:eq/ratio-double` | model-js | `{:rejected true}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:eq/ratio-double` | model-nbb | `{:v [:vec [true true true]]}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:eq/decimal` | model-jvm112 | `{:v [:vec [false true true true]]}` | no claim: a constant of type java.math.BigDecimal | no-claim |
+| `:eq/decimal` | model-bb | `{:v [:vec [false true true true]]}` | no claim: a constant of type java.math.BigDecimal | no-claim |
+| `:eq/decimal` | model-js | `{:v [:vec [true true true true]]}` | no claim: a constant of type java.math.BigDecimal | no-claim |
+| `:eq/decimal` | model-nbb | `{:v [:vec [true true true true]]}` | no claim: a constant of type java.math.BigDecimal | no-claim |
+| `:eq/in-collections` | model-jvm112 | `{:v [:vec [false false false false nil nil true]]}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:eq/in-collections` | model-bb | `{:v [:vec [false false false false nil nil true]]}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:eq/in-collections` | model-js | `{:v [:vec [true true true true :a :a true]]}` | no claim: a double on the js tower | no-claim |
+| `:eq/in-collections` | model-nbb | `{:v [:vec [true true true true :a :a true]]}` | no claim: a double on the js tower | no-claim |
+| `:eq/distinct-mixed` | model-jvm112 | `{:v [:seq [[:int "1"] [:double "1.0"] [:int "2"]]]}` | no claim: clojure.core/distinct is not in the prelude | no-claim |
+| `:eq/distinct-mixed` | model-bb | `{:v [:seq [[:int "1"] [:double "1.0"] [:int "2"]]]}` | no claim: clojure.core/distinct is not in the prelude | no-claim |
+| `:eq/distinct-mixed` | model-js | `{:v [:seq [[:int "1"] [:int "2"]]]}` | no claim: clojure.core/distinct is not in the prelude | no-claim |
+| `:eq/distinct-mixed` | model-nbb | `{:v [:seq [[:int "1"] [:int "2"]]]}` | no claim: clojure.core/distinct is not in the prelude | no-claim |
+| `:eq/frequencies-mixed` | model-jvm112 | `{:v [:map [[[:double "1.0"] [:int "1"]] [[:int "1"] [:int "2"]]]]}` | no claim: clojure.core/frequencies is not in the prelude | no-claim |
+| `:eq/frequencies-mixed` | model-bb | `{:v [:map [[[:double "1.0"] [:int "1"]] [[:int "1"] [:int "2"]]]]}` | no claim: clojure.core/frequencies is not in the prelude | no-claim |
+| `:eq/frequencies-mixed` | model-js | `{:v [:map [[[:int "1"] [:int "3"]]]]}` | no claim: clojure.core/frequencies is not in the prelude | no-claim |
+| `:eq/frequencies-mixed` | model-nbb | `{:v [:map [[[:int "1"] [:int "3"]]]]}` | no claim: clojure.core/frequencies is not in the prelude | no-claim |
+
+## 3.2 NaN
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:nan/literal` | model-jvm112 | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:nan/literal` | model-bb | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:nan/literal` | model-js | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/literal` | model-nbb | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/same-local-primitive` | model-jvm112 | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:nan/same-local-primitive` | model-bb | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:nan/same-local-primitive` | model-js | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/same-local-primitive` | model-nbb | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/same-local-boxed` | model-jvm112 | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:nan/same-local-boxed` | model-bb | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:nan/same-local-boxed` | model-js | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/same-local-boxed` | model-nbb | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/numeric-eq` | model-jvm112 | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:nan/numeric-eq` | model-bb | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:nan/numeric-eq` | model-js | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/numeric-eq` | model-nbb | `{:v false}` | no claim: a double on the js tower | no-claim |
+| `:nan/in-collections` | model-jvm112 | `{:v [:vec [true true nil true]]}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:nan/in-collections` | model-bb | `{:v [:vec [true true nil true]]}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:nan/in-collections` | model-js | `{:v [:vec [false false nil false]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/in-collections` | model-nbb | `{:v [:vec [false false nil false]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/fresh-collections` | model-jvm112 | `{:v [:vec [false [:int "2"] [:int "2"]]]}` | no claim: a name outside the modelled namespaces: Math/sqrt | no-claim |
+| `:nan/fresh-collections` | model-bb | `{:v [:vec [false [:int "2"] [:int "2"]]]}` | no claim: a name outside the modelled namespaces: Math/sqrt | no-claim |
+| `:nan/fresh-collections` | model-js | `{:v [:vec [false [:int "2"] [:int "2"]]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/fresh-collections` | model-nbb | `{:v [:vec [false [:int "2"] [:int "2"]]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/identical` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: the model makes no claim | no-claim |
+| `:nan/identical` | model-bb | `{:v [:vec [false true]]}` | no claim: the model makes no claim | no-claim |
+| `:nan/identical` | model-js | `{:v [:vec [false false]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/identical` | model-nbb | `{:v [:vec [false false]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/compare` | model-jvm112 | `{:v [:vec [false false [:double "##NaN"] [:double "##NaN"] [:double "##NaN"]]]}` | no claim: the inlined clojure.core/max at arity 2 | no-claim |
+| `:nan/compare` | model-bb | `{:v [:vec [false false [:double "##NaN"] [:double "##NaN"] [:double "##NaN"]]]}` | no claim: the inlined clojure.core/max at arity 2 | no-claim |
+| `:nan/compare` | model-js | `{:v [:vec [false false [:double "##NaN"] [:double "##NaN"] [:double "##NaN"]]]}` | no claim: a double on the js tower | no-claim |
+| `:nan/compare` | model-nbb | `{:v [:vec [false false [:double "##NaN"] [:double "##NaN"] [:double "##NaN"]]]}` | no claim: a double on the js tower | no-claim |
+
+## 3.2 identical? on data
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:ident/keywords` | model-jvm112 | `{:v [:vec [true true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:ident/keywords` | model-bb | `{:v [:vec [true true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:ident/keywords` | model-js | `{:v [:vec [false false false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:ident/keywords` | model-nbb | `{:v [:vec [false false false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:ident/symbols` | model-jvm112 | `{:v [:vec [false false]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:ident/symbols` | model-bb | `{:v [:vec [false false]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:ident/symbols` | model-js | `{:v [:vec [false false]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:ident/symbols` | model-nbb | `{:v [:vec [false false]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:ident/small-long` | model-jvm112 | `{:v [:vec [true false false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/small-long` | model-bb | `{:v [:vec [true false false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/small-long` | model-js | `{:v [:vec [true true true]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/small-long` | model-nbb | `{:v [:vec [true true true]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/strings` | model-jvm112 | `{:v [:vec [true false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/strings` | model-bb | `{:v [:vec [false false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/strings` | model-js | `{:v [:vec [true true]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/strings` | model-nbb | `{:v [:vec [true true]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/empty-colls` | model-jvm112 | `{:v [:vec [true true true true false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/empty-colls` | model-bb | `{:v [:vec [true true true true false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/empty-colls` | model-js | `{:v [:vec [true true true true false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/empty-colls` | model-nbb | `{:v [:vec [true false true true false]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/literal-vectors` | model-jvm112 | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:ident/literal-vectors` | model-bb | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:ident/literal-vectors` | model-js | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:ident/literal-vectors` | model-nbb | `{:v false}` | no claim: the model makes no claim | no-claim |
+| `:ident/atom-cas-equal-value` | model-jvm112 | `{:v [:vec [false [:vec [[:int "1"]]]]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/atom-cas-equal-value` | model-bb | `{:v [:vec [false [:vec [[:int "1"]]]]]}` | no claim: the model makes no claim | no-claim |
+| `:ident/atom-cas-equal-value` | model-js | `{:v [:vec [true [:vec [[:int "2"]]]]]}` | `{:v [:vec [true [:vec [[:int "2"]]]]]}` | agree |
+| `:ident/atom-cas-equal-value` | model-nbb | `{:v [:vec [true [:vec [[:int "2"]]]]]}` | `{:v [:vec [true [:vec [[:int "2"]]]]]}` | agree |
+| `:ident/fn` | model-jvm112 | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:ident/fn` | model-bb | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:ident/fn` | model-js | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:ident/fn` | model-nbb | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+
+## 3.2 hash
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:hash/scalars` | model-jvm112 | `{:v [:vec [[:int "0"] [:int "1231"] [:int "1237"] [:int "0"] [:int "1392991556"] [:int "16…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/scalars` | model-bb | `{:v [:vec [[:int "0"] [:int "1231"] [:int "1237"] [:int "0"] [:int "1392991556"] [:int "16…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/scalars` | model-js | `{:v [:vec [[:int "0"] [:int "1231"] [:int "1237"] [:int "0"] [:int "1"] [:int "-1"] [:int …` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/scalars` | model-nbb | `{:v [:vec [[:int "0"] [:int "1231"] [:int "1237"] [:int "0"] [:int "1"] [:int "-1"] [:int …` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/long-big` | model-jvm112 | `{:v [:vec [[:int "-1973637882"] [:int "987256456"] [:int "386683422"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/long-big` | model-bb | `{:v [:vec [[:int "-1973637882"] [:int "987256456"] [:int "386683422"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/long-big` | model-js | `{:v [:vec [[:int "16451"] [:int "2"] [:int "1"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/long-big` | model-nbb | `{:v [:vec [[:int "16451"] [:int "2"] [:int "1"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/double-integral` | model-jvm112 | `{:v [:vec [[:int "1072693248"] [:int "1073741824"] false]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/double-integral` | model-bb | `{:v [:vec [[:int "1072693248"] [:int "1073741824"] false]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/double-integral` | model-js | `{:v [:vec [[:int "1"] [:int "2"] true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/double-integral` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/nan-inf` | model-jvm112 | `{:v [:vec [[:int "2146959360"] [:int "2146435072"] [:int "-1048576"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/nan-inf` | model-bb | `{:v [:vec [[:int "2146959360"] [:int "2146435072"] [:int "-1048576"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/nan-inf` | model-js | `{:v [:vec [[:int "2146959360"] [:int "2146435072"] [:int "-1048576"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/nan-inf` | model-nbb | `{:v [:vec [[:int "2146959360"] [:int "2146435072"] [:int "-1048576"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/bigint-ratio` | model-jvm112 | `{:v [:vec [[:int "1392991556"] true [:int "3"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/bigint-ratio` | model-bb | `{:v [:vec [[:int "1392991556"] true [:int "3"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/bigint-ratio` | model-js | `{:rejected true}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/bigint-ratio` | model-nbb | `{:v [:vec [[:int "1"] true [:int "57407"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/strings` | model-jvm112 | `{:v [:vec [[:int "0"] [:int "1455541201"] [:int "74834163"] [:int "-1934073014"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/strings` | model-bb | `{:v [:vec [[:int "0"] [:int "1455541201"] [:int "74834163"] [:int "-1934073014"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/strings` | model-js | `{:v [:vec [[:int "0"] [:int "1455541201"] [:int "74834163"] [:int "-1934073014"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/strings` | model-nbb | `{:v [:vec [[:int "0"] [:int "1455541201"] [:int "74834163"] [:int "-1934073014"]]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/keywords-symbols` | model-jvm112 | `{:v [:vec [[:int "-2123407586"] [:int "1482224565"] [:int "-482876059"] [:int "-1172211204…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/keywords-symbols` | model-bb | `{:v [:vec [[:int "-2123407586"] [:int "1482224565"] [:int "-482876059"] [:int "-1172211204…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/keywords-symbols` | model-js | `{:v [:vec [[:int "-2123407586"] [:int "1482224565"] [:int "-482876059"] [:int "-1172211204…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/keywords-symbols` | model-nbb | `{:v [:vec [[:int "-2123407586"] [:int "1482224565"] [:int "-482876059"] [:int "-1172211204…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/char` | model-jvm112 | `{:v [:int "97"]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/char` | model-bb | `{:v [:int "97"]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/char` | model-js | `{:v [:int "1455541201"]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/char` | model-nbb | `{:v [:int "1455541201"]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/colls` | model-jvm112 | `{:v [:vec [[:int "-2017569654"] [:int "-2017569654"] [:int "-15128758"] [:int "-15128758"]…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/colls` | model-bb | `{:v [:vec [[:int "-2017569654"] [:int "-2017569654"] [:int "-15128758"] [:int "-15128758"]…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/colls` | model-js | `{:v [:vec [[:int "-2017569654"] [:int "-2017569654"] [:int "-15128758"] [:int "-15128758"]…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/colls` | model-nbb | `{:v [:vec [[:int "-2017569654"] [:int "-2017569654"] [:int "-15128758"] [:int "-15128758"]…` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/seq-vector-consistent` | model-jvm112 | `{:v [:vec [true true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/seq-vector-consistent` | model-bb | `{:v [:vec [true true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/seq-vector-consistent` | model-js | `{:v [:vec [true true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/seq-vector-consistent` | model-nbb | `{:v [:vec [true true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/meta-ignored` | model-jvm112 | `{:v true}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/meta-ignored` | model-bb | `{:v true}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/meta-ignored` | model-js | `{:v true}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/meta-ignored` | model-nbb | `{:v true}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/unordered-coll-fns` | model-jvm112 | `{:v [:vec [[:int "156247261"] [:int "460223544"] [:int "1978132887"]]]}` | no claim: clojure.core/hash-ordered-coll is not in the prelude | no-claim |
+| `:hash/unordered-coll-fns` | model-bb | `{:rejected true}` | no claim: clojure.core/hash-ordered-coll is not in the prelude | no-claim |
+| `:hash/unordered-coll-fns` | model-js | `{:v [:vec [[:int "1185709346"] [:int "-1751407317"] [:int "1978132887"]]]}` | no claim: clojure.core/hash-ordered-coll is not in the prelude | no-claim |
+| `:hash/unordered-coll-fns` | model-nbb | `{:rejected true}` | no claim: clojure.core/hash-ordered-coll is not in the prelude | no-claim |
+| `:hash/murmur-equal` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/murmur-equal` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/murmur-equal` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:hash/murmur-equal` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+
+## 3.2 insertion order of small maps (<= 8 entries)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:order/kw-map-into-8` | model-jvm112 | `{:v [:vec [:k0 :k1 :k2 :k3 :k4 :k5 :k6 :k7]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-8` | model-bb | `{:v [:vec [:k0 :k1 :k2 :k3 :k4 :k5 :k6 :k7]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-8` | model-js | `{:v [:vec [:k0 :k1 :k2 :k3 :k4 :k5 :k6 :k7]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-8` | model-nbb | `{:v [:vec [:k0 :k1 :k2 :k3 :k4 :k5 :k6 :k7]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/int-map-into-8` | model-jvm112 | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | agree |
+| `:order/int-map-into-8` | model-bb | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | agree |
+| `:order/int-map-into-8` | model-js | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | agree |
+| `:order/int-map-into-8` | model-nbb | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | agree |
+| `:order/map-type-small` | model-jvm112 | `{:v true}` | no claim: clojure.core/instance? is not in the prelude | no-claim |
+| `:order/map-type-small` | model-bb | `{:v true}` | no claim: clojure.core/instance? is not in the prelude | no-claim |
+| `:order/map-type-small` | model-js | `{:v true}` | no claim: clojure.core/instance? is not in the prelude | no-claim |
+| `:order/map-type-small` | model-nbb | `{:v true}` | no claim: clojure.core/instance? is not in the prelude | no-claim |
+| `:order/array-map-fn-9` | model-jvm112 | `{:v [:vec [:i :h :g :f :e :d :c :b :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/array-map-fn-9` | model-bb | `{:v [:vec [:i :h :g :f :e :d :c :b :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/array-map-fn-9` | model-js | `{:v [:vec [:i :h :g :f :e :d :c :b :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/array-map-fn-9` | model-nbb | `{:v [:vec [:i :h :g :f :e :d :c :b :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+
+## 3.2 array-map -> hash-map promotion (9-64 keyword keys; Clojure 1.13 alphas)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:order/kw-map-into-9` | model-jvm112 | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-9` | model-bb | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-9` | model-js | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-9` | model-nbb | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-64` | model-jvm112 | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-64` | model-bb | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-64` | model-js | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-64` | model-nbb | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-assoc-9` | model-jvm112 | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-assoc-9` | model-bb | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-assoc-9` | model-js | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-assoc-9` | model-nbb | `{:v [:vec [:k8 :k5 :k7 :k6 :k0 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-9` | model-jvm112 | `{:v [:vec [nil]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-9` | model-bb | `{:v [:vec [nil]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-9` | model-js | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-9` | model-nbb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10` | model-jvm112 | `{:v [:vec [nil]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10` | model-bb | `{:v [:vec [nil]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10` | model-js | `{:v [:vec [:e :g :c :j :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10` | model-nbb | `{:v [:vec [:e :g :c :j :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10-fixed` | model-jvm112 | `{:v [:vec [:e :g :c :j :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10-fixed` | model-bb | `{:v [:vec [:e :g :c :j :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10-fixed` | model-js | `{:v [:vec [:e :g :c :j :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-zipmap-10-fixed` | model-nbb | `{:v [:vec [:e :g :c :j :h :b :d :f :i :a]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/kw-map-literal-9` | model-jvm112 | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-9` | model-bb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-9` | model-js | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-9` | model-nbb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-12` | model-jvm112 | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-12` | model-bb | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-12` | model-js | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/kw-map-literal-12` | model-nbb | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | `{:v [:vec [:e :l :k :g :c :j :h :b :d :f :i :a]]}` | agree |
+| `:order/array-map-fn-9-assoc` | model-jvm112 | `{:v [:vec [:e :z :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/array-map-fn-9-assoc` | model-bb | `{:v [:vec [:e :z :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/array-map-fn-9-assoc` | model-js | `{:v [:vec [:e :z :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/array-map-fn-9-assoc` | model-nbb | `{:v [:vec [:e :z :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/array-map is not in the prelude | no-claim |
+| `:order/kw-map-64-then-string` | model-jvm112 | `{:v [:vec ["s" :k19 :k8 :k11 :k18 :k5 :k12 :k7 :k13 :k9 :k15 :k6 :k16 :k17 :k0 :k10 :k3 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-64-then-string` | model-bb | `{:v [:vec ["s" :k19 :k8 :k11 :k18 :k5 :k12 :k7 :k13 :k9 :k15 :k6 :k16 :k17 :k0 :k10 :k3 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-64-then-string` | model-js | `{:v [:vec ["s" :k19 :k8 :k11 :k18 :k5 :k12 :k7 :k13 :k9 :k15 :k6 :k16 :k17 :k0 :k10 :k3 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-64-then-string` | model-nbb | `{:v [:vec ["s" :k19 :k8 :k11 :k18 :k5 :k12 :k7 :k13 :k9 :k15 :k6 :k16 :k17 :k0 :k10 :k3 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-dissoc-to-8` | model-jvm112 | `{:v [:vec [:k8 :k5 :k7 :k6 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:order/kw-map-dissoc-to-8` | model-bb | `{:v [:vec [:k8 :k5 :k7 :k6 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:order/kw-map-dissoc-to-8` | model-js | `{:v [:vec [:k8 :k5 :k7 :k6 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:order/kw-map-dissoc-to-8` | model-nbb | `{:v [:vec [:k8 :k5 :k7 :k6 :k3 :k4 :k1 :k2]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:order/kw-map-9-seq-first` | model-jvm112 | `{:v [:vec [:k8 [:int "8"]]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-seq-first` | model-bb | `{:v [:vec [:k8 [:int "8"]]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-seq-first` | model-js | `{:v [:vec [:k8 [:int "8"]]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-seq-first` | model-nbb | `{:v [:vec [:k8 [:int "8"]]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-str` | model-jvm112 | `{:v "{:k8 8, :k5 5, :k7 7, :k6 6, :k0 0, :k3 3, :k4 4, :k1 1, :k2 2}"}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-str` | model-bb | `{:v "{:k8 8, :k5 5, :k7 7, :k6 6, :k0 0, :k3 3, :k4 4, :k1 1, :k2 2}"}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-str` | model-js | `{:v "{:k8 8, :k5 5, :k7 7, :k6 6, :k0 0, :k3 3, :k4 4, :k1 1, :k2 2}"}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-9-str` | model-nbb | `{:v "{:k8 8, :k5 5, :k7 7, :k6 6, :k0 0, :k3 3, :k4 4, :k1 1, :k2 2}"}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/map-type-kw-20` | model-jvm112 | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/map-type-kw-20` | model-bb | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/map-type-kw-20` | model-js | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/map-type-kw-20` | model-nbb | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/transient-bash-kw` | model-jvm112 | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/transient-bash-kw` | model-bb | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/transient-bash-kw` | model-js | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/transient-bash-kw` | model-nbb | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+
+## 3.2 hash iteration order
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:order/kw-map-into-65` | model-jvm112 | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-65` | model-bb | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-65` | model-js | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-map-into-65` | model-nbb | `{:v [:vec [:k26 :k43 :k47 :k19 :k8 :k28 :k11 :k18 :k5 :k12 :k7 :k38 :k62 :k13 :k35 :k24 :k…` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-9` | model-jvm112 | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-9` | model-bb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-9` | model-js | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-9` | model-nbb | `{:v [:vec [:e :g :c :h :b :d :f :i :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-2` | model-jvm112 | `{:v [:vec [:b :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-2` | model-bb | `{:v [:vec [:b :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-2` | model-js | `{:v [:vec [:b :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/kw-hash-map-fn-2` | model-nbb | `{:v [:vec [:b :a]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:order/int-map-into-9` | model-jvm112 | `{:v [:vec [[:int "101"] [:int "102"] [:int "106"] [:int "104"] [:int "108"] [:int "100"] […` | `{:v [:vec [[:int "101"] [:int "102"] [:int "106"] [:int "104"] [:int "108"] [:int "100"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-9` | model-bb | `{:v [:vec [[:int "101"] [:int "102"] [:int "106"] [:int "104"] [:int "108"] [:int "100"] […` | `{:v [:vec [[:int "101"] [:int "102"] [:int "106"] [:int "104"] [:int "108"] [:int "100"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-9` | model-js | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | agree |
+| `:order/int-map-into-9` | model-nbb | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | `{:v [:vec [[:int "100"] [:int "101"] [:int "102"] [:int "103"] [:int "104"] [:int "105"] […` | agree |
+| `:order/int-map-into-64` | model-jvm112 | `{:v [:vec [[:int "121"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] [:int "154"] […` | `{:v [:vec [[:int "121"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] [:int "154"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-64` | model-bb | `{:v [:vec [[:int "121"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] [:int "154"] […` | `{:v [:vec [[:int "121"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] [:int "154"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-64` | model-js | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-64` | model-nbb | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-65` | model-jvm112 | `{:v [:vec [[:int "121"] [:int "164"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] […` | `{:v [:vec [[:int "121"] [:int "164"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-65` | model-bb | `{:v [:vec [[:int "121"] [:int "164"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] […` | `{:v [:vec [[:int "121"] [:int "164"] [:int "110"] [:int "130"] [:int "128"] [:int "153"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-65` | model-js | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | agree (oracle search, 4 runs) |
+| `:order/int-map-into-65` | model-nbb | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | `{:v [:vec [[:int "128"] [:int "160"] [:int "129"] [:int "161"] [:int "130"] [:int "162"] […` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-9` | model-jvm112 | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-9` | model-bb | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-9` | model-js | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-9` | model-nbb | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | `{:v [:vec ["k8" "k7" "k6" "k5" "k3" "k1" "k4" "k2" "k0"]]}` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-65` | model-jvm112 | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-65` | model-bb | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-65` | model-js | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | agree (oracle search, 4 runs) |
+| `:order/str-map-into-65` | model-nbb | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | `{:v [:vec ["k29" "k23" "k17" "k19" "k8" "k26" "k21" "k24" "k18" "k56" "k60" "k7" "k14" "k9…` | agree (oracle search, 4 runs) |
+| `:order/transient-bash-int` | model-jvm112 | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/transient-bash-int` | model-bb | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/transient-bash-int` | model-js | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/transient-bash-int` | model-nbb | `{:v [:int "8"]}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:order/set-small` | model-jvm112 | `{:v [:vec [[:vec [:c :b :a]] [:vec [:c :b :a]] [:vec [[:int "0"] [:int "7"] [:int "1"] [:i…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-small` | model-bb | `{:v [:vec [[:vec [:c :b :a]] [:vec [:c :b :a]] [:vec [[:int "0"] [:int "7"] [:int "1"] [:i…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-small` | model-js | `{:v [:vec [[:vec [:c :b :a]] [:vec [:c :b :a]] [:vec [[:int "0"] [:int "1"] [:int "2"] [:i…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-small` | model-nbb | `{:v [:vec [[:vec [:c :b :a]] [:vec [:c :b :a]] [:vec [[:int "0"] [:int "1"] [:int "2"] [:i…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-ints-40` | model-jvm112 | `{:v [:vec [[:int "0"] [:int "7"] [:int "20"] [:int "27"] [:int "1"] [:int "24"] [:int "39"…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-ints-40` | model-bb | `{:v [:vec [[:int "0"] [:int "7"] [:int "20"] [:int "27"] [:int "1"] [:int "24"] [:int "39"…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-ints-40` | model-js | `{:v [:vec [[:int "0"] [:int "32"] [:int "1"] [:int "33"] [:int "2"] [:int "34"] [:int "3"]…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-ints-40` | model-nbb | `{:v [:vec [[:int "0"] [:int "32"] [:int "1"] [:int "33"] [:int "2"] [:int "34"] [:int "3"]…` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-strings` | model-jvm112 | `{:v [:vec ["d" "a" "b" "c"]]}` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-strings` | model-bb | `{:v [:vec ["d" "a" "b" "c"]]}` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-strings` | model-js | `{:v [:vec ["b" "a" "c" "d"]]}` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/set-strings` | model-nbb | `{:v [:vec ["b" "a" "c" "d"]]}` | no claim: clojure.core/set is not in the prelude | no-claim |
+| `:order/map-hash-of-strings` | model-jvm112 | `{:v [:vec ["d" "f" "e" "j" "a" "i" "b" "g" "h" "c"]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/map-hash-of-strings` | model-bb | `{:v [:vec ["d" "f" "e" "j" "a" "i" "b" "g" "h" "c"]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/map-hash-of-strings` | model-js | `{:v [:vec ["d" "f" "e" "j" "a" "i" "b" "g" "h" "c"]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+| `:order/map-hash-of-strings` | model-nbb | `{:v [:vec ["d" "f" "e" "j" "a" "i" "b" "g" "h" "c"]]}` | no claim: clojure.core/zipmap is not in the prelude | no-claim |
+
+## 3.2 sorted collections and compare
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:sorted/map-set` | model-jvm112 | `{:v [:vec [[:sorted-map [[:a [:int "2"]] [:b [:int "1"]] [:c [:int "3"]]]] [:vec [[:int "1…` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/map-set` | model-bb | `{:v [:vec [[:sorted-map [[:a [:int "2"]] [:b [:int "1"]] [:c [:int "3"]]]] [:vec [[:int "1…` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/map-set` | model-js | `{:v [:vec [[:sorted-map [[:a [:int "2"]] [:b [:int "1"]] [:c [:int "3"]]]] [:vec [[:int "1…` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/map-set` | model-nbb | `{:v [:vec [[:sorted-map [[:a [:int "2"]] [:b [:int "1"]] [:c [:int "3"]]]] [:vec [[:int "1…` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/subseq` | model-jvm112 | `{:v [:vec [[:vec [[:int "3"] [:int "4"] [:int "5"]]] [:vec [[:int "3"] [:int "2"] [:int "1…` | no claim: clojure.core/subseq is not in the prelude | no-claim |
+| `:sorted/subseq` | model-bb | `{:v [:vec [[:vec [[:int "3"] [:int "4"] [:int "5"]]] [:vec [[:int "3"] [:int "2"] [:int "1…` | no claim: clojure.core/subseq is not in the prelude | no-claim |
+| `:sorted/subseq` | model-js | `{:v [:vec [[:vec [[:int "3"] [:int "4"] [:int "5"]]] [:vec [[:int "3"] [:int "2"] [:int "1…` | no claim: clojure.core/subseq is not in the prelude | no-claim |
+| `:sorted/subseq` | model-nbb | `{:v [:vec [[:vec [[:int "3"] [:int "4"] [:int "5"]]] [:vec [[:int "3"] [:int "2"] [:int "1…` | no claim: clojure.core/subseq is not in the prelude | no-claim |
+| `:sorted/mixed-types` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/mixed-types` | model-bb | `{:throws :error}` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/mixed-types` | model-js | `{:throws :error}` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/mixed-types` | model-nbb | `{:throws :error}` | no claim: clojure.core/sorted-map is not in the prelude | no-claim |
+| `:sorted/sort-numbers` | model-jvm112 | `{:v [:vec [[:seq [[:double "1.5"] [:int "2"] [:int "3"]]] [:seq [[:int "3"] [:int "2"] [:i…` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-numbers` | model-bb | `{:v [:vec [[:seq [[:double "1.5"] [:int "2"] [:int "3"]]] [:seq [[:int "3"] [:int "2"] [:i…` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-numbers` | model-js | `{:v [:vec [[:seq [[:double "1.5"] [:int "2"] [:int "3"]]] [:seq [[:int "3"] [:int "2"] [:i…` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-numbers` | model-nbb | `{:v [:vec [[:seq [[:double "1.5"] [:int "2"] [:int "3"]]] [:seq [[:int "3"] [:int "2"] [:i…` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-keywords` | model-jvm112 | `{:v [:seq [:a :b :a/b :b/a :c/a]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-keywords` | model-bb | `{:v [:seq [:a :b :a/b :b/a :c/a]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-keywords` | model-js | `{:v [:seq [:a :b :a/b :b/a :c/a]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-keywords` | model-nbb | `{:v [:seq [:a :b :a/b :b/a :c/a]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-vectors` | model-jvm112 | `{:v [:seq [[:vec []] [:vec [[:int "2"]]] [:vec [[:int "1"] [:int "0"]]] [:vec [[:int "1"] …` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-vectors` | model-bb | `{:v [:seq [[:vec []] [:vec [[:int "2"]]] [:vec [[:int "1"] [:int "0"]]] [:vec [[:int "1"] …` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-vectors` | model-js | `{:v [:seq [[:vec []] [:vec [[:int "2"]]] [:vec [[:int "1"] [:int "0"]]] [:vec [[:int "1"] …` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-vectors` | model-nbb | `{:v [:seq [[:vec []] [:vec [[:int "2"]]] [:vec [[:int "1"] [:int "0"]]] [:vec [[:int "1"] …` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-strings` | model-jvm112 | `{:v [:seq ["" "B" "a" "ab" "b"]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-strings` | model-bb | `{:v [:seq ["" "B" "a" "ab" "b"]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-strings` | model-js | `{:v [:seq ["" "B" "a" "ab" "b"]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/sort-strings` | model-nbb | `{:v [:seq ["" "B" "a" "ab" "b"]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/compare-sign` | model-jvm112 | `{:v [:vec [[:int "-1"] [:int "1"] [:int "0"] [:int "-1"] [:int "1"] [:int "0"] [:int "-1"]…` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-sign` | model-bb | `{:v [:vec [[:int "-1"] [:int "1"] [:int "0"] [:int "-1"] [:int "1"] [:int "0"] [:int "-1"]…` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-sign` | model-js | `{:v [:vec [[:int "-1"] [:int "1"] [:int "0"] [:int "-1"] [:int "1"] [:int "0"] [:int "-1"]…` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-sign` | model-nbb | `{:v [:vec [[:int "-1"] [:int "1"] [:int "0"] [:int "-1"] [:int "1"] [:int "0"] [:int "-1"]…` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-magnitude` | model-jvm112 | `{:v [:vec [[:int "-2"] [:int "-31"] [:int "-1"] [:int "-2"] [:int "-3"] [:int "1"]]]}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-magnitude` | model-bb | `{:v [:vec [[:int "-2"] [:int "-31"] [:int "-1"] [:int "-2"] [:int "-3"] [:int "1"]]]}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-magnitude` | model-js | `{:v [:vec [[:int "-1"] [:int "-1"] [:int "-1"] [:int "-1"] [:int "-1"] [:int "1"]]]}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-magnitude` | model-nbb | `{:v [:vec [[:int "-1"] [:int "-1"] [:int "-1"] [:int "-1"] [:int "-1"] [:int "1"]]]}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-mixed` | model-jvm112 | `{:v [:vec [[:int "0"] [:int "-1"] [:int "1"]]]}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-mixed` | model-bb | `{:v [:vec [[:int "0"] [:int "-1"] [:int "1"]]]}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-mixed` | model-js | `{:v [:vec [[:int "0"] [:int "-1"] [:int "1"]]]}` | no claim: a double on the js tower | no-claim |
+| `:sorted/compare-mixed` | model-nbb | `{:v [:vec [[:int "0"] [:int "-1"] [:int "1"]]]}` | no claim: a double on the js tower | no-claim |
+| `:sorted/compare-ratio` | model-jvm112 | `{:v [:int "0"]}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:sorted/compare-ratio` | model-bb | `{:v [:int "0"]}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:sorted/compare-ratio` | model-js | `{:rejected true}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:sorted/compare-ratio` | model-nbb | `{:v [:int "0"]}` | no claim: a constant of type clojure.lang.Ratio | no-claim |
+| `:sorted/compare-incomparable` | model-jvm112 | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-incomparable` | model-bb | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-incomparable` | model-js | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-incomparable` | model-nbb | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-kw-sym` | model-jvm112 | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-kw-sym` | model-bb | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-kw-sym` | model-js | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/compare-kw-sym` | model-nbb | `{:throws :error}` | no claim: the inlined clojure.core/compare at arity 2 | no-claim |
+| `:sorted/sort-stable` | model-jvm112 | `{:v [:seq [[:vec [[:int "0"] :b]] [:vec [[:int "0"] :d]] [:vec [[:int "1"] :a]] [:vec [[:i…` | no claim: clojure.core/sort-by is not in the prelude | no-claim |
+| `:sorted/sort-stable` | model-bb | `{:v [:seq [[:vec [[:int "0"] :b]] [:vec [[:int "0"] :d]] [:vec [[:int "1"] :a]] [:vec [[:i…` | no claim: clojure.core/sort-by is not in the prelude | no-claim |
+| `:sorted/sort-stable` | model-js | `{:v [:seq [[:vec [[:int "0"] :b]] [:vec [[:int "0"] :d]] [:vec [[:int "1"] :a]] [:vec [[:i…` | no claim: clojure.core/sort-by is not in the prelude | no-claim |
+| `:sorted/sort-stable` | model-nbb | `{:v [:seq [[:vec [[:int "0"] :b]] [:vec [[:int "0"] :d]] [:vec [[:int "1"] :a]] [:vec [[:i…` | no claim: clojure.core/sort-by is not in the prelude | no-claim |
+| `:sorted/comparator-bool` | model-jvm112 | `{:v [:seq [[:int "1"] [:int "2"] [:int "3"]]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/comparator-bool` | model-bb | `{:v [:seq [[:int "1"] [:int "2"] [:int "3"]]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/comparator-bool` | model-js | `{:v [:seq [[:int "1"] [:int "2"] [:int "3"]]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+| `:sorted/comparator-bool` | model-nbb | `{:v [:seq [[:int "1"] [:int "2"] [:int "3"]]]}` | no claim: clojure.core/sort is not in the prelude | no-claim |
+
+## 3.2 metadata
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:meta/with-meta` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]]]] true]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/with-meta` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]]]] true]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/with-meta` | model-js | `{:v [:vec [[:map [[:a [:int "1"]]]] true]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/with-meta` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]]]] true]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/reader-literal` | model-jvm112 | `{:v [:map [[:x true]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/reader-literal` | model-bb | `{:v [:map [[:x true]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/reader-literal` | model-js | `{:v [:map [[:x true]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/reader-literal` | model-nbb | `{:v [:map [[:x true]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/quoted-list` | model-jvm112 | `{:v nil}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/quoted-list` | model-bb | `{:v nil}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/quoted-list` | model-js | `{:v nil}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/quoted-list` | model-nbb | `{:v nil}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/preserved` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:ma…` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/preserved` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:ma…` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/preserved` | model-js | `{:v [:vec [[:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:ma…` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/preserved` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:map [[:a [:int "1"]]]] [:ma…` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/dropped` | model-jvm112 | `{:v [:vec [nil nil nil]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/dropped` | model-bb | `{:v [:vec [nil nil nil]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/dropped` | model-js | `{:v [:vec [nil nil nil]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/dropped` | model-nbb | `{:v [:vec [nil nil nil]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/vary` | model-jvm112 | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/vary` | model-bb | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/vary` | model-js | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/vary` | model-nbb | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/fn` | model-jvm112 | `{:v [:vec [nil [:map [[:a [:int "1"]]]] [:int "1"]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/fn` | model-bb | `{:v [:vec [nil [:map [[:a [:int "1"]]]] [:int "1"]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/fn` | model-js | `{:v [:vec [nil [:map [[:a [:int "1"]]]] [:int "1"]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/fn` | model-nbb | `{:v [:vec [nil [:map [[:a [:int "1"]]]] [:int "1"]]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/fn-with-meta-type` | model-jvm112 | `{:v true}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/fn-with-meta-type` | model-bb | `{:v true}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/fn-with-meta-type` | model-js | `{:v true}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/fn-with-meta-type` | model-nbb | `{:v true}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/on-number` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/on-number` | model-bb | `{:throws :error}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/on-number` | model-js | `{:throws :error}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/on-number` | model-nbb | `{:throws :error}` | no claim: clojure.core/with-meta is not in the prelude | no-claim |
+| `:meta/symbol-keyword` | model-jvm112 | `{:v [:vec [[:map [[:a [:int "1"]]]] false]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/symbol-keyword` | model-bb | `{:v [:vec [[:map [[:a [:int "1"]]]] false]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/symbol-keyword` | model-js | `{:v [:vec [[:map [[:a [:int "1"]]]] false]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+| `:meta/symbol-keyword` | model-nbb | `{:v [:vec [[:map [[:a [:int "1"]]]] false]]}` | no claim: clojure.core/meta is not in the prelude | no-claim |
+
+## 3.2 records
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:rec/basics` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"] [:int "2"] [:vec [:a :b]] true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/basics` | model-bb | `{:v [:vec [[:int "1"] [:int "2"] [:int "2"] [:vec [:a :b]] true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/basics` | model-js | `{:v [:vec [[:int "1"] [:int "2"] [:int "2"] [:vec [:a :b]] true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/basics` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "2"] [:vec [:a :b]] true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/assoc-extra` | model-jvm112 | `{:v [:vec [true [:int "3"] [:vec [:a :b :c]]]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/assoc-extra` | model-bb | `{:v [:vec [true [:int "3"] [:vec [:a :b :c]]]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/assoc-extra` | model-js | `{:v [:vec [true [:int "3"] [:vec [:a :b :c]]]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/assoc-extra` | model-nbb | `{:v [:vec [true [:int "3"] [:vec [:a :b :c]]]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/dissoc-field` | model-jvm112 | `{:v [:vec [false true [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:rec/dissoc-field` | model-bb | `{:v [:vec [true true [:record "ProbeR" [[:b [:int "2"]]]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:rec/dissoc-field` | model-js | `{:v [:vec [false true [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:rec/dissoc-field` | model-nbb | `{:v [:vec [false true [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:rec/map-ctor` | model-jvm112 | `{:v [:vec [[:record "ProbeR" [[:a [:int "1"]] [:b nil]]] [:record "ProbeR" [[:a [:int "1"]…` | no claim: a name a form outside the model may define: map->ProbeR | no-claim |
+| `:rec/map-ctor` | model-bb | `{:v [:vec [[:record "ProbeR" [[:a [:int "1"]] [:b nil]]] [:record "ProbeR" [[:a [:int "1"]…` | no claim: a name a form outside the model may define: map->ProbeR | no-claim |
+| `:rec/map-ctor` | model-js | `{:v [:vec [[:record "ProbeR" [[:a [:int "1"]] [:b nil]]] [:record "ProbeR" [[:a [:int "1"]…` | no claim: a name a form outside the model may define: map->ProbeR | no-claim |
+| `:rec/map-ctor` | model-nbb | `{:v [:vec [[:record "ProbeR" [[:a [:int "1"]] [:b nil]]] [:record "ProbeR" [[:a [:int "1"]…` | no claim: a name a form outside the model may define: map->ProbeR | no-claim |
+| `:rec/equality-same-type` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/equality-same-type` | model-bb | `{:v [:vec [true true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/equality-same-type` | model-js | `{:v [:vec [true true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/equality-same-type` | model-nbb | `{:v [:vec [true true]]}` | no claim: a name a form outside the model may define: ->ProbeR | no-claim |
+| `:rec/hash-vs-map` | model-jvm112 | `{:v false}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:rec/hash-vs-map` | model-bb | `{:v false}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:rec/hash-vs-map` | model-js | `{:v false}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:rec/hash-vs-map` | model-nbb | `{:v false}` | no claim: clojure.core/hash is not in the prelude | no-claim |
+| `:rec/printed` | model-jvm112 | `{:v "#clj_hosts.scratch.ProbeR{:a 1, :b 2}"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
+| `:rec/printed` | model-bb | `{:v "#clj_hosts.scratch.ProbeR{:a 1, :b 2}"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
+| `:rec/printed` | model-js | `{:v "#clj-hosts.scratch.ProbeR{:a 1, :b 2}"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
+| `:rec/printed` | model-nbb | `{:v "#clj_hosts.scratch.ProbeR{:a 1, :b 2}"}` | no claim: clojure.core/pr-str is not in the prelude | no-claim |
+
+## 3.5 protocols and multimethods
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:proto/extend` | model-jvm112 | `{:v [:vec [:nil :string :vector true false]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/extend` | model-bb | `{:v [:vec [:nil :string :vector true false]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/extend` | model-js | `{:v [:vec [:nil :string :vector true false]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/extend` | model-nbb | `{:v [:vec [:nil :string :vector true false]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/no-impl` | model-jvm112 | `{:throws :error}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/no-impl` | model-bb | `{:throws :error}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/no-impl` | model-js | `{:throws :error}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/no-impl` | model-nbb | `{:throws :error}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/default` | model-jvm112 | `{:throws :error}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/default` | model-bb | `{:v [:vec [:default :default :default]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/default` | model-js | `{:v [:vec [:default :default :default]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/default` | model-nbb | `{:v [:vec [:default :default :default]]}` | no claim: the macro defprotocol (state, laziness or interop) | no-claim |
+| `:proto/record-impl` | model-jvm112 | `{:v [:vec [[:vec [:s [:int "1"]]] true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:proto/record-impl` | model-bb | `{:v [:vec [[:vec [:s [:int "1"]]] true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:proto/record-impl` | model-js | `{:v [:vec [[:vec [:s [:int "1"]]] true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:proto/record-impl` | model-nbb | `{:v [:vec [[:vec [:s [:int "1"]]] true]]}` | no claim: the macro defrecord (state, laziness or interop) | no-claim |
+| `:proto/reify` | model-jvm112 | `{:v :reified}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/reify` | model-bb | `{:v :reified}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/reify` | model-js | `{:v :reified}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/reify` | model-nbb | `{:v :reified}` | no claim: a name a form outside the model may define: pp | no-claim |
+| `:proto/deftype` | model-jvm112 | `{:v [:vec [[:vec [:t [:int "1"]]] [:int "2"]]]}` | no claim: the macro deftype (state, laziness or interop) | no-claim |
+| `:proto/deftype` | model-bb | `{:v [:vec [[:vec [:t [:int "1"]]] [:int "2"]]]}` | no claim: the macro deftype (state, laziness or interop) | no-claim |
+| `:proto/deftype` | model-js | `{:v [:vec [[:vec [:t [:int "1"]]] [:int "2"]]]}` | no claim: the macro deftype (state, laziness or interop) | no-claim |
+| `:proto/deftype` | model-nbb | `{:v [:vec [[:vec [:t [:int "1"]]] [:int "2"]]]}` | no claim: the macro deftype (state, laziness or interop) | no-claim |
+| `:multi/dispatch` | model-jvm112 | `{:v [:vec [:got-a :dflt]]}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/dispatch` | model-bb | `{:v [:vec [:got-a :dflt]]}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/dispatch` | model-js | `{:v [:vec [:got-a :dflt]]}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/dispatch` | model-nbb | `{:v [:vec [:got-a :dflt]]}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/no-method` | model-jvm112 | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/no-method` | model-bb | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/no-method` | model-js | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/no-method` | model-nbb | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/hierarchy` | model-jvm112 | `{:v [:vec [true [:set [:probe/parent]] [:set [:probe/child :probe/parent]] [:set [:probe/c…` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy` | model-bb | `{:v [:vec [true [:set [:probe/parent]] [:set [:probe/child :probe/parent]] [:set [:probe/c…` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy` | model-js | `{:v [:vec [true [:set [:probe/parent]] [:set [:probe/child :probe/parent]] [:set [:probe/c…` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy` | model-nbb | `{:v [:vec [true [:set [:probe/parent]] [:set [:probe/child :probe/parent]] [:set [:probe/c…` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy-dispatch` | model-jvm112 | `{:v :shape}` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy-dispatch` | model-bb | `{:v :shape}` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy-dispatch` | model-js | `{:v :shape}` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/hierarchy-dispatch` | model-nbb | `{:v :shape}` | no claim: clojure.core/derive is not in the prelude | no-claim |
+| `:multi/prefer` | model-jvm112 | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/prefer` | model-bb | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/prefer` | model-js | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/prefer` | model-nbb | `{:throws :error}` | no claim: the macro defmulti (state, laziness or interop) | no-claim |
+| `:multi/methods-count` | model-jvm112 | `{:v [:int "2"]}` | no claim: clojure.core/methods is not in the prelude | no-claim |
+| `:multi/methods-count` | model-bb | `{:v [:int "2"]}` | no claim: clojure.core/methods is not in the prelude | no-claim |
+| `:multi/methods-count` | model-js | `{:v [:int "2"]}` | no claim: clojure.core/methods is not in the prelude | no-claim |
+| `:multi/methods-count` | model-nbb | `{:v [:int "2"]}` | no claim: clojure.core/methods is not in the prelude | no-claim |
+
+## 3.5 atoms, volatiles, transients
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:state/atom` | model-jvm112 | `{:v [:vec [[:int "2"] [:int "5"] [:int "5"] true [:int "6"] [:vec [[:int "6"] [:int "7"]]]…` | no claim: the model makes no claim | no-claim |
+| `:state/atom` | model-bb | `{:v [:vec [[:int "2"] [:int "5"] [:int "5"] true [:int "6"] [:vec [[:int "6"] [:int "7"]]]…` | no claim: the model makes no claim | no-claim |
+| `:state/atom` | model-js | `{:v [:vec [[:int "2"] [:int "5"] [:int "5"] true [:int "6"] [:vec [[:int "6"] [:int "7"]]]…` | no claim: the model makes no claim | no-claim |
+| `:state/atom` | model-nbb | `{:v [:vec [[:int "2"] [:int "5"] [:int "5"] true [:int "6"] [:vec [[:int "6"] [:int "7"]]]…` | no claim: the model makes no claim | no-claim |
+| `:state/atom-validator` | model-jvm112 | `{:v [:vec [:rejected [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:state/atom-validator` | model-bb | `{:v [:vec [:rejected [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:state/atom-validator` | model-js | `{:v [:vec [:rejected [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:state/atom-validator` | model-nbb | `{:v [:vec [:rejected [:int "1"]]]}` | no claim: the model makes no claim | no-claim |
+| `:state/atom-watch` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"] [:int "2"]]] [:vec [[:int "2"] [:int "10"]]]]]}` | no claim: clojure.core/add-watch is not in the prelude | no-claim |
+| `:state/atom-watch` | model-bb | `{:v [:vec [[:vec [[:int "1"] [:int "2"]]] [:vec [[:int "2"] [:int "10"]]]]]}` | no claim: clojure.core/add-watch is not in the prelude | no-claim |
+| `:state/atom-watch` | model-js | `{:v [:vec [[:vec [[:int "1"] [:int "2"]]] [:vec [[:int "2"] [:int "10"]]]]]}` | no claim: clojure.core/add-watch is not in the prelude | no-claim |
+| `:state/atom-watch` | model-nbb | `{:v [:vec [[:vec [[:int "1"] [:int "2"]]] [:vec [[:int "2"] [:int "10"]]]]]}` | no claim: clojure.core/add-watch is not in the prelude | no-claim |
+| `:state/volatile` | model-jvm112 | `{:v [:vec [[:int "2"] true]]}` | `{:v [:vec [[:int "2"] true]]}` | agree |
+| `:state/volatile` | model-bb | `{:v [:vec [[:int "2"] true]]}` | `{:v [:vec [[:int "2"] true]]}` | agree |
+| `:state/volatile` | model-js | `{:v [:vec [[:int "2"] true]]}` | `{:v [:vec [[:int "2"] true]]}` | agree |
+| `:state/volatile` | model-nbb | `{:v [:vec [[:int "2"] true]]}` | `{:v [:vec [[:int "2"] true]]}` | agree |
+| `:state/transient` | model-jvm112 | `{:v [:vec [[:vec [[:int "1"]]] [:map [[:a [:int "1"]]]] [:set [[:int "2"]]]]]}` | no claim: clojure.core/persistent! is not in the prelude | no-claim |
+| `:state/transient` | model-bb | `{:v [:vec [[:vec [[:int "1"]]] [:map [[:a [:int "1"]]]] [:set [[:int "2"]]]]]}` | no claim: clojure.core/persistent! is not in the prelude | no-claim |
+| `:state/transient` | model-js | `{:v [:vec [[:vec [[:int "1"]]] [:map [[:a [:int "1"]]]] [:set [[:int "2"]]]]]}` | no claim: clojure.core/persistent! is not in the prelude | no-claim |
+| `:state/transient` | model-nbb | `{:v [:vec [[:vec [[:int "1"]]] [:map [[:a [:int "1"]]]] [:set [[:int "2"]]]]]}` | no claim: clojure.core/persistent! is not in the prelude | no-claim |
+| `:state/transient-after-persistent` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:state/transient-after-persistent` | model-bb | `{:throws :error}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:state/transient-after-persistent` | model-js | `{:throws :error}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:state/transient-after-persistent` | model-nbb | `{:throws :error}` | no claim: clojure.core/transient is not in the prelude | no-claim |
+| `:state/delay` | model-jvm112 | `{:v [:vec [false :v :v [:int "1"] true]]}` | no claim: the macro delay (state, laziness or interop) | no-claim |
+| `:state/delay` | model-bb | `{:v [:vec [false :v :v [:int "1"] true]]}` | no claim: the macro delay (state, laziness or interop) | no-claim |
+| `:state/delay` | model-js | `{:v [:vec [false :v :v [:int "1"] true]]}` | no claim: the macro delay (state, laziness or interop) | no-claim |
+| `:state/delay` | model-nbb | `{:v [:vec [false :v :v [:int "1"] true]]}` | no claim: the macro delay (state, laziness or interop) | no-claim |
+| `:state/ref` | model-jvm112 | `{:v [:int "2"]}` | no claim: clojure.core/ref is not in the prelude | no-claim |
+| `:state/ref` | model-bb | `{:v [:int "2"]}` | no claim: clojure.core/ref is not in the prelude | no-claim |
+| `:state/ref` | model-js | `{:throws :error}` | no claim: clojure.core/ref is not in the prelude | no-claim |
+| `:state/ref` | model-nbb | `{:rejected true}` | no claim: clojure.core/ref is not in the prelude | no-claim |
+| `:state/agent` | model-jvm112 | `{:v [:int "2"]}` | no claim: clojure.core/agent is not in the prelude | no-claim |
+| `:state/agent` | model-bb | `{:v [:int "2"]}` | no claim: clojure.core/agent is not in the prelude | no-claim |
+| `:state/agent` | model-js | `{:rejected true}` | no claim: clojure.core/agent is not in the prelude | no-claim |
+| `:state/agent` | model-nbb | `{:rejected true}` | no claim: clojure.core/agent is not in the prelude | no-claim |
+| `:state/future` | model-jvm112 | `{:v [:int "3"]}` | no claim: the macro future (state, laziness or interop) | no-claim |
+| `:state/future` | model-bb | `{:v [:int "3"]}` | no claim: the macro future (state, laziness or interop) | no-claim |
+| `:state/future` | model-js | `{:throws :error}` | no claim: the macro future (state, laziness or interop) | no-claim |
+| `:state/future` | model-nbb | `{:rejected true}` | no claim: the macro future (state, laziness or interop) | no-claim |
+| `:state/promise` | model-jvm112 | `{:v [:int "1"]}` | no claim: clojure.core/promise is not in the prelude | no-claim |
+| `:state/promise` | model-bb | `{:v [:int "1"]}` | no claim: clojure.core/promise is not in the prelude | no-claim |
+| `:state/promise` | model-js | `{:throws :error}` | no claim: clojure.core/promise is not in the prelude | no-claim |
+| `:state/promise` | model-nbb | `{:rejected true}` | no claim: clojure.core/promise is not in the prelude | no-claim |
+| `:state/locking` | model-jvm112 | `{:v [:int "1"]}` | no claim: the macro locking (state, laziness or interop) | no-claim |
+| `:state/locking` | model-bb | `{:v [:int "1"]}` | no claim: the macro locking (state, laziness or interop) | no-claim |
+| `:state/locking` | model-js | `{:v [:int "1"]}` | no claim: the macro locking (state, laziness or interop) | no-claim |
+| `:state/locking` | model-nbb | `{:v [:int "1"]}` | no claim: the macro locking (state, laziness or interop) | no-claim |
+
+## 3.5 exceptions
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:ex/ex-info-fns` | model-jvm112 | `{:v [:vec ["m" [:map [[:a [:int "1"]]]] "cause" [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/ex-cause is not in the prelude | no-claim |
+| `:ex/ex-info-fns` | model-bb | `{:v [:vec ["m" [:map [[:a [:int "1"]]]] "cause" [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/ex-cause is not in the prelude | no-claim |
+| `:ex/ex-info-fns` | model-js | `{:v [:vec ["m" [:map [[:a [:int "1"]]]] "cause" [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/ex-cause is not in the prelude | no-claim |
+| `:ex/ex-info-fns` | model-nbb | `{:v [:vec ["m" [:map [[:a [:int "1"]]]] "cause" [:map [[:b [:int "2"]]]]]]}` | no claim: clojure.core/ex-cause is not in the prelude | no-claim |
+| `:ex/ex-info-nil-data` | model-jvm112 | `{:v [:map []]}` | no claim: the model makes no claim | no-claim |
+| `:ex/ex-info-nil-data` | model-bb | `{:v [:map []]}` | no claim: the model makes no claim | no-claim |
+| `:ex/ex-info-nil-data` | model-js | `{:v nil}` | no claim: the model makes no claim | no-claim |
+| `:ex/ex-info-nil-data` | model-nbb | `{:v nil}` | no claim: the model makes no claim | no-claim |
+| `:ex/ex-info-message-nil` | model-jvm112 | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/ex-info-message-nil` | model-bb | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/ex-info-message-nil` | model-js | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/ex-info-message-nil` | model-nbb | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/throw-non-throwable` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:ex/throw-non-throwable` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:ex/throw-non-throwable` | model-js | `{:throws :value, :data [:int "1"]}` | `{:throws :value, :data [:int "1"]}` | agree |
+| `:ex/throw-non-throwable` | model-nbb | `{:throws :value, :data [:int "1"]}` | `{:throws :value, :data [:int "1"]}` | agree |
+| `:ex/throw-string` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:ex/throw-string` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:ex/throw-string` | model-js | `{:throws :value, :data "s"}` | `{:throws :value, :data "s"}` | agree |
+| `:ex/throw-string` | model-nbb | `{:throws :value, :data "s"}` | `{:throws :value, :data "s"}` | agree |
+| `:ex/catch-all` | model-jvm112 | `{:v :caught}` | no claim: the inlined clojure.core// at arity 2 | no-claim |
+| `:ex/catch-all` | model-bb | `{:v :caught}` | no claim: the inlined clojure.core// at arity 2 | no-claim |
+| `:ex/catch-all` | model-js | `{:v [:double "##Inf"]}` | no claim: the inlined clojure.core// at arity 2 | no-claim |
+| `:ex/catch-all` | model-nbb | `{:v [:double "##Inf"]}` | no claim: the inlined clojure.core// at arity 2 | no-claim |
+| `:ex/catch-specific-class` | model-jvm112 | `{:v :caught}` | `{:v :caught}` | agree |
+| `:ex/catch-specific-class` | model-bb | `{:v :caught}` | `{:v :caught}` | agree |
+| `:ex/catch-specific-class` | model-js | `{:v :caught}` | no claim: the model makes no claim | no-claim |
+| `:ex/catch-specific-class` | model-nbb | `{:v :caught}` | no claim: the model makes no claim | no-claim |
+| `:ex/assert` | model-jvm112 | `{:throws :error}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert` | model-bb | `{:throws :error}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert` | model-js | `{:throws :error}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert` | model-nbb | `{:throws :error}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert-caught-by-exception` | model-jvm112 | `{:throws :error}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert-caught-by-exception` | model-bb | `{:throws :error}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert-caught-by-exception` | model-js | `{:v :caught-as-exception}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/assert-caught-by-exception` | model-nbb | `{:v :caught-as-exception}` | no claim: the macro assert (state, laziness or interop) | no-claim |
+| `:ex/ex-message-non-ex` | model-jvm112 | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/ex-message-non-ex` | model-bb | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/ex-message-non-ex` | model-js | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/ex-message-non-ex` | model-nbb | `{:v nil}` | `{:v nil}` | agree |
+| `:ex/throwable-to-map` | model-jvm112 | `{:v [:vec ["m" [:map [[:a [:int "1"]]]]]]}` | no claim: clojure.core/Throwable->map is not in the prelude | no-claim |
+| `:ex/throwable-to-map` | model-bb | `{:v [:vec ["m" [:map [[:a [:int "1"]]]]]]}` | no claim: clojure.core/Throwable->map is not in the prelude | no-claim |
+| `:ex/throwable-to-map` | model-js | `{:v [:vec ["m" [:map [[:a [:int "1"]]]]]]}` | no claim: clojure.core/Throwable->map is not in the prelude | no-claim |
+| `:ex/throwable-to-map` | model-nbb | `{:rejected true}` | no claim: clojure.core/Throwable->map is not in the prelude | no-claim |
+
+## 3.5 built-in errors (claim level: throws)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:err/nth-vector` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-vector` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-vector` | model-js | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-vector` | model-nbb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-list` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-list` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-list` | model-js | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-list` | model-nbb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/nth-string` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-string` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-string` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-string` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-map` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-map` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-map` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-map` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/nth-nil` | model-jvm112 | `{:v [:vec [nil :nf nil]]}` | `{:v [:vec [nil :nf nil]]}` | agree |
+| `:err/nth-nil` | model-bb | `{:v [:vec [nil :nf nil]]}` | `{:v [:vec [nil :nf nil]]}` | agree |
+| `:err/nth-nil` | model-js | `{:v [:vec [nil :nf nil]]}` | `{:v [:vec [nil :nf nil]]}` | agree |
+| `:err/nth-nil` | model-nbb | `{:v [:vec [nil :nf nil]]}` | `{:v [:vec [nil :nf nil]]}` | agree |
+| `:err/vector-as-fn` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/vector-as-fn` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/vector-as-fn` | model-js | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/vector-as-fn` | model-nbb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/pop-empty` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty` | model-bb | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty` | model-js | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty` | model-nbb | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty-list` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty-list` | model-bb | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty-list` | model-js | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/pop-empty-list` | model-nbb | `{:throws :error}` | no claim: clojure.core/pop is not in the prelude | no-claim |
+| `:err/peek-empty` | model-jvm112 | `{:v [:vec [nil nil]]}` | no claim: clojure.core/peek is not in the prelude | no-claim |
+| `:err/peek-empty` | model-bb | `{:v [:vec [nil nil]]}` | no claim: clojure.core/peek is not in the prelude | no-claim |
+| `:err/peek-empty` | model-js | `{:v [:vec [nil nil]]}` | no claim: clojure.core/peek is not in the prelude | no-claim |
+| `:err/peek-empty` | model-nbb | `{:v [:vec [nil nil]]}` | no claim: clojure.core/peek is not in the prelude | no-claim |
+| `:err/first-of-number` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/first-of-number` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/first-of-number` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/first-of-number` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/count-number` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/count-number` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/count-number` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/count-number` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/seq-keyword` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/seq-keyword` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/seq-keyword` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/seq-keyword` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/assoc-vector-oob` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/assoc-vector-oob` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/assoc-vector-oob` | model-js | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/assoc-vector-oob` | model-nbb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/assoc-vector-at-count` | model-jvm112 | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | agree |
+| `:err/assoc-vector-at-count` | model-bb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | agree |
+| `:err/assoc-vector-at-count` | model-js | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | agree |
+| `:err/assoc-vector-at-count` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | agree |
+| `:err/conj-map-bad-pair` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/conj-map-bad-pair` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/conj-map-bad-pair` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/conj-map-bad-pair` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/hash-map-odd` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:err/hash-map-odd` | model-bb | `{:throws :error}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:err/hash-map-odd` | model-js | `{:throws :error}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:err/hash-map-odd` | model-nbb | `{:throws :error}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:err/subvec-bad` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/subvec is not in the prelude | no-claim |
+| `:err/subvec-bad` | model-bb | `{:throws :error}` | no claim: clojure.core/subvec is not in the prelude | no-claim |
+| `:err/subvec-bad` | model-js | `{:throws :error}` | no claim: clojure.core/subvec is not in the prelude | no-claim |
+| `:err/subvec-bad` | model-nbb | `{:throws :error}` | no claim: clojure.core/subvec is not in the prelude | no-claim |
+| `:err/call-nil` | model-jvm112 | `{:rejected true}` | `{:rejected true}` | agree |
+| `:err/call-nil` | model-bb | `{:throws :error}` | `{:rejected true}` | no-claim |
+| `:err/call-nil` | model-js | `{:rejected true}` | `{:rejected true}` | agree |
+| `:err/call-nil` | model-nbb | `{:throws :error}` | `{:rejected true}` | no-claim |
+| `:err/call-string` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/call-string` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/call-string` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/call-string` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/call-number` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/call-number` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:err/call-number` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/call-number` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/name-nil` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:err/name-nil` | model-bb | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:err/name-nil` | model-js | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:err/name-nil` | model-nbb | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:err/keyword-on-string` | model-jvm112 | `{:v [:vec [nil nil nil nil]]}` | `{:v [:vec [nil nil nil nil]]}` | agree |
+| `:err/keyword-on-string` | model-bb | `{:v [:vec [nil nil nil nil]]}` | `{:v [:vec [nil nil nil nil]]}` | agree |
+| `:err/keyword-on-string` | model-js | `{:v [:vec [nil nil nil nil]]}` | no claim: the model makes no claim | no-claim |
+| `:err/keyword-on-string` | model-nbb | `{:v [:vec [nil nil nil nil]]}` | no claim: the model makes no claim | no-claim |
+| `:err/contains-list` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-list` | model-bb | `{:throws :error}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-list` | model-js | `{:v false}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-list` | model-nbb | `{:v false}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-string` | model-jvm112 | `{:v true}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-string` | model-bb | `{:v true}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-string` | model-js | `{:v true}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/contains-string` | model-nbb | `{:v true}` | no claim: clojure.core/contains? is not in the prelude | no-claim |
+| `:err/get-string-index` | model-jvm112 | `{:v [:char "b"]}` | no claim: the model makes no claim | no-claim |
+| `:err/get-string-index` | model-bb | `{:v [:char "b"]}` | no claim: the model makes no claim | no-claim |
+| `:err/get-string-index` | model-js | `{:v "b"}` | no claim: the model makes no claim | no-claim |
+| `:err/get-string-index` | model-nbb | `{:v "b"}` | no claim: the model makes no claim | no-claim |
+| `:err/get-vector-float-index` | model-jvm112 | `{:v [:vec [nil [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
+| `:err/get-vector-float-index` | model-bb | `{:v [:vec [nil [:int "2"]]]}` | no claim: the model makes no claim | no-claim |
+| `:err/get-vector-float-index` | model-js | `{:v [:vec [[:int "2"] [:int "2"]]]}` | no claim: a double on the js tower | no-claim |
+| `:err/get-vector-float-index` | model-nbb | `{:v [:vec [[:int "2"] [:int "2"]]]}` | no claim: a double on the js tower | no-claim |
+| `:err/reduce-empty-no-init` | model-jvm112 | `{:v [:vec [[:int "0"] [:int "1"]]]}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-no-init` | model-bb | `{:v [:vec [[:int "0"] [:int "1"]]]}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-no-init` | model-js | `{:v [:vec [[:int "0"] [:int "1"]]]}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-no-init` | model-nbb | `{:v [:vec [[:int "0"] [:int "1"]]]}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-max` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-max` | model-bb | `{:throws :error}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-max` | model-js | `{:v nil}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/reduce-empty-max` | model-nbb | `{:v nil}` | no claim: clojure.core/max is not in the prelude | no-claim |
+| `:err/apply-non-seq` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/apply-non-seq` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/apply-non-seq` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/apply-non-seq` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/deref-nil` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/deref-nil` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/deref-nil` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/deref-nil` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/disj-on-vector` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:err/disj-on-vector` | model-bb | `{:throws :error}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:err/disj-on-vector` | model-js | `{:throws :error}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:err/disj-on-vector` | model-nbb | `{:throws :error}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:err/dissoc-vector` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:err/dissoc-vector` | model-bb | `{:throws :error}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:err/dissoc-vector` | model-js | `{:throws :error}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:err/dissoc-vector` | model-nbb | `{:throws :error}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:err/merge-non-map` | model-jvm112 | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:err/merge-non-map` | model-bb | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:err/merge-non-map` | model-js | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:err/merge-non-map` | model-nbb | `{:throws :error}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:err/into-map-bad` | model-jvm112 | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/into-map-bad` | model-bb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/into-map-bad` | model-js | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+| `:err/into-map-bad` | model-nbb | `{:throws :error}` | no claim: the model makes no claim | no-claim |
+
+## library changes between Clojure 1.12 and 1.13 (found by the contract rows)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:lib/merge-map-then-vector` | model-jvm112 | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-map-then-vector` | model-bb | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-map-then-vector` | model-js | `{:v [:map [[:a [:int "1"]] [:b [:int "2"]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-map-then-vector` | model-nbb | `{:throws :error}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-vector-first` | model-jvm112 | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"]]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-vector-first` | model-bb | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"]]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-vector-first` | model-js | `{:v [:vec [[:int "1"] [:vec [[:int "2"] [:int "3"]]]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-vector-first` | model-nbb | `{:v [:vec [[:int "1"] [:int "2"] [:int "3"]]]}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-nil-keyword` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-nil-keyword` | model-bb | `{:throws :error}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-nil-keyword` | model-js | `{:throws :error}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/merge-nil-keyword` | model-nbb | `{:v :a}` | no claim: clojure.core/merge is not in the prelude | no-claim |
+| `:lib/select-keys-non-map` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-non-map` | model-bb | `{:throws :error}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-non-map` | model-js | `{:v [:map []]}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-non-map` | model-nbb | `{:v [:map []]}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-vector` | model-jvm112 | `{:v [:map [[[:int "0"] [:int "10"]] [[:int "2"] [:int "30"]]]]}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-vector` | model-bb | `{:v [:map [[[:int "0"] [:int "10"]] [[:int "2"] [:int "30"]]]]}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-vector` | model-js | `{:v [:map [[[:int "0"] [:int "10"]] [[:int "2"] [:int "30"]]]]}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/select-keys-vector` | model-nbb | `{:v [:map [[[:int "0"] [:int "10"]] [[:int "2"] [:int "30"]]]]}` | no claim: clojure.core/select-keys is not in the prelude | no-claim |
+| `:lib/bigdec-long` | model-jvm112 | `{:v [:vec [[:decimal "1"] "1M" [:decimal "1.5"]]]}` | no claim: clojure.core/bigdec is not in the prelude | no-claim |
+| `:lib/bigdec-long` | model-bb | `{:v [:vec [[:decimal "1"] "1M" [:decimal "1.5"]]]}` | no claim: clojure.core/bigdec is not in the prelude | no-claim |
+| `:lib/bigdec-long` | model-js | `{:throws :error}` | no claim: clojure.core/bigdec is not in the prelude | no-claim |
+| `:lib/bigdec-long` | model-nbb | `{:rejected true}` | no claim: clojure.core/bigdec is not in the prelude | no-claim |
+
+## F1 non-BMP strings (CljM answers only on BMP strings)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:nb/count-emoji` | model-jvm112 | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:nb/count-emoji` | model-bb | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:nb/count-emoji` | model-js | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:nb/count-emoji` | model-nbb | `{:v [:int "2"]}` | `{:v [:int "2"]}` | agree |
+| `:nb/count-mixed` | model-jvm112 | `{:v [:int "4"]}` | `{:v [:int "4"]}` | agree |
+| `:nb/count-mixed` | model-bb | `{:v [:int "4"]}` | `{:v [:int "4"]}` | agree |
+| `:nb/count-mixed` | model-js | `{:v [:int "4"]}` | `{:v [:int "4"]}` | agree |
+| `:nb/count-mixed` | model-nbb | `{:v [:int "4"]}` | `{:v [:int "4"]}` | agree |
+| `:nb/subs-mid` | model-jvm112 | `{:v [:utf16 [55357]]}` | no claim: clojure.core/subs is not in the prelude | no-claim |
+| `:nb/subs-mid` | model-bb | `{:v [:utf16 [55357]]}` | no claim: clojure.core/subs is not in the prelude | no-claim |
+| `:nb/subs-mid` | model-js | `{:v [:utf16 [55357]]}` | no claim: clojure.core/subs is not in the prelude | no-claim |
+| `:nb/subs-mid` | model-nbb | `{:v [:utf16 [55357]]}` | no claim: clojure.core/subs is not in the prelude | no-claim |
+| `:nb/seq-emoji` | model-jvm112 | `{:v [:seq [[:char-code 55357] [:char-code 56832]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/seq-emoji` | model-bb | `{:v [:seq [[:char-code 55357] [:char-code 56832]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/seq-emoji` | model-js | `{:v [:seq [[:utf16 [55357]] [:utf16 [56832]]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/seq-emoji` | model-nbb | `{:v [:seq [[:utf16 [55357]] [:utf16 [56832]]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/nth-emoji` | model-jvm112 | `{:v [:char-code 55357]}` | no claim: the model makes no claim | no-claim |
+| `:nb/nth-emoji` | model-bb | `{:v [:char-code 55357]}` | no claim: the model makes no claim | no-claim |
+| `:nb/nth-emoji` | model-js | `{:v [:utf16 [55357]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/nth-emoji` | model-nbb | `{:v [:utf16 [55357]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/length-method` | model-jvm112 | `{:v [:int "2"]}` | no claim: interop | no-claim |
+| `:nb/length-method` | model-bb | `{:v [:int "2"]}` | no claim: interop | no-claim |
+| `:nb/length-method` | model-js | `{:v [:int "2"]}` | no claim: interop | no-claim |
+| `:nb/length-method` | model-nbb | `{:v [:int "2"]}` | no claim: interop | no-claim |
+| `:nb/upper-case` | model-jvm112 | `{:v "😀"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case` | model-bb | `{:v "😀"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case` | model-js | `{:v "😀"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case` | model-nbb | `{:v "😀"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case-mixed` | model-jvm112 | `{:v "A😀B"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case-mixed` | model-bb | `{:v "A😀B"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case-mixed` | model-js | `{:v "A😀B"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/upper-case-mixed` | model-nbb | `{:v "A😀B"}` | no claim: a name outside the modelled namespaces: clojure.string/upper-case | no-claim |
+| `:nb/str` | model-jvm112 | `{:v "😀"}` | `{:v "😀"}` | agree |
+| `:nb/str` | model-bb | `{:v "😀"}` | `{:v "😀"}` | agree |
+| `:nb/str` | model-js | `{:v "😀"}` | `{:v "😀"}` | agree |
+| `:nb/str` | model-nbb | `{:v "😀"}` | `{:v "😀"}` | agree |
+| `:nb/str-roundtrip` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:nb/str-roundtrip` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:nb/str-roundtrip` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:nb/str-roundtrip` | model-nbb | `{:v true}` | `{:v true}` | agree |
+| `:nb/count-seq-vs-count` | model-jvm112 | `{:v [:vec [[:int "4"] [:int "4"]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/count-seq-vs-count` | model-bb | `{:v [:vec [[:int "4"] [:int "4"]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/count-seq-vs-count` | model-js | `{:v [:vec [[:int "4"] [:int "4"]]]}` | no claim: the model makes no claim | no-claim |
+| `:nb/count-seq-vs-count` | model-nbb | `{:v [:vec [[:int "4"] [:int "4"]]]}` | no claim: the model makes no claim | no-claim |
+
+## F2 Long/MIN_VALUE (cljs: the literal reads as a double)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:minval/quot-lit` | model-jvm112 | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-lit` | model-bb | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-lit` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/quot-lit` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/quot-local` | model-jvm112 | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-local` | model-bb | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-local` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/quot-local` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/quot-boxed` | model-jvm112 | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-boxed` | model-bb | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-boxed` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/quot-boxed` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: the inlined clojure.core/quot at arity 2 | no-claim |
+| `:minval/rem-lit` | model-jvm112 | `{:v [:int "0"]}` | no claim: the inlined clojure.core/rem at arity 2 | no-claim |
+| `:minval/rem-lit` | model-bb | `{:v [:int "0"]}` | no claim: the inlined clojure.core/rem at arity 2 | no-claim |
+| `:minval/rem-lit` | model-js | `{:v [:int "0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/rem-lit` | model-nbb | `{:v [:int "0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/rem-boxed` | model-jvm112 | `{:v [:int "0"]}` | no claim: the inlined clojure.core/rem at arity 2 | no-claim |
+| `:minval/rem-boxed` | model-bb | `{:v [:int "0"]}` | no claim: the inlined clojure.core/rem at arity 2 | no-claim |
+| `:minval/rem-boxed` | model-js | `{:v [:int "0"]}` | no claim: the inlined clojure.core/rem at arity 2 | no-claim |
+| `:minval/rem-boxed` | model-nbb | `{:v [:int "0"]}` | no claim: the inlined clojure.core/rem at arity 2 | no-claim |
+| `:minval/mod-lit` | model-jvm112 | `{:v [:int "0"]}` | no claim: clojure.core/mod is not in the prelude | no-claim |
+| `:minval/mod-lit` | model-bb | `{:v [:int "0"]}` | no claim: clojure.core/mod is not in the prelude | no-claim |
+| `:minval/mod-lit` | model-js | `{:v [:double "-0.0"]}` | no claim: clojure.core/mod is not in the prelude | no-claim |
+| `:minval/mod-lit` | model-nbb | `{:v [:double "-0.0"]}` | no claim: clojure.core/mod is not in the prelude | no-claim |
+| `:minval/negate` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/negate` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/negate` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/negate` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/negate-boxed` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/negate-boxed` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/negate-boxed` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/negate-boxed` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/unchecked-negate` | model-jvm112 | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/unchecked-negate at arity 1 | no-claim |
+| `:minval/unchecked-negate` | model-bb | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/unchecked-negate at arity 1 | no-claim |
+| `:minval/unchecked-negate` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/unchecked-negate` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/mul-neg1` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/mul-neg1` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/mul-neg1` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/mul-neg1` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/mul-neg1-boxed` | model-jvm112 | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/mul-neg1-boxed` | model-bb | `{:throws :error}` | `{:throws :error}` | agree |
+| `:minval/mul-neg1-boxed` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/mul-neg1-boxed` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/abs` | model-jvm112 | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/abs at arity 1 | no-claim |
+| `:minval/abs` | model-bb | `{:v [:int "-9223372036854775808"]}` | no claim: the inlined clojure.core/abs at arity 1 | no-claim |
+| `:minval/abs` | model-js | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/abs` | model-nbb | `{:v [:double "9223372036854776000.0"]}` | no claim: a long outside the safe integers on the js tower | no-claim |
+| `:minval/sym` | model-jvm112 | `{:v true}` | no claim: a static member (interop) | no-claim |
+| `:minval/sym` | model-bb | `{:v true}` | no claim: a static member (interop) | no-claim |
+| `:minval/sym` | model-js | `{:v true}` | no claim: a name outside the modelled namespaces: js/Number.MIN_SAFE_INTEGER | no-claim |
+| `:minval/sym` | model-nbb | `{:v true}` | no claim: a name outside the modelled namespaces: js/Number.MIN_SAFE_INTEGER | no-claim |
+
+## F3 keyword and symbol constructors
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:kwedge/keyword-nil` | model-jvm112 | `{:v nil}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil` | model-bb | `{:v nil}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil` | model-js | `{:v nil}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil` | model-nbb | `{:v nil}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty` | model-jvm112 | `{:v [:kw ""]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty` | model-bb | `{:v [:kw ""]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty` | model-js | `{:v [:kw ""]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty` | model-nbb | `{:v [:kw ""]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-name` | model-jvm112 | `{:v [:vec ["" nil]]}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-name` | model-bb | `{:v [:vec ["" nil]]}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-name` | model-js | `{:v [:vec ["" nil]]}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-name` | model-nbb | `{:v [:vec ["" nil]]}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns` | model-jvm112 | `{:v :a}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns` | model-bb | `{:v :a}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns` | model-js | `{:v :a}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns` | model-nbb | `{:v :a}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns-eq` | model-jvm112 | `{:v [:vec [true nil]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns-eq` | model-bb | `{:v [:vec [true nil]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns-eq` | model-js | `{:v [:vec [true nil]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-nil-ns-eq` | model-nbb | `{:v [:vec [true nil]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-ns` | model-jvm112 | `{:v [:vec [[:kw "/a"] "" false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-ns` | model-bb | `{:v [:vec [[:kw "/a"] "" false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-ns` | model-js | `{:v [:vec [[:kw "/a"] "" false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/keyword-empty-ns` | model-nbb | `{:v [:vec [[:kw "/a"] "" false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns` | model-jvm112 | `{:v a}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns` | model-bb | `{:v a}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns` | model-js | `{:v a}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns` | model-nbb | `{:v a}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns-eq` | model-jvm112 | `{:v [:vec [true nil]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns-eq` | model-bb | `{:v [:vec [true nil]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns-eq` | model-js | `{:v [:vec [true nil]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/symbol-nil-ns-eq` | model-nbb | `{:v [:vec [true nil]]}` | no claim: clojure.core/symbol is not in the prelude | no-claim |
+| `:kwedge/name-qualified` | model-jvm112 | `{:v "b"}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/name-qualified` | model-bb | `{:v "b"}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/name-qualified` | model-js | `{:v "b"}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/name-qualified` | model-nbb | `{:v "b"}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/namespace-simple` | model-jvm112 | `{:v nil}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/namespace-simple` | model-bb | `{:v nil}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/namespace-simple` | model-js | `{:v nil}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/namespace-simple` | model-nbb | `{:v nil}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/name-nil` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/name-nil` | model-bb | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/name-nil` | model-js | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/name-nil` | model-nbb | `{:throws :error}` | no claim: clojure.core/name is not in the prelude | no-claim |
+| `:kwedge/namespace-nil` | model-jvm112 | `{:throws :error}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/namespace-nil` | model-bb | `{:throws :error}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/namespace-nil` | model-js | `{:throws :error}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+| `:kwedge/namespace-nil` | model-nbb | `{:throws :error}` | no claim: clojure.core/namespace is not in the prelude | no-claim |
+
+## F4 function-object reuse for closure-free fn*
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:fnid/inner-closure-free` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free-eq` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free-eq` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free-eq` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/inner-closure-free-eq` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/two-literals` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/two-literals` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/two-literals` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/two-literals` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/closures-equal` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/closures-equal` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/closures-equal` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/closures-equal` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected-identical` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected-identical` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected-identical` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/mapv-collected-identical` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/loop-collected` | model-jvm112 | `{:v false}` | `{:v false}` | agree |
+| `:fnid/loop-collected` | model-bb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/loop-collected` | model-js | `{:v false}` | `{:v false}` | agree |
+| `:fnid/loop-collected` | model-nbb | `{:v false}` | `{:v false}` | agree |
+| `:fnid/same-binding` | model-jvm112 | `{:v true}` | `{:v true}` | agree |
+| `:fnid/same-binding` | model-bb | `{:v true}` | `{:v true}` | agree |
+| `:fnid/same-binding` | model-js | `{:v true}` | `{:v true}` | agree |
+| `:fnid/same-binding` | model-nbb | `{:v true}` | `{:v true}` | agree |
+
+## F5 hash-order consistency (one host, one run)
+
+| probe | profile | host claim | model claim | verdict |
+|---|---|---|---|---|
+| `:hord/same-map-twice` | model-jvm112 | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:hord/same-map-twice` | model-bb | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:hord/same-map-twice` | model-js | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:hord/same-map-twice` | model-nbb | `{:v true}` | no claim: the model makes no claim | no-claim |
+| `:hord/array-map-2` | model-jvm112 | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:hord/array-map-2` | model-bb | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:hord/array-map-2` | model-js | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:hord/array-map-2` | model-nbb | `{:v [:vec [true false]]}` | `{:v [:vec [true false]]}` | agree |
+| `:hord/hash-map-fn-3` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-3` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-3` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-3` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-vs-into-3` | model-jvm112 | `{:v [:vec [true false]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-vs-into-3` | model-bb | `{:v [:vec [true false]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-vs-into-3` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/hash-map-fn-vs-into-3` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/hash-map is not in the prelude | no-claim |
+| `:hord/kw-8` | model-jvm112 | `{:v [:vec [true false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-8` | model-bb | `{:v [:vec [true false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-8` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-8` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-9` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-9` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-9` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-9` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-64` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-64` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-64` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-64` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-65` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-65` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-65` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-65` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-70` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-70` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-70` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-70` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-shuffled` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-shuffled` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-shuffled` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-shuffled` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-reduce-vs-into` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-reduce-vs-into` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-reduce-vs-into` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/kw-20-reduce-vs-into` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/int-20` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-20` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-20` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-20` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-100` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-100` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-100` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/int-100` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/str-20` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/str-20` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/str-20` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/str-20` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/str-collision-20` | model-jvm112 | `{:v [:vec [true true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/str-collision-20` | model-bb | `{:v [:vec [true true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/str-collision-20` | model-js | `{:v [:vec [true true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/str-collision-20` | model-nbb | `{:v [:vec [true true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/int-mod-collision-20` | model-jvm112 | `{:v [:vec [false true true]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/int-mod-collision-20` | model-bb | `{:v [:vec [false true true]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/int-mod-collision-20` | model-js | `{:v [:vec [true true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/int-mod-collision-20` | model-nbb | `{:v [:vec [true true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-3` | model-jvm112 | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-3` | model-bb | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-3` | model-js | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-3` | model-nbb | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8` | model-jvm112 | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8` | model-bb | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8` | model-js | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8` | model-nbb | `{:v false}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8-int` | model-jvm112 | `{:v false}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8-int` | model-bb | `{:v false}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8-int` | model-js | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-8-int` | model-nbb | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-20` | model-jvm112 | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-20` | model-bb | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-20` | model-js | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-20` | model-nbb | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-64` | model-jvm112 | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-64` | model-bb | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-64` | model-js | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-64` | model-nbb | `{:v true}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-int-20` | model-jvm112 | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-int-20` | model-bb | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-int-20` | model-js | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-int-20` | model-nbb | `{:v true}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-str-collision` | model-jvm112 | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-str-collision` | model-bb | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-str-collision` | model-js | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/assoc-dissoc-str-collision` | model-nbb | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/dissoc-array-map-order` | model-jvm112 | `{:v [:vec [[:vec [:b :c]] [:vec [:b :c :a]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/dissoc-array-map-order` | model-bb | `{:v [:vec [[:vec [:b :c]] [:vec [:b :c :a]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/dissoc-array-map-order` | model-js | `{:v [:vec [[:vec [:b :c]] [:vec [:b :c :a]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/dissoc-array-map-order` | model-nbb | `{:v [:vec [[:vec [:b :c]] [:vec [:b :c :a]]]]}` | no claim: clojure.core/dissoc is not in the prelude | no-claim |
+| `:hord/set-kw-20` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-20` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-20` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-20` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-3-hash-set` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/hash-set is not in the prelude | no-claim |
+| `:hord/set-kw-3-hash-set` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/hash-set is not in the prelude | no-claim |
+| `:hord/set-kw-3-hash-set` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/hash-set is not in the prelude | no-claim |
+| `:hord/set-kw-3-hash-set` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/hash-set is not in the prelude | no-claim |
+| `:hord/set-kw-8-into` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-8-into` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-8-into` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-8-into` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-9-into` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-9-into` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-9-into` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-9-into` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-int-8-disj` | model-jvm112 | `{:v [:vec [[:vec [[:int "7"] [:int "1"] [:int "3"] [:int "5"]]] [:vec [[:int "7"] [:int "1…` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-int-8-disj` | model-bb | `{:v [:vec [[:vec [[:int "7"] [:int "1"] [:int "3"] [:int "5"]]] [:vec [[:int "7"] [:int "1…` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-int-8-disj` | model-js | `{:v [:vec [[:vec [[:int "7"] [:int "3"] [:int "5"] [:int "1"]]] [:vec [[:int "7"] [:int "3…` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-int-8-disj` | model-nbb | `{:v [:vec [[:vec [[:int "7"] [:int "3"] [:int "5"] [:int "1"]]] [:vec [[:int "7"] [:int "3…` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-kw-70` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-70` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-70` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-kw-70` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/keyword is not in the prelude | no-claim |
+| `:hord/set-int-20` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/set-int-20` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/set-int-20` | model-js | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/set-int-20` | model-nbb | `{:v [:vec [true true]]}` | no claim: clojure.core/reverse is not in the prelude | no-claim |
+| `:hord/set-str-collision` | model-jvm112 | `{:v [:vec [true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-str-collision` | model-bb | `{:v [:vec [true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-str-collision` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-str-collision` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-int-mod-collision` | model-jvm112 | `{:v [:vec [true true]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-int-mod-collision` | model-bb | `{:v [:vec [true true]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-int-mod-collision` | model-js | `{:v [:vec [true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-int-mod-collision` | model-nbb | `{:v [:vec [true false]]}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-conj-disj` | model-jvm112 | `{:v true}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-conj-disj` | model-bb | `{:v true}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-conj-disj` | model-js | `{:v true}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-conj-disj` | model-nbb | `{:v true}` | no claim: clojure.core/disj is not in the prelude | no-claim |
+| `:hord/set-conj-disj-collision` | model-jvm112 | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-conj-disj-collision` | model-bb | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-conj-disj-collision` | model-js | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |
+| `:hord/set-conj-disj-collision` | model-nbb | `{:v true}` | no claim: clojure.core/concat is not in the prelude | no-claim |

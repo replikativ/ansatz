@@ -84,14 +84,22 @@
 
 (def model-profiles ["jvm112" "bb" "js" "nbb"])
 
+(def model-corpus
+  "The corpus files the model profiles run by default: the evaluation and evaluator probes (S2),
+   since S3 the review probes (every step's gate), equality and identity, state, and the
+   follow-ups (hash order). 17-review-resource is hosts only (a caught stack overflow: outside the
+   claim)."
+  ["corpus/10-evaluation.cljc" "corpus/15-evaluator.cljc" "corpus/16-review.cljc"
+   "corpus/20-data-equality.cljc" "corpus/50-dispatch-state-errors.cljc" "corpus/90-followups.cljc"])
+
 (defn run-model!
   "Run the CljCore model profiles (clj-hosts.cljcore-runner) in one JVM slot and split their
-   lines into results/raw/model-PROFILE.run1.out. Default corpus: the special-form files."
+   lines into results/raw/model-PROFILE.run1.out. Default corpus: `model-corpus`."
   [& args]
   (let [[profiles files] (if (= "--profiles" (first args))
                            [(str/split (second args) #",") (drop 2 args)]
                            [model-profiles args])
-        files (or (seq files) ["corpus/10-evaluation.cljc" "corpus/15-evaluator.cljc"])
+        files (or (seq files) model-corpus)
         out "results/raw/model.run1.all"
         cmd (concat ["clojure" "-J-Xmx1g" "-J-Xss16m" "-M:cljcore" "-m" "clj-hosts.cljcore-runner"]
                     profiles ["--"] files)]

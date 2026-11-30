@@ -1,5 +1,6 @@
 ;; Evaluator probes for CljCore (doc/clj-core-design.md §7.3). S2 adds items 3, 7, 8 and 9:
-;; forward references, recur positions, overlapping arities and apply, catch and finally.
+;; forward references, recur positions, overlapping arities and apply, catch and finally; S3
+;; items 2, 4, 5, 6 and 16: interning, redefinition, binding, with-redefs, hash-order consistency.
 ;; Probe format: see ../README.md.
 
 {:section "7.3 forward references" :predict :S}
@@ -56,3 +57,28 @@
 {:id :ev/throw-in-finally-replaces-throw :form (try (try (throw (ex-info "body" {})) (finally (throw (ex-info "fin" {})))) (catch #?(:clj Exception :cljs :default) e (ex-message e)))}
 {:id :ev/uncaught-through-finally :form (try (throw (ex-info "x" {:k 1})) (finally 2))}
 {:id :ev/catch-arity-exception :form (try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :default) e :arity))}
+
+{:section "7.3 vars, binding and redefinition" :predict :S}
+{:id :ev/def-in-fn-bound-later :setup [(defn probe-ev-g [] (def probe-ev-h 1))]
+ :form [(bound? #'probe-ev-h) (do (probe-ev-g) (bound? #'probe-ev-h))]}
+{:id :ev/redefine-callee-in-activation :setup [(defn probe-ev-c [] 1)]
+ :form (let [a (probe-ev-c)] (defn probe-ev-c [] 2) [a (probe-ev-c)])}
+{:id :ev/redefine-callee-via-caller :setup [(defn probe-ev-c2 [] 1) (defn probe-ev-c2-caller [] (probe-ev-c2))]
+ :form (let [a (probe-ev-c2-caller)] (def probe-ev-c2 (fn [] 2)) [a (probe-ev-c2-caller)])}
+{:id :ev/binding-throw-through :setup [(def ^:dynamic *probe-ev-d* 1) (defn probe-ev-read [] *probe-ev-d*)]
+ :form (try (binding [*probe-ev-d* 2] (throw (ex-info "x" {}))) (catch #?(:clj Exception :cljs :default) _ (probe-ev-read)))}
+{:id :ev/binding-nested-same-var :form (binding [*probe-ev-d* 2] [(probe-ev-read) (binding [*probe-ev-d* 3] (probe-ev-read)) (probe-ev-read)])}
+{:id :ev/set-after-inner-binding :form (binding [*probe-ev-d* 2] (binding [*probe-ev-d* 3] (set! *probe-ev-d* 4)) (probe-ev-read))}
+{:id :ev/set-returns-value :form (binding [*probe-ev-d* 2] [(set! *probe-ev-d* 5) (probe-ev-read)])}
+{:id :ev/binding-in-loop :form (loop [i 0 acc []] (if (< i 3) (recur (inc i) (conj acc (binding [*probe-ev-d* i] (probe-ev-read)))) acc))}
+{:id :ev/with-redefs-restored-after-throw :setup [(defn probe-ev-r [] :orig)]
+ :form [(try (with-redefs [probe-ev-r (fn [] :redef)] (throw (ex-info (str (probe-ev-r)) {}))) (catch #?(:clj Exception :cljs :default) e (ex-message e))) (probe-ev-r)]}
+{:id :ev/with-redefs-value :form [(with-redefs [probe-ev-r (fn [] :redef)] (probe-ev-r)) (probe-ev-r)]}
+{:id :ev/alter-var-root :setup [(def probe-ev-n 1)] :form [(alter-var-root #'probe-ev-n + 10) probe-ev-n]}
+{:id :ev/alter-var-root-in-binding :form (binding [*probe-ev-d* 7] [(alter-var-root #'*probe-ev-d* inc) (probe-ev-read)])}
+
+{:section "7.3 hash-order consistency" :predict :S}
+{:id :ev/hord-same-seq-twice :form (let [m (into {} (map (fn [k] [k k]) (range 20)))] (= (vec (seq m)) (vec (seq m))))}
+{:id :ev/hord-equal-maps-built-apart :form (let [m1 (into {} (map (fn [k] [k 1]) (range 20))) m2 (into {} (map (fn [k] [(- 19 k) 1]) (range 20)))] [(= m1 m2) (= (seq m1) (seq m2))])}
+{:id :ev/hord-equal-sets-built-apart :form (let [s1 (into #{} (range 20)) s2 (into #{} (map (fn [k] (- 19 k)) (range 20)))] [(= s1 s2) (= (seq s1) (seq s2))])}
+{:id :ev/hord-keys-vals-align :form (let [m (into {} (map (fn [k] [k (* 2 k)]) (range 20)))] (= (vec (map (fn [k] (* 2 k)) (keys m))) (vec (vals m))))}

@@ -1,6 +1,6 @@
 # CljCore: a formal core of Clojure, and λK on top of it (M1 design)
 
-**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings) and S2 (the evaluator, loader and front end for the pure special forms) are built; "S2 as built" in §8 lists where S2 refines this note.**
+**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note.**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
 Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
@@ -152,14 +152,31 @@ probes) (§9.2). The Klara questions block only the bridge (M2), not M1a or M1b.
   - `let`, `fn`, `loop` with destructuring: the 1.11+ map destructuring calls
     `PersistentArrayMap/createAsIfByAssoc` **(recalled, unverified)**. These reuse CljM's
     `destructure-bindings` (`translate.clj:395`).
-  - `case`: `case*` is a hash dispatch. It is desugared to tests with a hashed-key equality
-    primitive, as `CljM.caseIn` does (`colls.clj:534`).
+  - `case`: `case*` is a hash dispatch. The plan is to desugar it to tests with a hashed-key
+    equality primitive, as `CljM.caseIn` does (`colls.clj:534`); as built (S2, S3) `case` is
+    unmodelled and every use is no claim.
   - `binding`: the JVM expands it to `push-thread-bindings` plus `try`/`finally`; cljs expands it to
-    `set!` plus a restore.
+    `set!` plus a restore. The front end translates it to `binding_` (§1.2). Likewise
+    `with-redefs` (the JVM's `with-redefs-fn`: `.bindRoot` interop) and `vswap!` (`.reset`).
   - `doseq` and `for`: their chunked-seq expansions call `.nth` on chunks **(recalled)**.
-  - `defn`/`def` metadata: dropped, except `:dynamic`.
 
-  Any interop left after expansion is rejected by the model (no claim). It is never guessed.
+  Any interop left after expansion is no claim. It is never guessed.
+- **CljCore programs (the fragment).** The model's claims are about programs in this fragment;
+  the front end decides membership at translation, and a form outside it is **rejected** (where
+  the compiling hosts reject it: §1.2, D11) or **no claim** (everything else). It never reaches the
+  evaluator. Outside the fragment:
+  - primitive type hints: a `long`/`double` (or other primitive) tag on a parameter, an argument
+    vector, a `fn`/`defn` name or a local. The compiling JVM coerces (`((fn [^double x] x) 1)` is
+    `1.0`) or throws through the primitive interface (`Compiler.java` `FnMethod.parse`); SCI and
+    cljs ignore the tags. Other tags (`^String`) are hints and ignored;
+  - `^:const`: the JVM, bb and nbb inline the value at analysis, cljs rejects a redefinition. A
+    `^:const` def and every later def of that var are no claim;
+  - metadata whose values are not constants, on a literal, a `fn` form or a `def` name: the hosts
+    evaluate it (`MetaExpr`, SCI's analyzer; cljs not for `def`). Constant metadata (`:dynamic`,
+    `:doc`, `:private`, the reader's positions) is in the fragment and inert, except `:dynamic`;
+  - interop, and the macros and forms §1.2 and §1.6 leave out;
+  - redefining a clojure.core var (`def`, `set!`, `binding`, `with-redefs`, `alter-var-root` of
+    one): the model's core vars are fixed after the prelude (§1.4).
 - **M3: macroexpansion as evaluation.** clojure.core's macros run in the model over forms as data,
   with syntax-quote specified (report §8).
 - **The reader (L1)** is not modelled. Corpus forms are read by the host reader.
@@ -172,16 +189,16 @@ probes) (§9.2). The Klara questions block only the bridge (M2), not M1a or M1b.
 | `if` | Clojure truthiness: `nil` and `false` are false (λK `truthy`, `lk/term.clj:168-171`). The JVM tests identity against `Boolean.FALSE`, which differs only for interop booleans |
 | `do` | a `let_` with an unused binder. λK's expander also treats `do` as surface (`runtime/expand.clj` ns doc); that it uses `let` is **unverified** |
 | `let*` | nested single-binding `let_`, left to right |
-| `fn*` | multi-arity, at most one variadic arity, optional self name. A variadic rest arrives as a seq, or `nil` when empty (M0 `:eval/fn-variadic-rest-seq`, `:eval/fn-variadic-empty-rest`) |
+| `fn*` | multi-arity, at most one variadic arity, optional self name. A variadic rest arrives as a seq, or `nil` when empty (M0 `:eval/fn-variadic-rest-seq`, `:eval/fn-variadic-empty-rest`). Through `apply` the rest parameter is the remaining argument sequence as passed (`RestFn.applyTo`): the tail of a list argument is that list's tail, a list (`(apply (fn [& r] (list? r)) '(1 2))` is true on all five hosts); leading arguments are consed on with the host's `cons` |
 | `loop*` / `recur` | desugared to a self-recursive fn. A `recur` becomes a direct call of the enclosing loop's or arity's own function, passing a variadic rest as one argument (M0 `:eval/fn-recur-variadic`). Tail position and arity are checked statically; otherwise the form is *rejected* |
 | `letfn*` | a mutually recursive group (`letfn_`) |
-| `throw` | throws a value. With `Host.throwAny` false (JVM), a non-exception value throws a type error instead (M0 `:ex/throw-non-throwable`) |
+| `throw` | throws a value. With `Host.throwAny` false (JVM), a non-exception value throws a type error instead (M0 `:ex/throw-non-throwable`), except `nil`: `(throw nil)` raises `npe` (the `checkcast` passes `null`, `athrow` throws a `NullPointerException`). Calling `nil` (a local or a computed value) raises `npe` on the JVM; a literal `(nil …)` is rejected statically |
 | `try` / `catch` / `finally` | catch clauses in order, by selector (§3.2). `finally` runs after the body or the handler and keeps their outcome; a throw in `finally` replaces it |
 | `def` | interned at analysis, as the compiler does; the root is published with a fresh stamp when the form runs. Its value is `#'g` (JVM, bb, nbb) or the value (cljs), per `Host.defValue` (M0 `:eval/def-returns-var`) |
 | `var` | `#'g`, a var value. Calling it calls the var's current value (M0 `:eval/var-call`) |
-| `set!` | on dynamic vars only: sets the innermost thread binding. Outside a binding it throws (JVM) or sets the root (cljs), per `Host.setRoot` (M0 `:dyn/set-bang-root`) |
-| `binding` (intercepted macro) | installs a thread-binding frame. On a non-dynamic var it throws (JVM) or binds (cljs), per `Host` (M0 `:dyn/binding-non-dynamic`) |
-| `case*` (via `case`) | hashed-key equality on constant tests. No match throws `IllegalArgument` |
+| `set!` | on dynamic vars only: sets the innermost thread binding and gives the value. Outside a binding it throws (JVM) or sets the root (cljs), per `Host.setRoot` (M0 `:dyn/set-bang-root`) |
+| `binding` (intercepted macro) | computes the values in order, then installs a thread-binding frame (a `bound` frame in the term); a var repeated in the vector takes its last value, as `hash-map` keeps the last key. On a non-dynamic var it throws (JVM, bb, nbb) or binds (cljs), per `Host.bindNonDyn` (M0 `:dyn/binding-non-dynamic`). The body is inside a `try` (no `recur` across it) |
+| `case*` (via `case`) | hashed-key equality on constant tests. No match throws `IllegalArgument`. Not built yet: `case` is no claim |
 
 Not in scope:
 
@@ -195,12 +212,12 @@ Not in scope:
 |---|---|
 | `nil`, booleans | |
 | longs | JVM tower: 64-bit, `+ - * inc dec` throw on overflow. JS tower: exact only below 2^53 |
-| BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1 |
+| BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1. A BigInt literal in long range is no claim (CljM folds it into a long), so `big` holds values outside the long range |
 | doubles | IEEE binary64 **as bit patterns** (§3.2). `=`, `<`, `zero?`, `NaN?` and exact conversions are specified on the bits. Rounding arithmetic (`+ - * /`) and printing are no claim until an IEEE model lands, which needs no change to `Tm`. Mixed long/double operations and division by zero stay no claim: the JVM result depends on the compiler path (M0 `:div0/*`) |
 | chars | JVM. On cljs `Host.charIsStr` holds (`\a` is `"a"`) |
 | strings | UTF-16 code units. `count` and `subs` agree on all five hosts (M0 `:str/count-non-bmp`) |
 | keywords, symbols | namespace and name kept apart (`name`/`namespace`, M0 `:name/basic`) |
-| lists, vectors, realized seqs, maps, sets, map entries | Maps are array maps (insertion order) or hashed (oracle order), per `Host.arrayMap`. Sets are always hashed |
+| lists, vectors, realized seqs, maps, sets, map entries | Maps are array maps (insertion order) or hashed (oracle order), per `Host.arrayMap`. Sets are hashed on the JVM; cljs and nbb back a set of at most 8 elements by an array map, so no order is claimed for those. A map entry is its own value (`ent`), which iterating a map yields (§3.4). Known gap: Clojure 1.13 decides array-map-ness per operation (§3.6); until a profile models that, a 1.13 map of 9–64 entries has no order claim |
 | closures | with identity (§3.3) |
 | vars `#'g` | by qualified name |
 | atoms, volatiles | heap cells with identity (L5, single-threaded) |
@@ -214,7 +231,7 @@ Excluded from v1:
 - regexes;
 - transients;
 - unrealized lazy seqs (§1.4);
-- metadata beyond var `:dynamic`;
+- metadata beyond var `:dynamic` (constant metadata is inert; computed metadata is outside the fragment, §1.1);
 - Java and JS objects, and arrays.
 
 ### 1.4 Library: primitives and prelude
@@ -248,12 +265,16 @@ variadic arithmetic and comparison, `map`, `filter`, `reduce`, `into`, `update`,
   defines `+` over a binary `Numbers.add`.
 - A call of a core function at an arity where JVM `:inline` metadata applies becomes the primitive,
   as the JVM compiler does it.
-- Redefining a core var is no claim, because SCI does not inline.
+- Redefining a core var is no claim, because SCI does not inline; so the model's clojure.core
+  roots are fixed after the prelude.
 
 **Laziness in v1: eager under `quiet`, and infinite seqs out of scope.**
 
 - Lazy library functions realize their whole result at once, inside a runtime frame `quiet`.
   - A throw, a state change or output inside the frame becomes **no claim**.
+  - So does a read that a later realization could see differently: a cell's value, a thread
+    binding, the root of a var outside clojure.core (a lazy seq realized after an
+    `alter-var-root` sees the new root on every host).
   - A pure, terminating realization gives exactly the lazy result.
 - Anything whose meaning depends on *when* realization happens gets no claim:
   - which `try` catches the error (M0 `:lazyex/*`);
@@ -613,7 +634,8 @@ minimum of 3 runs, all 23 constructors of §3.3):
 (a/inductive CljCore.Kind [] (list) (vec) (seq [o Ord]) (set))      ; maps are `hmap`, below
 
 (a/inductive CljCore.ErrKind []
-  (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported))
+  (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported)
+  (npe))   ; NullPointerException: (throw nil), calling nil (§1.2); Throwable, Exception and its own selector catch it
 
 ;; catch selectors: Throwable/:default, Exception (not Error kinds), ExceptionInfo, one built-in kind
 (a/inductive CljCore.Sel [] (all) (exception) (exInfo) (kind [k ErrKind]))
@@ -758,6 +780,19 @@ Four normalizations connect them:
      | chains | lists |
      | `vstr`/`vkw`/`vsym` | encoded to UTF-16 with the namespace split off |
 
+   - **Map entries.** A map entry is its own value in `Tm`, `ent e`, and iterating a map at the
+     term level yields entries: `seq`, `first`, `rest`, `next` and `cons` onto any map (array or
+     hashed) never go through CljM, so `(first {:a 1})` is `ent`. CljM has no map-entry value
+     yet, so `πM (ent e)` is the two-element vector, and `ιM` never yields `ent`. That is sound
+     because no CljM operation CljCore reaches can tell an entry from a two-element vector: the
+     primitive table calls CljM only for arithmetic and comparison, `=`, `conj`, `get`, `assoc`,
+     `nth`, `seq`, `first`, `rest`, `next`, `cons`, `str`, `range`, the type tests (`vector?` is true and
+     `map?` false for both) and the literal checks, and on every host an entry behaves as that
+     vector under them (`conj`/`assoc` on an entry give a vector). The operations that do tell
+     them apart, `key`, `val`, `find`, `map-entry?`, `empty`, are not in the table; S4 adds them
+     on `ent` at the term level, and a CljM map-entry value (with `ιM`/`πM` mapping it to `ent`)
+     is a follow-up that changes `ansatz.clj-model`.
+
    - λK's data enters through a separate `ιK : Datum → Tm`, which belongs to the bridge in
      klara-lk (§4.2).
 2. **The `a/defn` contract as a theorem schema over the chain.** Let `f` be an accepted `a/defn` at
@@ -794,6 +829,9 @@ Four normalizations connect them:
      - `ιV` yields insertion-ordered maps only where Clojure keeps them (at or below the host's
        array-map threshold).
      - Above the threshold, `ιV` yields `hashed` maps, whose order is the oracle's.
+     - The threshold is the host's (`Host.arrayMap`, §3.6). As built, the copies in `embed.edn`
+       (`mapOrd`), `prims.edn` (`arrayMapOf`), the front end (`map-ord`) and CljM still hard-code
+       8, which is right for the four profiles; a jvm113 profile has to take it from the Host.
      - `πV` answers none for hashed maps whose order would become visible. `CljM.toValue?` already
        does this for maps over 8 entries and sets over 1 element (`boundary.clj:29-30`).
    - **Doubles.** `Value.vfloat` and CljM's `vdouble` hold Lean `Float`; CljCore holds bits
@@ -808,12 +846,13 @@ Four normalizations connect them:
 (a/inductive CljCore.World [] (empty) (bind [g (List Nat)] [c VarCell] [rest World]))
 (a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v Tm] [rest Heap]))
 
-;; The oracle: every choice Clojure leaves unspecified.
-;; A permutation is chosen by an index (mod n!), so every oracle is valid by construction
-;; (R5RS §7.2's permute/unpermute).
+;; The oracle: every choice Clojure leaves unspecified; every oracle is valid by construction.
+;; A hashed collection iterates in its insertion order stably sorted by its keys' positions (a
+;; stable sort is a permutation); a literal's order is a permutation chosen by an index (mod n!,
+;; R5RS §7.2's permute/unpermute).
 (a/structure CljCore.Oracle []
-  (hashOrder (=> Tm Nat))     ; iteration order of a hashed collection, as a function of its value
-  (litOrder  (=> Nat Nat)))   ; evaluation order of a large map literal's parts, by choice counter
+  (hashOrder (=> Tm Nat))     ; a key's position in hash iteration order (a map's key, a set's element)
+  (litOrder  (=> Nat Nat)))   ; evaluation order of a hash-ordered literal's parts, by choice counter
   ;; later: scheduling (M5)
 
 ;; world, last stamp issued (λK's s), heap, allocation counter (closure and cell ids),
@@ -839,33 +878,40 @@ Four normalizations connect them:
 (a/inductive CljCore.Move   [] (go [c Config]) (halt [r Result]))
 
 (a/defn ev   [H :- Host, or :- Oracle, w :- World, h :- Heap, dyn :- (List (Prod (List Nat) Tm)),
-              a :- Nat, q :- Nat, t :- Tm] Out ...)
+              qt :- Bool, a :- Nat, q :- Nat, t :- Tm] Out ...)   ; qt: inside `quiet`
 (a/defn move [H :- Host, or :- Oracle, c :- Config] Move ...)          ; settle, as lk/core.clj:385-397
 (a/defn step [H :- Host, or :- Oracle, c :- Config] (Option Config) ...)
 (a/defn run  [H :- Host, or :- Oracle, fuel :- Nat, c :- Config] Result ...)  ; as lk/core.clj:408-411
 
-;; the relational reading
+;; the relational reading (a host run that hits a resource limit is outside it, §3.7)
 (a/defn Allowed [H :- Host, c :- Config, r :- Result] Prop
   (Exists (fn [or :- Oracle] (Exists (fn [k :- Nat] (= Result (run H or k c) r))))))
 ```
 
 **Oracles.**
 
-- **Hash order is a function of the collection value**, not a fresh choice per traversal. So
-  `(= (seq m) (seq m))` stays true, and the same map iterates the same way every time, as on every
-  host.
-- The value given to `hashOrder` includes its insertion history (the list order of `es`). That
-  over-approximates real hosts, which are deterministic in the key set except for full-hash
-  collisions, where `PersistentHashMap`'s collision nodes keep insertion order **(recalled)**. The
-  over-approximation keeps the model sound.
-- **Order of evaluating a large map literal.** Where `Host.arrayMap` says the literal is hashed,
-  the JVM evaluates its parts in the hash order of the read map (report §3.1). The model takes that
-  order from `litOrder` at the choice counter `q`.
+- **Hash order is a function of the keys**, not a fresh choice per traversal. `hashOrder` gives
+  each key (a map's key, a set's element) a position, and a hashed collection iterates in its
+  insertion order (the list order of `es`) stably sorted by its keys' positions. So `(= (seq m)
+  (seq m))` stays true, the same map iterates the same way every time, and equal collections
+  whose keys have distinct positions iterate alike whatever their insertion history, as on every
+  host (M0 `:hord/*`). Keys of equal position are a collision group and keep their insertion
+  order, as `PersistentHashMap`'s collision nodes do (M0 `:hord/str-collision-20`: `"Aa"` and
+  `"BB"`). A HAMT orders distinct hashes by their 5-bit chunks, a total order independent of the
+  other keys, so a position per key describes every host's order.
+- The order applies where a map or set is iterated: `seq`, `first`, `rest`, `next`, and `cons`
+  onto one. cljs and nbb back a set of at most 8 elements by an array map (insertion order, which
+  a set literal read by the JVM reader does not keep), so the js profiles claim no order for those.
+- **Order of evaluating a hash-ordered literal.** Where `Host.arrayMap` says a map literal is
+  hashed (9+ entries), the JVM evaluates its entries in the hash order of the read map (report
+  §3.1); a set literal is always a hash set, so its elements too. The model takes that order from
+  `litOrder` at the choice counter `q`.
 - **What the oracle replaces.** A precise set ("some permutation of these entries") replaces the
   former blanket no claim on hash order and on large map literals.
 - **What stays no claim.** Behaviour the model does not track at all: identity of data, compiler
   paths, unspecified operations on doubles.
 - **Laziness.** Eager under `quiet` (§1.4).
+- **Resource limits** are outside `Allowed` (§3.7).
 
 **`ev`, frames and outcomes.**
 
@@ -873,6 +919,8 @@ Four normalizations connect them:
   carries:
   - the dynamic environment `dyn`, extended at each `bound` frame (as λK threads the stage level
     `l`);
+  - whether it is inside `quiet` (`qt`), where reads a later realization could see differently
+    are no claim (§1.4);
   - read access to `w` (globals) and `h` (derefs).
 - **Dynamic vars.** `glob g` with `g` dynamic reads the innermost binding in `dyn`, else the root.
   A closure created inside `binding` and called outside it sees the root
@@ -880,20 +928,21 @@ Four normalizations connect them:
 - **State changes** are outcomes with a continuation `k`. They pass frames through the frame
   function, as `pub` does in λK (`lk/core.clj:62-71`):
   - `bound` intercepts `setd` for its vars;
-  - `quiet` turns every state change, `thrown` and `emit` into `noClaim`;
+  - `quiet` turns every state change, `thrown` and `emit` into `noClaim`, and a value leaves it;
   - `try_` passes them through;
   - `settle` applies them at the root:
     - `pub` with stamp `s + 1`, exactly as λK (`lk/core.clj:390`);
     - `setd` at the root follows `Host.setRoot`;
     - `store` and `alloc` act on the heap;
-    - `emit` appends to `out`.
+    - `emit` appends to `out` (M2; until then no claim).
 - **`noClaim` is absorbing.** It passes `try_` and `finally` untouched.
 - **Moves** follow §1.5. Stamping is part of the beta move.
 
 **Outcomes.**
 
-- **Loader.** Runs top-level forms in order. For each form it interns the names, stamps the `fnv`
-  nodes, and runs the form.
+- **Loader.** Runs top-level forms in order. For each form it interns the names, marks the
+  `^:dynamic` ones dynamic (the compiler does both at analysis), stamps the `fnv` nodes, and runs
+  the form.
 - **Outcome of a program.** Either `rejected r` from the front end, or a `Result` plus the final
   `Config` from the run, for a given oracle. There is no effect outcome; λK adds `eff`.
 
@@ -929,14 +978,26 @@ Four normalizations connect them:
 |---|---|---|---|---|---|---|
 | `tower` | jvm | jvm | jvm | js | js | jvm (checked; primitives refuse doubles and BigInt) |
 | `charIsStr` | false | false | false | true | true | — (no chars) |
-| `arrayMap n kw` | n ≤ 8 | n ≤ 8 ∨ (kw ∧ n ≤ 64) (M0) | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
+| `arrayMap n kw` | n ≤ 8 | per operation, not a function of the final map (below); interim: n ≤ 8, and no order claim for 9–64 entries | n ≤ 8 | n ≤ 8 | n ≤ 8 | never (all maps hashed) |
 | `hashOrd` | any | any | any | any | any | fixed: canonical (λK `cmp`) |
 | `prims` | CljM ops through the embedding, plus throw refinements | as jvm112, but `merge`/`select-keys` on non-maps are no claim (M0's 1.13 rows) | = jvm112 (0 of 3066 contract instances differ, M0) | js column (numbers, equality) | = cljs | λK `primApply` through `ιK` (`lk/prim.clj:225-252`) |
 | `throwAny` | false | false | false | true | true | true |
 | `defValue` | var | var | var | value | var | nil (Δ14) |
-| `setRoot` | throws | throws | throws | sets | sets **(unverified for nbb)** | — (no dynamic vars) |
+| `setRoot` | throws | throws | throws | sets | sets | — (no dynamic vars) |
+| `bindNonDyn` | false | false | false | true | false (SCI checks the flag) | — |
 | `arityCheck` | true | true | true | false | false | true |
 | `staticReject` | true | true | false | true | false | true (expander) |
+
+**The array-map rule is a known gap for 1.13.** Clojure 1.13 decides per operation:
+`PersistentArrayMap.assoc` stays an array map while the added key is a keyword and the array
+holds fewer than 64 entries, creation (`canBePAM`) requires the keys after the 8th to be keywords,
+and transients still promote at 8 (master `2cea6925`), while alpha11 keeps a 64-keyword `into`
+an array map (M0 `:order/kw-map-into-64`). So `(assoc (zipmap (range 8) (range 8)) :k 8)` is a
+9-entry array map with mixed keys, which no function of `(entries, all keys keywords)`
+describes. Until `arrayMap` becomes a per-operation field, a jvm113 profile treats maps of 9–64
+entries as hashed: no order claim, which is sound, since the oracle can produce insertion order.
+The threshold comes from the Host; the copies of 8 in the code (§3.4 item 4) are right for the
+four profiles built.
 
 **Hashing.**
 
@@ -962,6 +1023,14 @@ the harness (§7). The theorems quantify over these instances.
   - the output trace.
 - Across oracles, a host outcome **conforms** when some oracle produces a result with the same claim
   (`Allowed`, §3.5).
+- **Resource limits.** A host run that hits a resource limit (stack, heap), **even if the program
+  catches the error**, is outside the claim. The model has no resource bound: given enough moves it
+  computes the value, so `Allowed` contains outcomes that a host with a finite stack does not
+  produce (every host turns deep recursion into a catchable error: `(try (deep 1000000) (catch
+  Throwable _ :overflow))` is `:overflow` on all five, `17-review-resource.cljc`). The theorems
+  carry "the host run hits no resource limit" as a hypothesis. The harness cannot see a caught
+  resource error, so a probe that catches `Throwable` (`Error`, `:default`) around unbounded
+  recursion is a blind spot.
 - Maps and sets inside a value are compared without order. Order is observed only through
   operations, whose results the oracle fixes.
 - A program is a sequence of top-level forms, observed form by form.
@@ -1297,8 +1366,9 @@ CljM itself should do the same, or be pinned to 1.12.
 
 ### 7.2 The claim-level comparison rule
 
-A host outcome conforms to the model if **some oracle** produces it. For probe `p`, profile `M_H`
-and host claim `h` (identical over runs; M0 saw no nondeterminism), the checker:
+A host outcome conforms to the model if **some oracle** produces it (`Allowed`); a host run that
+hits a resource limit, even a caught one, is outside the claim (§3.7). For probe `p`, profile
+`M_H` and host claim `h` (identical over runs; M0 saw no nondeterminism), the checker:
 
 1. Runs `M_H` under the default oracle. If that oracle's claim equals `h`, the verdict is `agree`.
 2. Otherwise, if the run consulted the oracle, searches for an oracle that produces `h`.
@@ -1307,6 +1377,10 @@ and host claim `h` (identical over runs; M0 saw no nondeterminism), the checker:
    - At each point it enumerates permutations, guided by the order visible in `h`.
    - It stops at a bound.
    - If an oracle is found, the verdict is `agree`.
+   - As built (S3, `clj-hosts.cljcore-runner/search`): exhaustive over the weak orders of at most 4
+     consulted keys and the permutations of at most two literals of at most 4 parts; otherwise
+     keys in the order they appear in `h`, and literal permutations repaired by the reordering
+     between the model's claim and `h`; at most 400 runs.
 
 Further verdicts:
 
@@ -1326,7 +1400,8 @@ Further verdicts:
 
 ### 7.3 Evaluator probes still needed
 
-New entries go in `corpus/15-evaluator.cljc`:
+New entries go in `corpus/15-evaluator.cljc`. S2 added items 3, 7, 8 and 9, S3 items 2, 4, 5, 6
+and 16 (sections "7.3 vars, binding and redefinition" and "7.3 hash-order consistency").
 
 1. Closure identity across activations: `(let [g (fn [] (fn [] 1))] (identical? (g) (g)))`;
    capturing variants; `(identical? f (first [f]))`.
@@ -1430,6 +1505,64 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
 - A keyword or symbol called at a non-lookup arity throws on compiling hosts and is no claim on
   SCI hosts (`staticReject`), which reject it statically.
 
+**S3 as built** (resources `ansatz/clj_core/{types,eval,prims,prelude}.edn`,
+`ansatz.clj-core.front`, the harness runner's oracle search; M1a is complete with it):
+
+- **Vars.** `def` publishes with stamp `s + 1` (S2). A `^:dynamic` def marks the var when the
+  form is loaded (the compiler sets the flag when it analyzes the def): the loader takes the
+  form's dynamic names besides its interned ones (`loadForm … gs ds t`, `markDynAll`). A later
+  def of the var without the flag is no claim (it clears the flag on clj and nbb, not on bb and
+  cljs). `binding` becomes lets for the values, then `binding_ ps b`, whose move checks each var
+  and installs `bound ps b`; a repeated var keeps only its last value. `set!` is `setv`, whose
+  `setd` the innermost `bound` frame for the var catches; otherwise `settle` follows
+  `Host.setRoot`. `alter-var-root` applies f to the root and publishes the result (`bindRoot`, a
+  publication that gives the value); cljs has none (no claim). `with-redefs` runs as the JVM's
+  `with-redefs-fn` (values, old roots, roots set, the body called as a fn, the old roots
+  restored in a `finally`), in the cljs expansion's order on the js profiles; a repeated var is
+  no claim. `bound?` reads roots and frames.
+- **Atoms and volatiles** live in the heap, a log (a write puts the cell's new value in front).
+  `atom`/`volatile!` allocate (`alloc`), `reset!`/`vreset!` write (`store`), `deref` reads,
+  `vswap!` is its expansion. `swap!` applies f in the model; on the JVM a write to the atom by f
+  itself (the heap length changed) would make the compare-and-set retry, which is no claim; cljs
+  writes f's result regardless. `compare-and-set!` compares with the host's `identical?` on the
+  JVM (no claim where data identity is not modelled) and with `=` on cljs.
+- **`quiet b`**: S3's prelude realizes `map` and `filter` (one collection) under it; a value
+  leaves it; state changes and throws inside it, and the reads of §1.4, are no claim.
+- **Oracle**, as §3.5 now states it. This refines the first design, where `hashOrder` took the
+  collection with its whole insertion history: it takes a key, and a hashed collection iterates
+  in its insertion order stably sorted by its keys' positions. `litPerm build th…` evaluates a
+  hash-ordered literal's thunks in the permutation `litOrder` chooses.
+- **`Allowed H c r`** as in §3.5, with `allowed_of_run`. `run_mono` is untouched: the new outcomes
+  are applied by `settle`, and the proof uses only that `move` is a function.
+- **Review fixes** (probes `corpus/16-review.cljc`, `17-review-resource.cljc`; host claims in
+  `results/review-hosts.md`): the fragment of §1.1 in the front end (primitive hints, `^:const`,
+  computed metadata: no claim, never reaching the evaluator); `apply`'s rest parameter as
+  `RestFn.applyTo` passes it (`applyPrim` with the leading arguments and the last argument's seq
+  apart); `ErrKind.npe` for `(throw nil)` and calling nil; vector indices outside the int range
+  defer to CljM's guard (`intArg`); `keys`/`vals` claim only for a map or empty input; map entries
+  as `ent` wherever a map is iterated (§3.4); the 1.13 array-map rule and the resource-limit
+  assumption in §3.6 and §3.7.
+- **Front end.** A name that a form the model made no claim on may define on the host (a
+  `defrecord`'s `->R`, a `defprotocol`'s methods, a `def` inside it) is no claim when a later
+  form references it, not "unable to resolve". `bound?` and `alter-var-root` are not in
+  cljs.core (no claim on the js profile; nbb has them). nbb, like bb, refuses to bind a
+  non-dynamic var (`Host.bindNonDyn` false).
+- **Harness.** The runner searches oracles as §7.2 states. The search runs per probe, from the
+  session state before it, so consecutive probes may use different oracles (each probe's claim is
+  compared on its own). With the hosts re-run (`results/results.edn`, 3726 probes), the model
+  corpus shows 0 `model-bug` and 0 `unresolved` on all four profiles; on S3's gated sections the
+  claims cover, per profile (jvm112, bb, js, nbb): vars and dynamic binding 8/13 each; argument
+  and let evaluation order 14/20 each; map/set literal evaluation order 6/6 each; §7.3 vars,
+  binding and redefinition 12, 12, 9, 10 of 12; §7.3 hash-order consistency 4/4 each (2 found
+  by the search). The default model corpus is `10-evaluation`, `15-evaluator` (with §7.3's
+  probes 2, 4, 5, 6 and 16, added in S3), `16-review`, `20-data-equality`,
+  `50-dispatch-state-errors` and `90-followups`.
+
+**Every step's gate** includes the review probes (`corpus/16-review.cljc`: no `model-bug` on any
+profile), and every primitive `prims.edn` re-implements on terms is tested against its CljM
+original on closure-free inputs, since such copies can drop CljM's guards (as `itemAt`, `getVec`,
+`assocVec` and `nthTm` dropped the int-range guard).
+
 Besides S6 and S7, M2 holds, in the order of §5.4:
 
 - the denotation with adequacy, merged with the translator adequacy;
@@ -1494,6 +1627,10 @@ Laziness is not in M2: it is **M4/M5**. Until then infinite seqs stay out of sco
 | D9 | Protocols, multimethods and records stay excluded until M4 (was Q7) | §1.6 |
 | D10 | Closure identity by activation stamps. The cljs/nbb function-object reuse probe remains an M0 follow-up (Q12) (was Q8) | §3.3 |
 | D11 | Static rejection is a claim only for compiling hosts (`staticReject`); for SCI hosts it is no claim (was Q9) | §3.6, §7.2 |
+| D12 | CljCore programs are a fragment decided by the front end: primitive type hints, `^:const` and computed metadata are outside it (no claim); corners at the syntactic edge are excluded there, not guarded in the evaluator | §1.1 |
+| D13 | Hash order is a position per key; a hashed collection iterates in its insertion order stably sorted by them (collision groups keep insertion order) | §3.5 |
+| D14 | A host run that hits a resource limit, even a caught one, is outside the claim; the theorems carry it as a hypothesis | §3.7, §7.2 |
+| D15 | Map entries are `ent` values wherever CljCore iterates a map; a CljM map-entry value (and `ιM`/`πM` for it) is a follow-up, needed before S4 adds `key`/`val`/`find`/`map-entry?` | §3.4 |
 
 ### 9.2 Open
 
@@ -1519,4 +1656,9 @@ the bridge** (S6, S7 in M2), not M1a or M1b.
   - `(quot Long/MIN_VALUE -1)` (Δ22);
   - `(keyword nil)` (Δ21);
   - cljs and nbb function-object reuse for closure-free `fn*` (§3.3, D10);
-  - the hash-order consistency probes (§7.3 item 16).
+  - the hash-order consistency probes (§7.3 item 16): run as `90-followups` F5 and S3's
+    `15-evaluator` section "7.3 hash-order consistency" (done).
+- **Q13. The 1.13 array-map rule.** Model `Host.arrayMap` per operation (assoc, creation,
+  transients), or keep a jvm113 profile at "no order claim for 9–64 entries" (§3.6)?
+- **Q14. A CljM map-entry value** (D15): a new `CljM.V` constructor with its operations and proof
+  cases, or a flag on the two-element vector?

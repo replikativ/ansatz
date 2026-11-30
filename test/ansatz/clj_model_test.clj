@@ -436,7 +436,9 @@
    {:exhausted true} | {:rejected msg}."
   [p form & {:keys [setup fuel] :or {fuel 2000000}}]
   (let [[o _] (cev/run-probe (session p) {:setup setup :form form} :fuel fuel)]
-    (cond (:result o) (cev/result-value (:result o))
+    (cond (:result o) (try (cev/result-value (:result o))
+                           (catch clojure.lang.ExceptionInfo e
+                             (if (::cev/unclaimable (ex-data e)) {:no-claim true} (throw e))))
           (:setup-failed o) {:setup-failed (:setup-failed o)}
           :else o)))
 
@@ -486,12 +488,14 @@
       :else false)))
 
 (def ^:private s2-theorems
-  ["CljCore.runC_mono_all" "CljCore.runC_mono" "CljCore.run_mono"])
+  ["CljCore.runC_mono_all" "CljCore.runC_mono" "CljCore.run_mono" "CljCore.allowed_of_run"])
 
 (def ^:private s2-defs
   ["CljCore.ev" "CljCore.evL" "CljCore.evEs" "CljCore.evE" "CljCore.evO" "CljCore.settle" "CljCore.move"
    "CljCore.step" "CljCore.runC" "CljCore.run" "CljCore.loadForm" "CljCore.loadAll" "CljCore.primsJvm"
-   "CljCore.primsJs" "CljCore.jvm112" "CljCore.bb" "CljCore.js" "CljCore.nbb"])
+   "CljCore.primsJs" "CljCore.jvm112" "CljCore.bb" "CljCore.js" "CljCore.nbb"
+   ;; S3
+   "CljCore.Allowed" "CljCore.hashSort" "CljCore.permOf" "CljCore.boundOut" "CljCore.quietOut" "CljCore.markDynAll"])
 
 (deftest clj-core-evaluator-is-kernel-checked
   (clj-core-eval!)
@@ -567,8 +571,8 @@
                   (fn [] (loop [i 0] (try 1 (catch Exception e (recur 1)))))]]
         (is (:rejected (tr f)) (pr-str f))))
     (testing "no claim where the model does not cover the form"
-      (doseq [f '[(.toString 1) (String. "a") (atom-s2) #{(inc 1) (dec 1)} (set! *warn-on-reflection* true)
-                  (case 1 1 :a) (binding [*out* nil] 1) 1N (map inc [1]) (def ^:dynamic *s2-dyn* 1)]]
+      (doseq [f '[(.toString 1) (String. "a") (atom-s2) (set! *warn-on-reflection* true)
+                  (case 1 1 :a) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
         (let [r (tr f)] (is (or (:no-claim r) (:rejected r)) (pr-str f)))))
     (testing "loop* becomes a let and a self-application; a non-recurring loop just the let"
       (let [t (:tm (tr '(loop [i 0] (if (< i 3) (recur (inc i)) i))))]
@@ -576,7 +580,22 @@
         (is (= 10 (nth (nth t 2) 0)) "app of the loop function"))
       (is (= [11 [0 [2 0]] [9 0]] (:tm (tr '(loop [i 0] i))))))
     (testing "defs are interned when analyzed"
-      (is (= ["clj-core.s2-test/s2-def-a"] (:defs (tr '(let [v (def s2-def-a 1)] v))))))))
+      (is (= ["clj-core.s2-test/s2-def-a"] (:defs (tr '(let [v (def s2-def-a 1)] v))))))
+    (testing "a ^:dynamic def is marked when analyzed; a later def without the flag is no claim"
+      (is (= ["clj-core.s2-test/*s3-dyn*"] (:dyns (tr '(def ^:dynamic *s3-dyn* 1)))))
+      (is (:no-claim (tr '(def *s3-dyn* 2)))))
+    (testing "outside the fragment (§1.1): primitive hints, ^:const, computed metadata are no claim"
+      (doseq [f '[((fn [^double x] x) 1) ((fn ^long [x] x) 1.5) (fn [x] (let [^long y x] y)) (def ^:const s3-k 1)
+                  ^{:k (throw (ex-info "m" {}))} [1 2] (let [f ^{:k (inc 1)} (fn [] 1)] (f))
+                  (def ^{:k (inc 1)} s3-m 1)]]
+        (is (:no-claim (tr f)) (pr-str f)))
+      (is (:no-claim (tr '(def s3-k 2))) "a later def of a ^:const var")
+      (is (:tm (tr '((fn [^String x] x) 1))) "a non-primitive tag is a hint")
+      (is (:tm (tr '(def ^{:doc "d" :private true} s3-doc 1))) "constant metadata is in the fragment"))
+    (testing "hash-ordered literals: their parts become thunks called in the oracle's order"
+      (is (= (front/prim-op :litPerm) (nth (:tm (tr '#{(inc 1) (dec 1)})) 1)))
+      (is (= (front/prim-op :mapLit) (nth (:tm (tr '{(inc 1) 1 (dec 1) 2})) 1)) "a small map literal: source order")
+      (is (= (front/prim-op :litPerm) (nth (:tm (tr (into {} (map (fn [i] [(keyword (str "k" i)) (list 'inc i)])) (range 9)))) 1))))))
 
 (deftest clj-core-profiles
   (clj-core-eval!)
@@ -592,6 +611,154 @@
     (is (:no-claim (model :js '(+ 9007199254740991 1))))
     (is (= 1 (:value (model :js '(try (throw 1) (catch :default e e))))))
     (is (:thrown (model :jvm112 '(throw 1))) "JVM: a ClassCastException")))
+
+;; ── CljCore S3: state and the oracle ─────────────────────────────────────────────────────────
+
+(def ^:private s3-forms
+  "Forms with state whose jvm112 claim must equal Clojure 1.12's (or be no claim): vars and
+   dynamic binding, atoms and volatiles, evaluation order observed through an atom, and §7.3's
+   probes 2, 4, 5, 6."
+  '[(let [a (atom 1)] [(swap! a inc) (reset! a 5) @a (swap! a + 1 2) @a])
+    (let [v (volatile! 1)] (vswap! v inc) [@v (volatile? v) (volatile? 1)])
+    (let [a (atom [1])] [(compare-and-set! a [1] [2]) @a])
+    (let [a (atom :x)] [(compare-and-set! a :x :y) (compare-and-set! a :x :z) @a])
+    (let [l (atom []) t (fn [k v] (swap! l conj k) v)] [((t :f vector) (t :a 1) (t :b 2)) @l])
+    (let [l (atom []) t (fn [k v] (swap! l conj k) v)] (let [a (t :a 1) b (t :b 2)] [a b @l]))
+    (let [l (atom []) t (fn [k v] (swap! l conj k) v)] [{:a (t :a 1) :b (t :b 2)} @l])
+    (let [l (atom [])] (try (try (swap! l conj :body) (throw (ex-info "x" {})) (finally (swap! l conj :finally))) (catch Exception _ (swap! l conj :catch))) @l)
+    (let [a (atom 0)] (swap! a (fn [x] (reset! a 10) (inc x))))
+    (let [a (atom 0) s (map (fn [x] (swap! a inc) x) [1 2])] [(vec s) @a])
+    (vec (map inc [1 2 3])) (vec (filter odd? [1 2 3])) (map inc []) (keys {:a 1 :b 2}) (vals {:a 1 :b 2}) (keys {})
+    (atom 1)
+    ;; review fixes
+    (apply (fn [& r] r) '(1 2)) (apply (fn [& r] (list? r)) '(1 2)) (apply (fn [a & r] (list? r)) '(1 2 3))
+    (apply (fn [& r] (list? r)) [1 2]) ((fn [& r] (list? r)) 1 2) (apply (fn [a & r] [a r]) 1 2 '(3 4))
+    (apply (fn [& r] (list? r)) 1 nil) (apply (fn [a b c d e & r] [r (list? r)]) 1 2 3 4 5 '(6 7))
+    (try (throw nil) (catch ClassCastException e :cce)) (try (throw nil) (catch NullPointerException e :npe))
+    (try (let [f nil] (f)) (catch NullPointerException e :npe))
+    (get [1 2] 4294967296) ([1 2] 4294967296) (assoc [1 2] 4294967296 :x) (nth [1 2] 4294967296 :d) (get [1 2] 1)
+    (vec (keys [[1 2]])) (keys {:a 1}) (vals {}) (seq {:a 1 :b 2}) (first {:a 1}) (rest {:a 1 :b 2})])
+
+(def ^:private s3-dyn-forms
+  "Forms run after (def ^:dynamic *s3d* 1), (defn s3-read [] *s3d*), (def s3-static 1)."
+  '[[(s3-read) (binding [*s3d* 2] [(s3-read) (binding [*s3d* 3] (s3-read)) (s3-read)]) (s3-read)]
+    (let [f (binding [*s3d* 2] (fn [] *s3d*))] (f))
+    (binding [*s3d* 2] (set! *s3d* 3) (s3-read))
+    (do (set! *s3d* 5) *s3d*)
+    (binding [s3-static 2] s3-static)
+    [(with-redefs [s3-static 9] s3-static) s3-static]
+    [(try (with-redefs [s3-static 9] (throw (ex-info "x" {}))) (catch Exception _ :caught)) s3-static]
+    (try (binding [*s3d* 2] (throw (ex-info "x" {}))) (catch Exception _ (s3-read)))
+    (binding [*s3d* 2] (binding [*s3d* 3] (set! *s3d* 4) (s3-read)))
+    (let [r (binding [*s3d* 2] (set! *s3d* 3) *s3d*)] [r (s3-read)])
+    (vec (map (fn [_] *s3d*) [1 2]))
+    (let [s (binding [*s3d* 2] (map (fn [_] *s3d*) [1 2]))] (vec s))
+    (do (alter-var-root #'s3-static + 10) s3-static)
+    (loop [i 0] (binding [*s3d* i] (if (< i 2) (recur (inc i)) i)))
+    [(bound? #'s3-static) (bound? #'*s3d*)]
+    (alter-var-root #'inc identity)
+    [(binding [*s3d* 1 *s3d* 2] *s3d*) *s3d*]])
+
+(deftest clj-core-state-agrees-with-clojure-1-12
+  (clj-core-eval!)
+  (let [setup '[(def ^:dynamic *s3d* 1) (defn s3-read [] *s3d*) (def s3-static 1) (def s3-unbound)]]
+    (doseq [f setup] (host f))
+    (doseq [f (concat s3-forms s3-dyn-forms)]
+      (let [m (model :jvm112 f :setup setup) h (host f)
+            v (cond (or (:no-claim m) (:exhausted m)) :no-claim
+                    (:rejected m) (boolean (:rejected h))
+                    (contains? m :value) (and (contains? h :value) (same-claim? (:value m) (:value h)))
+                    (:thrown m) (boolean (:thrown h))
+                    :else false)]
+        (is (not (false? v)) (str "model-bug: " (pr-str f) "\n  model " (pr-str m) "\n  host " (pr-str h)))))
+    (testing "the model claims these"
+      (doseq [f '[(let [a (atom 1)] [(swap! a inc) (reset! a 5) @a (swap! a + 1 2) @a])
+                  (let [v (volatile! 1)] (vswap! v inc) [@v (volatile? v) (volatile? 1)])
+                  (vec (map inc [1 2 3])) (keys {:a 1 :b 2})]]
+        (is (contains? (model :jvm112 f) :value) (pr-str f)))
+      (doseq [f '[[(s3-read) (binding [*s3d* 2] [(s3-read) (binding [*s3d* 3] (s3-read)) (s3-read)]) (s3-read)]
+                  (let [f (binding [*s3d* 2] (fn [] *s3d*))] (f))
+                  (binding [*s3d* 2] (set! *s3d* 3) (s3-read))
+                  [(try (with-redefs [s3-static 9] (throw (ex-info "x" {}))) (catch Exception _ :caught)) s3-static]
+                  (do (alter-var-root #'s3-static + 10) s3-static)]]
+        (is (contains? (model :jvm112 f :setup setup) :value) (pr-str f)))
+      (is (:thrown (model :jvm112 '(do (set! *s3d* 5) *s3d*) :setup setup)) "set! at the root throws on the JVM")
+      (is (:thrown (model :jvm112 '(binding [s3-static 2] s3-static) :setup setup)) "binding a non-dynamic var throws on the JVM")
+      (is (= [2 1] (:value (model :jvm112 '[(binding [*s3d* 1 *s3d* 2] *s3d*) *s3d*] :setup setup))) "a repeated var: the last value")
+      (is (= '(1 2) (:value (model :jvm112 '(apply (fn [& r] r) '(1 2))))))
+      (is (list? (:value (model :jvm112 '(apply (fn [& r] r) '(1 2))))) "apply's rest from a list is the list")
+      (is (true? (:value (model :jvm112 '(apply (fn [a & r] (list? r)) '(1 2 3))))))
+      (is (= :npe (:value (model :jvm112 '(try (throw nil) (catch NullPointerException e :npe))))))
+      (is (:no-claim (model :jvm112 '(vec (keys [[1 2]]))))))
+    (testing "quiet: the eager result of a lazy function does not claim its state changes or late reads"
+      (is (:no-claim (model :jvm112 '(let [a (atom 0) s (map (fn [x] (swap! a inc) x) [1 2])] [(vec s) @a]))))
+      (is (:no-claim (model :jvm112 '(let [s (binding [*s3d* 2] (map (fn [_] *s3d*) [1 2]))] (vec s)) :setup setup)))
+      (is (= [2 3 4] (:value (model :jvm112 '(vec (map inc [1 2 3])))))))
+    (testing "js profiles: set! at the root sets it, a non-dynamic var can be bound"
+      (is (= 5 (:value (model :js '(do (set! *s3j* 5) *s3j*) :setup '[(def ^:dynamic *s3j* 1)]))))
+      (is (= 2 (:value (model :js '(binding [s3j-static 2] s3j-static) :setup '[(def s3j-static 1)])))))))
+
+(deftest clj-core-term-prims-agree-with-cljm
+  ;; prims.edn re-implements some primitives on terms (vectors, lists, seqs: they must also see
+  ;; closures); on closure-free inputs each must claim only what its CljM original claims
+  (clj-core-eval!)
+  (let [prims (core/core-fn "CljCore.primsJvm")
+        iotaM (core/core-fn "CljCore.iotaM")
+        r (java.util.Random. 20261130)
+        idx #(case (.nextInt r 6) 0 4294967296 1 -4294967295 2 2147483648 3 -1 (.nextInt r 5))
+        coll #(let [xs (vec (repeatedly (.nextInt r 4) (fn [] (.nextInt r 9))))]
+                (case (.nextInt r 3) 0 xs 1 (apply list xs) 2 (if (seq xs) (seq xs) [])))
+        cases (repeatedly 400 #(let [c (coll) i (idx)]
+                                 (rand-nth [["get" "CljM.get" [c i]] ["nth" "CljM.nth" [c i]] ["nth3" "CljM.nth3" [c i :d]]
+                                            ["get3" "CljM.get3" [c i :d]] ["assoc" "CljM.assoc" [(vec c) i :x]]])))]
+    (doseq [[op cljm args] cases]
+      (let [res (prims (front/prim-op (keyword op)) (apply list (map #(iotaM (m/edn->cljv %)) args)))
+            want (apply run-op cljm args)
+            term (case (long (nth res 0))
+                   0 {:value (cev/decode (nth res 1))}
+                   1 :throws
+                   2 :no-claim)]
+        (when (and (map? term) (not= :none want))
+          (is (same-claim? (:value term) want) (str op " " (pr-str args) ": " (pr-str term) " vs CljM " (pr-str want))))
+        (when (= :none want)
+          (is (not (map? term)) (str op " " (pr-str args) ": the term-level copy claims " (pr-str term) " where CljM does not")))))))
+
+(defn- run-with-oracle
+  "The jvm112 outcome of FORM under an oracle given by the functions hash (key term → position)
+   and lit (choice counter → permutation index)."
+  [form hash lit]
+  (let [s (assoc (session :jvm112) :orc ((core/record-ctor "CljCore.Oracle") hash lit))
+        [o _] (cev/run-probe s {:form form} :fuel 2000000)]
+    (cev/result-value (:result o))))
+
+(deftest clj-core-oracle-choice-points
+  (clj-core-eval!)
+  ;; the literal as an array map, so the front end sees its entries in textual order (the reader
+  ;; would make a 9-entry literal a hash map, in the JVM's hash order)
+  (let [lit9 (list 'let '[l (atom []) t (fn [k v] (swap! l conj k) v)]
+                   (list 'do (apply array-map (mapcat (fn [k i] [k (list 't k i)]) [:a :b :c :d :e :f :g :h :i] (range 1 10)))
+                         '@l))]
+    (testing "litOrder: a 9-entry literal's parts in the chosen permutation (index i of 9!)"
+      (is (= [:a :b :c :d :e :f :g :h :i] (:value (run-with-oracle lit9 (constantly 0) (constantly 0)))))
+      (is (= [:a :b :c :d :e :f :g :i :h] (:value (run-with-oracle lit9 (constantly 0) (constantly 1)))))
+      (is (= [:i :h :g :f :e :d :c :b :a] (:value (run-with-oracle lit9 (constantly 0) (constantly 362879))))))
+    (testing "the JVM's order (M0 :order/map-literal-9) is some oracle's: the permutation of index 188433"
+      (is (= [:e :g :c :h :b :d :f :i :a] (:value (run-with-oracle lit9 (constantly 0) (constantly 188433))))))
+    (testing "hashOrder: a hashed collection iterates in its insertion order stably sorted by key positions"
+      (let [ks [:k0 :k1 :k2 :k3 :k4 :k5 :k6 :k7 :k8]
+            build (fn [ks] (list 'vec (list 'keys (list 'into {} (list 'map '(fn [k] [k 1]) (vec ks))))))
+            pos (fn [order] (let [m (zipmap order (range))] (fn [t] (get m (cev/decode t) 0))))]
+        (is (= ks (:value (run-with-oracle (build ks) (constantly 0) (constantly 0)))) "all at 0: insertion order")
+        (is (= (reverse ks) (:value (run-with-oracle (build ks) (pos (reverse ks)) (constantly 0)))))
+        (is (= (reverse ks) (:value (run-with-oracle (build (shuffle ks)) (pos (reverse ks)) (constantly 0))))
+            "distinct positions: the order does not depend on the insertion history")
+        (testing "a collision group keeps its insertion order"
+          (let [p (fn [t] (if (#{:k3 :k4} (cev/decode t)) 0 1))]
+            (is (= [:k4 :k3 :k0 :k1 :k2 :k5 :k6 :k7 :k8]
+                   (:value (run-with-oracle (build [:k4 :k0 :k1 :k3 :k2 :k5 :k6 :k7 :k8]) p (constantly 0)))))))
+        (is (true? (:value (run-with-oracle (list '= (list 'seq (build ks)) (list 'seq (build (reverse ks))))
+                                            (pos ks) (constantly 0))))
+            "§7.3 probe 16: equal maps built in different orders iterate alike under an injective oracle")))))
 
 (deftest clj-core-run-is-monotone-in-fuel
   (clj-core-eval!)

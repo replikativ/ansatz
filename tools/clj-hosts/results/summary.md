@@ -13,11 +13,11 @@
 
 ## Counts
 
-- all probes (3676): common 3092, host-dependent 523, version-dependent 61, nondeterministic 0, runner-error 0
-- hand probes (610): common 376, host-dependent 208, version-dependent 26, nondeterministic 0, runner-error 0
+- all probes (3726): common 3122, host-dependent 543, version-dependent 61, nondeterministic 0, runner-error 0
+- hand probes (660): common 406, host-dependent 228, version-dependent 26, nondeterministic 0, runner-error 0
 - contract instances (3066): common 2716, host-dependent 315, version-dependent 35, nondeterministic 0, runner-error 0
-- non-common probes by split: evaluator-js 103, evaluator-jvm 30, jvm-version-only 39, library 421
-- non-common probes by difference: char-vs-string 4, number-repr 52, rejected-on-some 36, seq-kind 19, throw-kind 2, timeout-on-some 1, value-vs-throws 201
+- non-common probes by split: evaluator-js 110, evaluator-jvm 37, jvm-version-only 39, library 428
+- non-common probes by difference: char-vs-string 4, number-repr 54, rejected-on-some 37, seq-kind 19, throw-kind 2, timeout-on-some 1, value-vs-throws 213
 
 ## Against the report's predicted tables (hand probes)
 
@@ -25,7 +25,7 @@ S predicted shared: `confirmed` if common, else `contradicted`. H predicted host
 `confirmed` if not common, `contradicted` if common. U predicted unspecified: `consistent` if
 not common, `not-observed` if all hosts agreed (U allows agreement).
 
-Verdicts: confirmed 352, consistent 45, contradicted 46, not-observed 67, unpredicted 100
+Verdicts: confirmed 388, consistent 45, contradicted 60, not-observed 67, unpredicted 100
 
 | section | predicted | probes | common | host-dep. | version-dep. | nondet. | verdicts |
 |---|---|---|---|---|---|---|---|
@@ -41,6 +41,18 @@ Verdicts: confirmed 352, consistent 45, contradicted 46, not-observed 67, unpred
 | 7.3 recur positions | S | 14 | 12 | 2 | 0 | 0 | confirmed 12, contradicted 2 |
 | 7.3 arities and apply | S | 15 | 11 | 4 | 0 | 0 | confirmed 11, contradicted 4 |
 | 7.3 catch and finally | S | 10 | 8 | 2 | 0 | 0 | confirmed 8, contradicted 2 |
+| 7.3 vars, binding and redefinition | S | 12 | 9 | 3 | 0 | 0 | confirmed 9, contradicted 3 |
+| 7.3 hash-order consistency | S | 4 | 4 | 0 | 0 | 0 | confirmed 4 |
+| review: primitive type hints | H | 7 | 1 | 6 | 0 | 0 | confirmed 6, contradicted 1 |
+| review: ^:const | H | 1 | 0 | 1 | 0 | 0 | confirmed 1 |
+| review: evaluated metadata | S | 3 | 2 | 1 | 0 | 0 | confirmed 2, contradicted 1 |
+| review: throw nil | H | 2 | 1 | 1 | 0 | 0 | confirmed 1, contradicted 1 |
+| review: indices outside int range | H | 6 | 0 | 6 | 0 | 0 | confirmed 6 |
+| review: rest parameter via apply | S | 5 | 5 | 0 | 0 | 0 | confirmed 5 |
+| review: keys, vals, map entries on non-maps | H | 5 | 5 | 0 | 0 | 0 | contradicted 5 |
+| review: dynamic vars and binding | H | 3 | 2 | 1 | 0 | 0 | confirmed 1, contradicted 2 |
+| review: laziness and late binding | S | 1 | 0 | 1 | 0 | 0 | contradicted 1 |
+| review: resource limits | S | 1 | 1 | 0 | 0 | 0 | confirmed 1 |
 | 3.2 = on collections | S | 10 | 10 | 0 | 0 | 0 | confirmed 10 |
 | 3.2 = on numbers | H | 7 | 0 | 7 | 0 | 0 | confirmed 7 |
 | 3.2 NaN | U | 8 | 4 | 4 | 0 | 0 | consistent 4, not-observed 4 |
@@ -101,12 +113,26 @@ Verdicts: confirmed 352, consistent 45, contradicted 46, not-observed 67, unpred
 | `:ev/def-in-fn-interned` | S | host-dependent (evaluator-js) | `[(probe-ev-definer) probe-ev-defined]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` | = | = | `[7 7]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` |
 | `:ev/recur-in-if-test` | S | host-dependent (evaluator-js, evaluator-jvm) | `(loop [i 0] (if (recur 1) 1 2))` | `rejected: Can only recur from tail position` | = | `1` | `rejected: ExceptionInfo: Can't recur here` | `1` |
 | `:ev/recur-variadic-rest-as-seq` | S | host-dependent (library) | `((fn [n & xs] (if (pos? n) (recur (dec n) (cons n xs)) xs)) 3)` | `(1 2 3)` | = | = | `(1 2 3)` | = |
-| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x47a8d64a "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x771bf73f "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/two-variadic` | S | host-dependent (library) | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
-| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x52e73da9 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x41fc7a55 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/apply-arity-error` | S | host-dependent (library) | `(apply (fn [a] a) [1 2])` | `throws ArityException: Wrong number of args (2) passed to: clj-hosts.scratch/eval10…` | = | = | `1` | = |
 | `:ev/catch-by-kind` | S | host-dependent (library) | `#?(:clj (try (inc 9223372036854775807) (catch IllegalArgumentException…` | `:arith` | = | = | `2` | = |
 | `:ev/catch-arity-exception` | S | host-dependent (library) | `(try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :de…` | `:arity` | = | = | `nil` | = |
+| `:ev/def-in-fn-bound-later` | S | host-dependent (evaluator-js) | `[(bound? #'probe-ev-h) (do (probe-ev-g) (bound? #'probe-ev-h))]` | `[false true]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[false true]` |
+| `:ev/alter-var-root` | S | host-dependent (evaluator-js) | `[(alter-var-root #'probe-ev-n + 10) probe-ev-n]` | `[11 11]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[11 11]` |
+| `:ev/alter-var-root-in-binding` | S | host-dependent (evaluator-js) | `(binding [*probe-ev-d* 7] [(alter-var-root #'*probe-ev-d* inc) (probe-…` | `[2 7]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[2 7]` |
+| `:rev/hint-object-tag` | H | common | `((fn [^String x] x) 1)` | `1` | = | = | = | = |
+| `:rev/def-meta-throws` | S | host-dependent (evaluator-js) | `(def ^{:k (throw (ex-info "meta" {}))} probe-rev-m 1)` | `throws ex-info "meta" {}` | = | = | `1` | `throws ex-info "meta" {}` |
+| `:rev/throw-nil-exception` | H | common | `(try (throw nil) (catch #?(:clj Exception :cljs :default) e :caught))` | `:caught` | = | = | = | = |
+| `:rev/keys-of-pairs` | H | common | `(vec (keys [[1 2]]))` | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:rev/vals-of-pairs` | H | common | `(vec (vals [[1 2]]))` | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:rev/keys-of-entries` | H | common | `(vec (keys [(first {:a 1})]))` | `[:a]` | = | = | = | = |
+| `:rev/key-of-vector` | H | common | `(key [1 2])` | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:rev/map-entry?-of-first` | H | common | `[(map-entry? (first {:a 1})) (map-entry? [1 2])]` | `[true false]` | = | = | = | = |
+| `:rev/binding-duplicate-var` | H | common | `[(binding [probe-rev-dd 1 probe-rev-dd 2] probe-rev-dd) probe-rev-dd]` | `[2 0]` | = | = | = | = |
+| `:rev/binding-parallel` | H | common | `(binding [probe-rev-pa 10 probe-rev-pb probe-rev-pa] [probe-rev-pa pro…` | `[10 1]` | = | = | = | = |
+| `:rev/lazy-sees-redefinition` | S | host-dependent (evaluator-js) | `(let [s (map #(probe-rev-h %) [1 2])] (alter-var-root #'probe-rev-h (c…` | `[10 20]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[10 20]` |
 | `:hash/nan-inf` | H | common | `[(hash ##NaN) (hash ##Inf) (hash ##-Inf)]` | `[2146959360 2146435072 -1048576]` | = | = | = | = |
 | `:hash/strings` | H | common | `[(hash "") (hash "a") (hash "abc") (hash "😀")]` | `[0 1455541201 74834163 -1934073014]` | = | = | = | = |
 | `:hash/keywords-symbols` | H | common | `[(hash :a) (hash :a/b) (hash (quote a)) (hash (quote a/b))]` | `[-2123407586 1482224565 -482876059 -1172211204]` | = | = | = | = |

@@ -137,20 +137,23 @@ The CljCore model (doc/clj-core-design.md §7) runs the corpus as four model pro
 `model-jvm112`, `model-bb`, `model-js` (cljs) and `model-nbb`, each compared with its host:
 
 ```bash
-bb cljcore              # model profiles on corpus/10-evaluation.cljc and 15-evaluator.cljc
+bb cljcore              # model profiles on the model corpus (clj-hosts.driver/model-corpus)
                         #   -> results/raw/model-*.run1.out (one JVM slot; Ansatz from ../..)
 bb cljcore-compare      # claim-level comparison with the hosts -> results/cljcore.md
 ```
 
 `clj-hosts.cljcore-runner` reads each probe with the 1.12 reader (features `:clj` for
 jvm112/bb, `:cljs` for js/nbb), sends the `:setup` forms and `(fn [] FORM)` through the CljCore
-front end (macroexpanded by Clojure 1.12) and runs the model with the fixed oracle. It prints the
-hosts' line format; where the model makes no claim, the claim is `{:no-claim true}`.
+front end (macroexpanded by Clojure 1.12) and runs the model under the default oracle; where the
+host's claim differs and the run consulted the oracle, it searches for an oracle that produces
+the host's claim (§7.2, bounded). It prints the hosts' line format; where the model makes no
+claim, the claim is `{:no-claim true}`, and the search is in `:detail :oracle`.
 `clj-hosts.cljcore-compare` applies §7.2: `agree` when the claims are equal, `no-claim` when the
-model claims nothing or rejects statically against an SCI host (bb, nbb; D11), `model-bug`
-otherwise (exit status 1). Host claims come from `results/raw/HOST.run1.out` when present, else
-from the committed `results/results.edn`. S2 gates the sections "3.1 special forms core", "3.1
-arity errors" and the four "7.3 …" sections of `corpus/15-evaluator.cljc`.
+model claims nothing or rejects statically against an SCI host (bb, nbb; D11), `unresolved` when
+the oracle search was cut off, `model-bug` otherwise (exit status 1). Host claims come from
+`results/raw/HOST.run1.out` when present, else from the committed `results/results.edn` (the
+runner reads them too, for the search). The gate since S3: no `model-bug` on any section of the
+model corpus, the review probes (`corpus/16-review.cljc`) included.
 
 ## Findings (run of 2026-11-29)
 
@@ -343,7 +346,8 @@ claim behind them are "unpredicted". Probe ids below refer to `results/matrix.md
 
   So an oracle that keys iteration order on the insertion history is needed (not just
   over-approximate) for array maps, cljs small sets and colliding keys; for hash-ordered
-  collections without collisions the order is a function of the contents.
+  collections without collisions the order is a function of the contents. (S3 states it as a
+  position per key with collision groups in insertion order; doc/clj-core-design.md §3.5.)
 
 ### For M1 (CljCore) and CljM
 
