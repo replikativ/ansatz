@@ -208,18 +208,18 @@
 (defn- uh-setup! []
   ;; the definitions of test/lean/unification_hints.lean: def uhNot (p : Prop) : Prop := p → False
   ;; (semireducible), abbrev uhNot' (p : Prop) : Prop := uhNot p, def uhFst (p : Nat × Nat) : Nat := p.1
-    (let [prop (e/sort' lvl/zero)
-          nat2 (e/app* (e/const' (name/from-string "Prod") [lvl/zero lvl/zero]) (c "Nat") (c "Nat"))]
-      (swap! ansatz.state/ansatz-env
-             (fn [environment]
-               (-> environment
-                   (add-def "uhNot" (arrow prop prop) (e/lam "p" prop (arrow (e/bvar 0) (c "False")) :default) {:regular 1})
-                   (add-def "uhNot'" (arrow prop prop) (e/lam "p" prop (e/app (c "uhNot") (e/bvar 0)) :default) :abbrev)
-                   (meta/set-reducible (name/from-string "uhNot'"))
-                   (add-def "uhFst" (arrow nat2 (c "Nat"))
-                            (e/lam "p" nat2 (e/app* (e/const' (name/from-string "Prod.fst") [lvl/zero lvl/zero])
-                                                    (c "Nat") (c "Nat") (e/bvar 0)) :default)
-                            {:regular 1}))))))
+  (let [prop (e/sort' lvl/zero)
+        nat2 (e/app* (e/const' (name/from-string "Prod") [lvl/zero lvl/zero]) (c "Nat") (c "Nat"))]
+    (swap! ansatz.state/ansatz-env
+           (fn [environment]
+             (-> environment
+                 (add-def "uhNot" (arrow prop prop) (e/lam "p" prop (arrow (e/bvar 0) (c "False")) :default) {:regular 1})
+                 (add-def "uhNot'" (arrow prop prop) (e/lam "p" prop (e/app (c "uhNot") (e/bvar 0)) :default) :abbrev)
+                 (meta/set-reducible (name/from-string "uhNot'"))
+                 (add-def "uhFst" (arrow nat2 (c "Nat"))
+                          (e/lam "p" nat2 (e/app* (e/const' (name/from-string "Prod.fst") [lvl/zero lvl/zero])
+                                                  (c "Nat") (c "Nat") (e/bvar 0)) :default)
+                          {:regular 1}))))))
 
 (defn- hint-names [environment]
   (letfn [(values [node] (concat (:values node) (mapcat values (vals (:children node)))))]

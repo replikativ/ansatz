@@ -330,7 +330,7 @@
    definition its fixed-point equation. Returns {:env :names :leaves n}, or nil when no matcher
    splits and `always?` is false. Each theorem is kernel-checked."
   [environment fn-name value level-params {:keys [base always?]
-                                          :or {base (fn [ctx lhs] (u/mk-eq-refl ctx lhs))}}]
+                                           :or {base (fn [ctx lhs] (u/mk-eq-refl ctx lhs))}}]
   (let [ctx (u/context environment)
         lps (vec level-params)
         arity (loop [v value n 0] (if (e/lam? v) (recur (e/lam-body v) (inc n)) n))
