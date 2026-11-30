@@ -288,9 +288,10 @@
               (let [leaf (update leaf :rhs #(simp-match ctx (expand-rhs %) 0))]
                 (loop [exceptions #{}]
                   (if-let [matcher (find-match-to-split? (:env @ctx) (:rhs leaf) [] exceptions)]
+                    ;; Lean splitMatch?: a split that throws leaves this matcher unsplit
                     (let [alts (try (mapv #(split-alternative ctx leaf matcher %)
                                           (range (mi/num-alts (:matcher-info matcher))))
-                                    (catch clojure.lang.ExceptionInfo _ nil))]
+                                    (catch Exception _ nil))]
                       (if (and (seq alts) (every? some? alts))
                         (into [] (mapcat #(go % (inc depth))) alts)
                         (recur (conj exceptions (matcher-app/to-expr matcher)))))
@@ -388,15 +389,17 @@
               value (.value ^ansatz.kernel.ConstantInfo ci)
               matchers-before (env/get-extension environment :match-eqns {})
               fn-name (name/->string nm)
+              ;; Lean mkEqns: a matcher that cannot be split stays unsplit (splitMatch? tries the
+              ;; next one), but an equation that cannot be proved is an error (mkEqnProof: "failed
+              ;; to generate equational theorem"); there is no fallback to the unfold equation
               result (try (or (nonrec-equations environment fn-name value)
                               (unfold-equation environment fn-name value))
-                          (catch Exception _
-                            (try (unfold-equation environment fn-name value)
-                                 (catch Exception ex2 {:error (ex-info (str "Equation generation failed for "
-                                                                            (name/->string nm) ".eq_1: " (ex-message ex2))
-                                                                       {:kind :equation-generation-error
-                                                                        :lemma (str (name/->string nm) ".eq_1")}
-                                                                       ex2)}))))]
+                          (catch Exception ex
+                            {:error (ex-info (str "failed to generate equational theorem for `" fn-name "`\n"
+                                                  (ex-message ex))
+                                             {:kind :equation-generation-error
+                                              :lemma (str fn-name ".eq_1")}
+                                             ex)}))]
           (if-let [err (:error result)]
             {:env (inventory/register-eqn-thms environment nm [] [err]) :added []}
             (let [env' (:env result)

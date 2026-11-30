@@ -137,6 +137,22 @@
             [n] (nonrec-eqns f)]
       (is (env/verifies? (a/env) (.type (ci n)) (.value (ci n))) n))))
 
+(deftest nonrec-equation-failure-is-an-error
+  ;; Lean Elab/PreDefinition/Eqns.lean mkEqns: an equation that cannot be generated raises
+  ;; "failed to generate equational theorem for `f`" (mkEqnProof); getEqnsFor? does not fall back
+  ;; to the unfold equation
+  (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+    (eval '(ansatz.core/defn nr-err [n :- Nat] Nat (match n 0 1 k (+ k 3)))))
+  (let [env' (with-redefs [elab-eqns/nonrec-equations
+                           (fn [& _] (throw (ex-info "injected proof failure" {})))]
+               (:env (elab-eqns/realize-eqns* (a/env) "nr-err")))
+        ex (try (eqns/get-eqns-for? env' (name/from-string "nr-err")) nil
+                (catch clojure.lang.ExceptionInfo ex ex))]
+    (is (nil? (env/lookup env' (name/from-string "nr-err.eq_1"))) "no unfold-equation fallback")
+    (is (some? ex))
+    (is (str/includes? (:message (first (:errors (ex-data ex))))
+                       "failed to generate equational theorem for `nr-err`"))))
+
 (deftest nonrec-equations-are-realized-into-the-proof-env
   ;; Lean getEqnsFor?/realizeConst: the first request builds the equations; here the proof's env
   ;; receives them and the session env only with the admitted proof.
