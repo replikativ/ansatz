@@ -1130,13 +1130,45 @@
   ([mctx env lctx expr]
    (infer-type mctx (tc/mk-tc-state-with-locals env lctx) expr)))
 
+(def ^:dynamic *transparency*
+  "Lean's `TransparencyMode` for meta-layer unification (Init/MetaTypes.lean): `:all` unfolds
+   every definition, `:default` all but irreducible ones, `:implicit` reducible,
+   instance-reducible and implicit-reducible ones, `:instances` reducible and instance-reducible
+   ones (instance synthesis), `:reducible` only reducible ones (simp, rw, `with_reducible`),
+   `:none` nothing (`can-unfold-default?`)."
+  :default)
+
+(defn- implicit-bump
+  "Lean's withImplicitConfig (ExprDefEq.lean): the transparency an implicit argument is compared
+   at from `mode` — `.implicit` when `mode` is lower, else nil (no change)."
+  [mode]
+  (when (#{:none :reducible :instances} mode) :implicit))
+
+(declare class-name?)
+
+(defn- assignment-type-transparency
+  "Lean v4.36.0 ExprDefEq.lean checkTypesAndAssign (respectTransparency.types and
+   .instanceSearchTypes): an assignment's types are compared at exactly `.instances` for an
+   instance-typed metavariable (withExactInstancesConfig), at `.implicit` at least otherwise
+   (withImplicitConfig). Only a restricted ambient transparency is changed; at `.implicit` and
+   above the ambient one is kept (a superset of `.instances`; Lean's synthesis fallback for a
+   rejected instance is not ported)."
+  [mctx st mvar-type]
+  (when-let [bumped (implicit-bump *transparency*)]
+    (let [h (e/get-app-fn (loop [t (zonk-expr mctx mvar-type)] (if (e/forall? t) (recur (e/forall-body t)) t)))]
+      (if (and (e/const? h) (class-name? (:env st) (e/const-name h)))
+        :instances
+        bumped))))
+
 (defn- try-assign-expr-defeq
   [mctx st id value]
   (when-not (expr-occurs? mctx id value)
     (try
       (let [decl (expr-decl! mctx id)
             value-type (infer-type mctx st value)
-            mctx (is-def-eq mctx st value-type (:type decl))]
+            mode (or (assignment-type-transparency mctx st (:type decl)) *transparency*)
+            mctx (binding [*transparency* mode]
+                   (is-def-eq mctx st value-type (:type decl)))]
         (when mctx
           (checked-assign-expr mctx id value
                                {:check-type? false
@@ -1238,6 +1270,8 @@
           (when (e/forall? t)
             (recur (e/instantiate1 (e/forall-body t) (first args)) (next args))))))))
 
+(declare explicit-binder-infos)
+
 (defn- is-def-eq-core
   [mctx st bound a b]
   ;; NOTE: closed terms are handled by the both-closed fast path in `is-def-eq`
@@ -1288,10 +1322,21 @@
                     [head-b args-b] (e/get-app-fn-args b)]
                 (when (= (count args-a) (count args-b))
                   (when-let [mctx (is-def-eq mctx st bound head-a head-b)]
-                    (reduce (fn [mctx [x y]]
-                              (when mctx (is-def-eq mctx st bound x y)))
-                            mctx
-                            (map vector args-a args-b))))))
+                    ;; Lean v4.36.0 ExprDefEq.lean isDefEqArgs: an implicit or
+                    ;; instance-implicit argument is compared at `.implicit` at least
+                    ;; (withImplicitConfig; respectTransparency and implicitBump are on)
+                    (let [mode *transparency*
+                          bumped (implicit-bump mode)
+                          infos (when bumped
+                                  (delay (explicit-binder-infos mctx st head-a (count args-a))))]
+                      (reduce (fn [mctx [i x y]]
+                                (when mctx
+                                  (if (and bumped (not (identical? x y))
+                                           (not (#{:default nil} (nth @infos i nil))))
+                                    (binding [*transparency* bumped] (is-def-eq mctx st bound x y))
+                                    (is-def-eq mctx st bound x y))))
+                              mctx
+                              (map vector (range) args-a args-b)))))))
 
        :lam (when-let [mctx (is-def-eq mctx st bound (e/lam-type a) (e/lam-type b))]
               (let [[st' fv _ body-a] (open-binder-type st (:lctx st)
@@ -1352,12 +1397,6 @@
       (same-const-head? x y) x
       (not (pos? fuel)) nil
       :else (when-let [x' (step x)] (recur x' (dec fuel))))))
-
-(def ^:dynamic *transparency*
-  "Lean's `TransparencyMode` for meta-layer unification: `:default` unfolds every definition;
-   `:instances` (instance synthesis) only reducible and instance-reducible ones
-   (`can-unfold-default?`)."
-  :default)
 
 (declare whnf-at reducible-const? can-unfold-default?)
 
@@ -1577,11 +1616,18 @@
    `reducible-const?` constants;
    `:instances` additionally unfolds instance-reducible definitions and class projections of
    instances (`unfoldProjInst?`). `:implicit` also permits implicitReducible definitions and
-   uses the same instance-projection path."
+   uses the same instance-projection path. Closed Nat literal arithmetic is folded at every mode
+   but `:none` (Lean's reduceNat?)."
   [mctx st expr mode]
   (let [env (:env st)
         opts {:infer-fn (fn [x] (infer-type mctx st x))
-              :is-def-eq-fn (fn [a b] (kernel-defeq-when-closed? mctx st a b))
+              ;; whnfCore's comparisons (toCtorWhenK's major-premise type) run at the current
+              ;; transparency, as Lean's isDefEq there does
+              :is-def-eq-fn (fn [a b]
+                              (let [a (zonk-expr mctx a) b (zonk-expr mctx b)]
+                                (and (not (zonked-has-mvar? a)) (not (zonked-has-mvar? b))
+                                     (some? (binding [*transparency* (if (= mode :none) :reducible mode)]
+                                              (closed-kernel-defeq-zonked mctx st a b))))))
               ;; whnfCore reduces a projection's structure by whnf at the current transparency
               ;; (`:none` is the DiscrTree's whnfCore, which runs under withReducible)
               :proj-whnf-fn (fn [_ x] (whnf-at mctx st x (if (= mode :none) :reducible mode)))}]
@@ -1590,8 +1636,15 @@
             h (e/get-app-fn x)]
         (if (and (pos? fuel) (e/const? h))
           (let [n (e/const-name h)
+                ;; WHNF.lean whnfImp: reduceNat? before unfoldDefinition?, at every
+                ;; transparency — a closed Nat operation whose operands reduce to literals
+                ;; (withNatValue) is folded, never unfolded
+                folded (when (and (not= mode :none)
+                                  (not (.hasFVar ^ansatz.kernel.Expr x)) (not (zonked-has-mvar? x)))
+                         (#'red/try-reduce-nat h (e/get-app-args x) #(whnf-at mctx st % mode)))
                 x' (cond
                      (= mode :none) nil
+                     folded folded
                      (can-unfold-default? env n mode)
                      (unfold-default mctx st x mode)
                      ;; Lean 4.33.1 WHNF.lean:unfoldProjInstWhenInstances?.
@@ -1765,51 +1818,58 @@
 ;; ── Closed comparisons at a restricted transparency ───────────────────────────────────────
 
 (def ^:private unfold-predicates
-  "env → java Predicate<Name> (weak in the env)."
+  "env → {mode → java Predicate<Name>} (weak in the env)."
   (java.util.WeakHashMap.))
 
 (defn- unfold-predicate
-  "The names a closed comparison at a restricted transparency may unfold, as a memoizing java
-   Predicate<Name>: `can-unfold-default?` at `.implicit` (reducible, instance-reducible,
-   implicit-reducible), and matchers, which Lean's whnfCore reduces at every transparency (WHNF.lean
-   whnfMatcher). `.implicit` for every restricted mode: Lean 4.33.1's isDefEqArgs raises the
-   transparency of implicit and instance-implicit arguments to `.implicit` (withImplicitConfig),
-   and the kernel's comparison cannot tell argument positions apart. An explicit argument may
-   therefore unfold an instance where Lean's `.reducible` would not; a semireducible definition
-   is never unfolded, as in Lean."
-  ^java.util.function.Predicate [env]
+  "The names a closed comparison at the restricted transparency `mode` may unfold, as a memoizing
+   java Predicate<Name>: Lean v4.36.0 Meta/GetUnfoldableConst.lean canUnfoldDefault at `mode`
+   (`can-unfold-default?`: `.reducible` only reducible definitions, `.instances` also
+   instance-reducible ones, `.implicit` also implicit-reducible ones); at `.instances` and
+   `.implicit` class fields, which Lean's unfoldDefinition? reduces through their instance
+   there (WHNF.lean unfoldProjInstWhenInstances?); and matchers, which Lean's whnfCore reduces
+   at every transparency (WHNF.lean whnfMatcher). Nat literal arithmetic is not delta: the
+   kernel folds it under any predicate, as Lean's whnf does by reduceNat?. Implicit arguments
+   are compared at `.implicit` by a companion checker (`closed-defeq-at-transparency`)."
+  ^java.util.function.Predicate [env mode]
   (locking unfold-predicates
-    (or (.get ^java.util.WeakHashMap unfold-predicates env)
-        (let [matchers (env/get-extension env :matcher-info {})
-              memo (java.util.concurrent.ConcurrentHashMap.)
-              decide (fn [n]
-                       (let [s (name/->string n)]
-                         (boolean (or (can-unfold-default? env n :implicit)
-                                      ;; a class field (`LE.le α inst a b`) reduces when its
-                                      ;; instance does: Lean's unfoldProjInst? at `.instances`
-                                      (and (:from-class? (projection-fn-info env n))
-                                           (can-unfold-default? env n :default))
-                                      (contains? matchers s)
-                                      (re-find #"\.match_\d+$" s)))))
-              pred (reify java.util.function.Predicate
-                     (test [_ n]
-                       (let [hit (.get memo n)]
-                         (if (some? hit)
-                           hit
-                           (let [v (decide n)] (.put memo n v) v)))))]
-          (.put ^java.util.WeakHashMap unfold-predicates env pred)
-          pred))))
+    (let [by-mode (or (.get ^java.util.WeakHashMap unfold-predicates env)
+                      (let [m (atom {})] (.put ^java.util.WeakHashMap unfold-predicates env m) m))]
+      (or (get @by-mode mode)
+          (let [matchers (env/get-extension env :matcher-info {})
+                memo (java.util.concurrent.ConcurrentHashMap.)
+                proj-inst? (contains? #{:instances :implicit} mode)
+                decide (fn [n]
+                         (let [s (name/->string n)]
+                           (boolean (or (can-unfold-default? env n mode)
+                                        ;; a class field (`LE.le α inst a b`) reduces when its
+                                        ;; instance does: Lean's unfoldProjInst? at `.instances`
+                                        (and proj-inst?
+                                             (:from-class? (projection-fn-info env n))
+                                             (can-unfold-default? env n :default))
+                                        (contains? matchers s)
+                                        (re-find #"\.match_\d+$" s)))))
+                pred (reify java.util.function.Predicate
+                       (test [_ n]
+                         (let [hit (.get memo n)]
+                           (if (some? hit)
+                             hit
+                             (let [v (decide n)] (.put memo n v) v)))))]
+            (swap! by-mode assoc mode pred)
+            pred)))))
 
 (defn- closed-defeq-at-transparency
   "Closed `a =?= b` (no metavariables) at the current `*transparency*`. At `:default` (and
-   `:all`) the kernel decides it in one call. At a restricted transparency Lean's isDefEq never
-   unfolds a semireducible definition, so neither may we: the kernel's defeq with delta limited
-   to `unfold-predicate` (beta, iota, projections and literal arithmetic are not delta), then
-   Lean's `isDefEqOffset` for Nat offsets (`n + 1 =?= Nat.succ n`, which needs no unfolding in
-   Lean). Asking the unrestricted kernel instead made simp's matching unfold any definition: a
-   non-linear pattern (`ite_self`) compared two branches of a model function down to
-   `Nat.sub n 9223372036854775807`, whose structural recursion on the literal overflowed the
-   stack where Lean's reducible check fails at once."
+   `:all`) the kernel decides it in one call. At a restricted transparency the kernel's defeq
+   with delta limited to what Lean's mode unfolds (`unfold-predicate`; beta, iota, projections
+   and Nat literal arithmetic are not delta), implicit and instance-implicit arguments compared
+   at `.implicit` (Lean's isDefEqArgs, withImplicitConfig), and Nat numerals and offsets
+   compared by value at every subterm (Lean's isDefEqOffset: `n + 1 =?= Nat.succ n`,
+   `OfNat.ofNat Nat 0 _ =?= 0`, which need no unfolding in Lean). Asking the unrestricted
+   kernel instead made simp's matching unfold any definition: a non-linear pattern (`ite_self`)
+   compared two branches of a model function down to `Nat.sub n 9223372036854775807`, whose
+   structural recursion on the literal overflowed the stack where Lean's reducible check fails
+   at once."
   [mctx st a b]
   (if (or (#{:default :all} *transparency*)
           ;; a legacy store cannot say what is reducible (`outParam` would read as
@@ -1817,7 +1877,9 @@
           (legacy-reducibility? (:env st)))
     (when (tc/is-def-eq st a b) mctx)
     (let [env (:env st)
-          jtc (tc/java-tc-restricted st ::restricted (unfold-predicate env))]
+          mode *transparency*
+          jtc (tc/java-tc-meta-restricted st [::restricted mode] (unfold-predicate env mode)
+                                          (when-not (= mode :implicit) (unfold-predicate env :implicit)))]
       (if-not jtc
         (when (tc/is-def-eq st a b) mctx)
         (or (when (.isDefEq jtc a b) mctx)

@@ -931,12 +931,34 @@
 ;; rfl
 ;; ============================================================
 
+(defn- rfl-at-transparency
+  "Lean v4.36.0 Meta/Tactic/Rfl.lean applyRfl on an `Eq` goal at the restricted ambient
+   transparency `mode` (`with_reducible rfl`): the target weak-head reduced at `mode`, then
+   `lhs =?= rhs` at `mode` (meta/is-def-eq, whose closed comparison unfolds only what the mode
+   allows). Returns [goal-type ps'] with ps' nil when the sides are not defeq at `mode`."
+  [ps goal mode]
+  (let [st (mk-tc ps (:lctx goal))
+        mctx (or (:meta-mctx ps) meta/empty-context)
+        goal-type (meta/whnf-at mctx st (:type goal) mode)
+        [head args] (e/get-app-fn-args goal-type)]
+    [goal-type
+     (when (and (e/const? head) (= "Eq" (name/->string (e/const-name head))) (= 3 (count args)))
+       (when-let [mctx' (meta/is-def-eq mctx st (nth args 1) (nth args 2))]
+         (-> ps
+             (assoc :meta-mctx mctx' :next-id (max (:next-id ps) (inc @(:next-id st))))
+             (proof/prune-solved-goals))))]))
+
 (defn rfl
-  "Close the current goal if it is @Eq T a a (reflexivity)."
+  "Close the current goal if it is @Eq T a a (reflexivity). At the default transparency the
+   sides are compared by the kernel; under a restricted `meta/*transparency*` (`with_reducible
+   rfl`, which `rw` ends with) only what that mode unfolds (`rfl-at-transparency`)."
   [ps]
   (let [goal (proof/current-goal ps)
         _ (when-not goal (tactic-error! "No goals" {}))
-        goal-type (whnf-in-goal ps (:lctx goal) (:type goal))
+        mode meta/*transparency*
+        restricted? (not (#{:default :all} mode))
+        [restricted-type restricted-ps] (when restricted? (rfl-at-transparency ps goal mode))
+        goal-type (if restricted? restricted-type (whnf-in-goal ps (:lctx goal) (:type goal)))
         [head args] (e/get-app-fn-args goal-type)
         eq-name (name/from-string "Eq")]
     (when-not (and (e/const? head)
@@ -946,7 +968,7 @@
     (let [eq-type (nth args 0)
           lhs (nth args 1)
           rhs (nth args 2)
-          ps' (defeq-in-goal ps (:lctx goal) lhs rhs)]
+          ps' (if restricted? restricted-ps (defeq-in-goal ps (:lctx goal) lhs rhs))]
       (when-not ps'
         (tactic-error! "rfl: sides are not definitionally equal"
                        {:lhs lhs :rhs rhs}))
@@ -1149,8 +1171,7 @@
            _ (when (e/mvar? (e/get-app-fn (meta/zonk-expr @mctx pat)))
                (tactic-error! "rewrite: pattern is a metavariable" {:pattern pat}))
            target (if hyp-id (:type (get (:lctx goal) hyp-id)) (:type goal))
-           ;; Keep Lean's requested mode internally for the restricted backend.
-           ;; Closed comparisons currently use unrestricted kernel defeq.
+           ;; Lean Rewrite.Config: kabstract at reducible transparency.
            abstraction (ka/kabstract st target pat {:transparency :reducible
                                                     :occs (get cfg :occs :all) :mctx mctx})]
        (when-not (e/has-loose-bvars? abstraction)

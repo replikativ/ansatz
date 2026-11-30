@@ -20,6 +20,7 @@
     (a/load-init!)
     (a/defn mt-in-range [i :- Int] Bool (<= i 9223372036854775807))
     (a/defn mt-succ [n :- Nat] Nat (+ n 1))
+    (a/theorem mt_Int_lt [x :- Int, y :- Int] (= Prop (Int.lt x y) (< x y)) (rfl))
     (f)))
 
 (use-fixtures :once fixtures/isolated-session setup)
@@ -41,8 +42,9 @@
     (testing "reducible transparency does not unfold a semireducible definition"
       (is (not (defeq-at :reducible lhs (nat 2))))
       (is (not (defeq-at :instances lhs (nat 2)))))
-    (testing "but compares instances, as Lean's implicit arguments at `.implicit` do"
+    (testing "literal arithmetic needs no unfolding (Lean's reduceNat? and isDefEqOffsetNat)"
       ;; @HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat) 1 1  =?=  Nat.add 1 1
+      ;; Lean v4.36.0: `example : (1 + 1 : Nat) = Nat.add 1 1 := by with_reducible rfl`
       (let [hadd (e/app* (e/const' (name/from-string "HAdd.hAdd") [ansatz.kernel.level/zero ansatz.kernel.level/zero ansatz.kernel.level/zero])
                          (c "Nat") (c "Nat") (c "Nat")
                          (e/app* (e/const' (name/from-string "instHAdd") [ansatz.kernel.level/zero]) (c "Nat") (c "instAddNat"))
@@ -82,3 +84,73 @@
            (run-simp '[k :- Nat]
                      '(= Bool (if (= k 0) (mt-in-range (Int.ofNat (+ k 1))) (mt-in-range (Int.ofNat k))) true)
                      '[(simp)])))))
+
+;; ── Each restricted mode unfolds what Lean's mode unfolds (test/lean/transparency_modes.lean) ──
+
+(def ^:private n-id 9201)
+
+(defn- defeq-with-n
+  "`x =?= y` at `mode` in a context with `n : Nat` (fvar `n-id`)."
+  [mode x y]
+  (let [st (tc/attach-lctx (tc/mk-tc-state (a/env)) {n-id {:tag :local :id n-id :name "n" :type (c "Nat")}})]
+    (some? (binding [meta/*transparency* mode]
+             (meta/is-def-eq meta/empty-context st x y)))))
+
+(def ^:private l0 ansatz.kernel.level/zero)
+(defn- nat-binop [cls inst x y]
+  (e/app* (e/const' (name/from-string cls) [l0 l0 l0]) (c "Nat") (c "Nat") (c "Nat")
+          (e/app* (e/const' (name/from-string inst) [l0]) (c "Nat") (c (case cls "HSub.hSub" "instSubNat" "HAdd.hAdd" "instAddNat")))
+          x y))
+(defn- sub [x y] (nat-binop "HSub.hSub" "instHSub" x y))
+(defn- add [x y] (nat-binop "HAdd.hAdd" "instHAdd" x y))
+(defn- id-of
+  "`@id.{u} ty x`, u = 1 (x : Type) unless given."
+  ([ty x] (id-of (ansatz.kernel.level/succ l0) ty x))
+  ([u ty x] (e/app* (e/const' (name/from-string "id") [u]) ty x)))
+
+(deftest each-mode-unfolds-what-lean-unfolds
+  (let [n (e/fvar n-id)]
+    (testing "`n - 3 =?= Nat.sub n 3`: Nat.sub and instHSub are instance-reducible"
+      (is (not (defeq-with-n :reducible (sub n (nat 3)) (e/app* (c "Nat.sub") n (nat 3)))))
+      (is (defeq-with-n :instances (sub n (nat 3)) (e/app* (c "Nat.sub") n (nat 3))))
+      (is (defeq-with-n :default (sub n (nat 3)) (e/app* (c "Nat.sub") n (nat 3)))))
+    (testing "`id 0 =?= 0`: id is implicit-reducible"
+      (is (not (defeq-at :reducible (id-of (c "Nat") (nat 0)) (nat 0))))
+      (is (not (defeq-at :instances (id-of (c "Nat") (nat 0)) (nat 0))))
+      (is (defeq-at :implicit (id-of (c "Nat") (nat 0)) (nat 0))))
+    (testing "`n - 65536 + 65536 =?= n` fails at once at reducible and instances transparency"
+      (is (not (defeq-with-n :reducible (add (sub n (nat 65536)) (nat 65536)) n)))
+      (is (not (defeq-with-n :instances (add (sub n (nat 65536)) (nat 65536)) n))))))
+
+(deftest implicit-arguments-are-compared-at-implicit-transparency
+  ;; Lean v4.36.0 ExprDefEq.lean isDefEqArgs (respectTransparency, implicitBump): an implicit
+  ;; argument is compared at `.implicit`, an explicit one at the caller's transparency
+  (let [list-nil (fn [ty] (e/app (e/const' (name/from-string "List.nil") [l0]) ty))
+        pair (fn [x y] (e/app* (e/const' (name/from-string "Prod.mk") [l0 l0]) (c "Nat") (c "Nat") x y))]
+    (testing "`@List.nil (id Nat) =?= @List.nil Nat`: the type is an implicit argument"
+      (is (defeq-at :reducible (list-nil (id-of (ansatz.kernel.level/succ (ansatz.kernel.level/succ l0))
+                                                (e/sort' (ansatz.kernel.level/succ l0)) (c "Nat")))
+            (list-nil (c "Nat")))))
+    (testing "`(id 0, 1) =?= (0, 1)`: the component is an explicit argument"
+      (is (not (defeq-at :reducible (pair (id-of (c "Nat") (nat 0)) (nat 1)) (pair (nat 0) (nat 1))))))))
+
+(deftest numerals-are-compared-by-value-at-every-subterm
+  ;; Lean v4.36.0 ExprDefEq.lean isExprDefEqExpensive: isDefEqOffset (Meta/Offset.lean evalNat)
+  ;; at each comparison, not only at the top
+  (let [n (e/fvar n-id)
+        one-list (fn [x] (e/app* (e/const' (name/from-string "List.cons") [l0]) (c "Nat") x
+                                 (e/app (e/const' (name/from-string "List.nil") [l0]) (c "Nat"))))]
+    (testing "`[OfNat.ofNat Nat 5 _] =?= [5]`"
+      (is (defeq-at :reducible (one-list (nat 5)) (one-list (e/lit-nat 5)))))
+    (testing "`[n + 2] =?= [Nat.succ (n + 1)]`"
+      (is (defeq-with-n :reducible (one-list (add n (nat 2))) (one-list (e/app (c "Nat.succ") (add n (nat 1)))))))
+    (testing "`[n + 2] =?= [n + 3]` is refused"
+      (is (not (defeq-with-n :reducible (one-list (add n (nat 2))) (one-list (add n (nat 3)))))))))
+
+(deftest an-assignment-compares-types-at-instances-for-an-instance
+  ;; Lean v4.36.0 ExprDefEq.lean checkTypesAndAssign: `decide_eq_true_eq`'s `[Decidable p]`, with
+  ;; `p := Int.lt x 100`, takes `Int.decLt x 100 : Decidable (x < 100)`; LT.lt unfolds through
+  ;; its instance at `.instances` (test/lean/transparency_modes.lean)
+  (is (= :proved
+         (run-simp '[x :- Int, h :- (= Bool (Decidable.decide (Int.lt x 100) (Int.decLt x 100)) true)]
+                   '(< x 100) '[(simp [mt_Int_lt] at h) (exact h)]))))
