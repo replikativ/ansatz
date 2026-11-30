@@ -61,11 +61,13 @@
     (is (some? aux))
     (is (sunfold/contains-smart-unfolding-match? (.value aux)))
     (is (= 1 (sunfold/structural-rec-arg-pos environment (name/from-string "su-pick"))))
-    (is (some? (env/lookup environment (name/from-string "su-pick.eq_def"))))
+    ;; realized on request (Lean getUnfoldEqnFor?/getEqnsFor?), as `#check @su-pick.eq_def` does
+    (is (some? (a/realize-const! "su-pick.eq_def")))
     (testing "the equations stay split per constructor of the nested match, as in Lean"
       (is (= ["su-pick.eq_1" "su-pick.eq_2" "su-pick.eq_3"]
-             (mapv name/->string ((requiring-resolve 'ansatz.eqns/eqns-for)
-                                  environment (name/from-string "su-pick"))))))))
+             (mapv name/->string ((requiring-resolve 'ansatz.eqns/get-eqns-for?)
+                                  ((requiring-resolve 'ansatz.elab.eqns/realize-eqns) (a/env) "su-pick")
+                                  (name/from-string "su-pick"))))))))
 
 (deftest simp-only-unfolds-through-the-smart-unfolding-definition
   (let [hh (hypothesis-after '[best :- (Option Nat), h :- Nat, t :- (List Nat), e :- Nat]

@@ -28,7 +28,17 @@
 
 (use-fixtures :once with-env)
 
-(defn- ci [n] (env/lookup (a/env) (name/from-string n)))
+(defn- ci
+  "The declaration `n`; a reserved equation name is realized first, as Lean's `#check @f.eq_1`
+   does (realizeGlobalName)."
+  [n]
+  (swap! a/ansatz-env #(or (:env (elab-eqns/realize-reserved-name* % n)) %))
+  (env/lookup (a/env) (name/from-string n)))
+
+(defn- defined
+  "The declaration `n` if it exists (no realization)."
+  [n]
+  (env/lookup (a/env) (name/from-string n)))
 
 (deftest indexed-family-equations
   (testing "eq_1, eq_2 and eq_def exist and are kernel-checked theorems"
@@ -69,15 +79,19 @@
 (deftest an-unprovable-unfold-equation-is-reported
   (testing "a failure is printed and recorded apart from the constructor-equation inventory"
     (let [err (java.io.StringWriter.)]
+      (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
+        (eval '(ansatz.core/defn seqv-len [α :- Type, n :- Nat, v :- (SeqV α n)] Nat
+                 (match v (SeqV.nil) 0 (SeqV.cons m x xs) (+ (seqv-len α m xs) 1)))))
+      (is (nil? (env/lookup (a/env) (name/from-string "seqv-len.eq_def"))) "nothing at definition time")
+      ;; requested (Lean getUnfoldEqnFor?), it fails
       (with-redefs [structural-eqns/unfold-equation (fn [& _] (throw (ex-info "injected eq_def failure" {})))]
-        (binding [*err* err *ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
-          (eval '(ansatz.core/defn seqv-len [α :- Type, n :- Nat, v :- (SeqV α n)] Nat
-                   (match v (SeqV.nil) 0 (SeqV.cons m x xs) (+ (seqv-len α m xs) 1))))))
+        (binding [*err* err]
+          (swap! a/ansatz-env #(:env (elab-eqns/realize-unfold-eqn* % "seqv-len" false)))))
       (is (re-find #"seqv-len\.eq_def" (str err)))
       (is (= "seqv-len.eq_def"
              (:lemma (get (env/get-extension (a/env) :unfold-eqn-errors {}) (name/from-string "seqv-len")))))
       (testing "the constructor equations stay usable"
-        (is (= 2 (count (eqns/get-eqns-for? (a/env) "seqv-len"))))
+        (is (= 2 (count (eqns/get-eqns-for? (elab-eqns/realize-eqns (a/env) "seqv-len") "seqv-len"))))
         (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
           (eval '(ansatz.core/theorem seqv-len-nil [α :- Type] (= Nat (seqv-len α 0 (SeqV.nil α)) 0)
                                       (simp [seqv-len]))))
@@ -104,9 +118,9 @@
     (eval '(ansatz.core/defn nr-nd [x :- Nat] Nat (match (+ x 1) 0 1 _ 2)))
     (eval '(ansatz.core/defn nr-plain [x :- Nat] Nat (+ x 1))))
   (testing "as in Lean (addDecl creates no equation), nothing is generated at definition time"
-    (is (nil? (ci "nr-ff.eq_1")))
+    (is (nil? (defined "nr-ff.eq_1")))
     (is (nil? (eqns/get-eqns-for? (a/env) (name/from-string "nr-ff"))))
-    (is (nil? (ci "nr-ff.match_1.eq_3")) "nor the matcher's conditional equations"))
+    (is (nil? (defined "nr-ff.match_1.eq_3")) "nor the matcher's conditional equations"))
   (testing "overlapping literal patterns: the catch-all carries one hypothesis per earlier arm"
     (is (= [["nr-ff.eq_1" "@Eq.{1} Nat (nr-ff 0) 1"]
             ["nr-ff.eq_2" "@Eq.{1} Nat (nr-ff 1) 2"]
@@ -158,17 +172,18 @@
   ;; receives them and the session env only with the admitted proof.
   (binding [*ns* (the-ns 'ansatz.structural-eqns-test) a/*verbose* false]
     (eval '(ansatz.core/defn nr-lz [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
-    (is (nil? (ci "nr-lz.eq_3")))
+    (is (nil? (defined "nr-lz.eq_3")))
     (let [failed (try (eval '(ansatz.core/theorem nr-lz-fails [x :- Nat] (= Nat (nr-lz x) 0) (simp [nr-lz])))
                       false (catch Exception _ true))]
       (is failed)
-      (is (nil? (ci "nr-lz.eq_3")) "a failed proof leaves the session env unchanged"))
+      (is (nil? (defined "nr-lz.eq_3")) "a failed proof leaves the session env unchanged"))
     (eval '(ansatz.core/theorem nr-lz-catchall [x :- Nat, h0 :- (Not (= Nat x 0)), h1 :- (Not (= Nat x 1))]
                                 (= Nat (nr-lz x) (+ x 10)) (rw [(nr-lz.eq_3 x h0 h1)])))
     (is (some? (ci "nr-lz-catchall")))
-    (is (some? (ci "nr-lz.eq_3")) "the equations reach the session env with the proof")
+    (is (some? (defined "nr-lz.eq_3")) "the equations reach the session env with the proof")
     (is (= ["nr-lz.eq_1" "nr-lz.eq_2" "nr-lz.eq_3"]
            (mapv str (eqns/get-eqns-for? (a/env) (name/from-string "nr-lz")))))
     (testing "realized once: a second request changes nothing"
       (let [before (a/env)]
         (is (identical? before (elab-eqns/realize-eqns before "nr-lz")))))))
+

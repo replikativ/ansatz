@@ -281,9 +281,10 @@
         '(match xs nil 0 (cons h t) (if b h 0)))
       (a/define-verified 'iv-id '[x :- Nat] 'Nat 'x)
       (is (nil? (eqns/eqns-for before "iv-app")) "the inventory is persistent")
-      (is (= ["iv-app.eq_1" "iv-app.eq_2"] (mapv name/->string (eqns/eqns-for (a/env) 'iv-app))))
+      (is (nil? (eqns/eqns-for (a/env) "iv-app")) "recursive: realized on request too (Lean getEqnsFor?)")
       (is (nil? (eqns/eqns-for (a/env) "iv-choose")) "realized on request (Lean getEqnsFor?)")
-      (doseq [d ["iv-choose" "iv-id"]] (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) d))
+      (doseq [d ["iv-app" "iv-choose" "iv-id"]] (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) d))
+      (is (= ["iv-app.eq_1" "iv-app.eq_2"] (mapv name/->string (eqns/eqns-for (a/env) 'iv-app))))
       (is (= ["iv-id.eq_1"] (mapv name/->string (eqns/eqns-for (a/env) 'iv-id))))
       (let [names (mapv name/->string (eqns/eqns-for (a/env) "iv-choose"))]
         ;; Lean v4.36 Elab/PreDefinition/Eqns.lean getEqnsFor? (backward.eqns.nonrecursive):

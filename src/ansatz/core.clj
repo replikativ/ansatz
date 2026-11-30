@@ -365,6 +365,17 @@
        :elapsed-ms (- (System/currentTimeMillis) t0)})))
 
 (clojure.core/defn env [] (or @ansatz-env (throw (ex-info "Call (ansatz/init!) or (ansatz/load-init!) first" {}))))
+
+(clojure.core/defn realize-const!
+  "The declaration named `n` (a Name, string or symbol) in the session env, realizing a reserved
+   equation name first, as Lean resolves a name in a command (realizeGlobalConstNoOverload, e.g.
+   `#check @f.eq_1`): `f.eq_<i>`, `f.eq_def`, `f.eq_unfold`, a matcher's `m.eq_<i>`. nil when
+   there is no such declaration."
+  [n]
+  (let [s (str n)]
+    (or (env/lookup (env) (name/from-string s))
+        (do (swap! ansatz-env #(or (:env (elab-eqns/realize-reserved-name* % s)) %))
+            (env/lookup (env) (name/from-string s))))))
 (clojure.core/defn instance-index
   "The session's instance table: the registry ON the session env (Lean's instance table is
    part of the environment, and `deriving`/`add-instance` extend it there), else what
@@ -1773,18 +1784,23 @@
 (clojure.core/defn- realize-tactic-equations
   "Realize the equations a tactic requests into the proof's env before it runs (Lean realizes a
    reserved equation name on first use, ReservedNameAction / getEqnsFor?): the lazily realized
-   definitions named as arguments of an equation-consuming tactic, and the definition of every
-   `f.eq_<i>` the tactic mentions. The new declarations are recorded in `:realized-decls`, so a
-   matcher split that restarts from the session env carries them over; they reach the session env
-   with the proof."
+   definitions named as arguments of an equation-consuming tactic (getEqnsFor?), the unfold
+   equation of a recursive definition `unfold` names (getUnfoldEqnFor?), and every reserved name
+   the tactic mentions (`f.eq_<i>`, `f.eq_def`, `f.eq_unfold`, a matcher's `m.eq_<i>`). The new
+   declarations are recorded in `:realized-decls`, so a matcher split that restarts from the
+   session env carries them over; they reach the session env with the proof."
   [ps tac]
   (if-not (seq? tac)
     ps
-    (let [syms (filter symbol? (tree-seq coll? seq (rest tac)))]
-      (elab-eqns/realize-requested
-       ps (if (contains? equation-tactics (first tac))
-            syms
-            (filter #(re-matches #".+\.eq_\d+" (str %)) syms))))))
+    (let [syms (filter #(or (symbol? %) (string? %)) (tree-seq coll? seq (rest tac)))
+          ps (elab-eqns/realize-requested
+              ps (if (contains? equation-tactics (first tac))
+                   syms
+                   (filter #(re-find #"\.(eq_\d+|eq_def|eq_unfold|splitter)$" (str %)) syms)))]
+      ;; Lean `unfold f` (Meta.unfold): getUnfoldEqnFor? f, `f.eq_def` of a recursive definition
+      (if (= 'unfold (first tac))
+        (elab-eqns/realize-unfold-requested ps syms)
+        ps))))
 
 (clojure.core/defn run-tactic [ps tac]
   (try
@@ -2221,6 +2237,15 @@
                          (.isRec ind)))
                      (.rules ci)))))))
 
+(clojure.core/defn- recursor-equations?
+  "Is `body` (the definition's value, `n` parameters) a recursor application on one of its
+   parameters (an explicit-IH or expression-only definition), whose equations are per constructor?"
+  [env body n]
+  (let [peeled (loop [e body i 0] (if (and (< i n) (e/lam? e)) (recur (e/lam-body e) (inc i)) e))
+        [rec-head rec-args] (e/get-app-fn-args peeled)
+        major (:major (recursor-app-info env rec-head rec-args))]
+    (boolean (and major (e/bvar? major) (< (e/bvar-idx major) n)))))
+
 (clojure.core/defn- equation-whnf [env lctx expr allowed]
   ;; Lean Eqns.lean findMatchToSplit? avoids unfolding nested recursive calls.
   (let [tc (ansatz.kernel.TypeChecker. env)]
@@ -2231,7 +2256,7 @@
       (.addLocal tc (long fid) (:name decl) (:type decl)))
     (.whnf (.getReducer tc) expr)))
 
-(clojure.core/defn- install-unfold-equation! [fn-name body]
+(clojure.core/defn- install-unfold-equation! [eqn-env fn-name body]
   ;; Lean Elab/PreDefinition/Eqns.lean unfoldThmType opens the VALUE's lambdaTelescope;
   ;; its result may itself be a function represented by a recursor application.
   (let [[binders rhs]
@@ -2242,10 +2267,10 @@
                      (conj binders [fid (e/lam-name rhs) (e/lam-type rhs) (e/lam-info rhs)])))
             [binders rhs]))
         st (reduce (fn [st [fid nm ty]] (update st :lctx red/lctx-add-local fid (str nm) ty))
-                   (tc/mk-tc-state @ansatz-env) binders)
+                   (tc/mk-tc-state @eqn-env) binders)
         ret (tc/infer-type st rhs)
         sort (tc/infer-type st ret)
-        u (e/sort-level (red/whnf @ansatz-env sort (:lctx st)))
+        u (e/sort-level (red/whnf @eqn-env sort (:lctx st)))
         lhs (reduce e/app (e/const' (name/from-string (str fn-name)) [])
                     (map (comp e/fvar first) binders))
         close (fn [mk expr]
@@ -2255,7 +2280,7 @@
         eq-type (close e/forall' (e/app* (e/const' (name/from-string "Eq") [u]) ret lhs rhs))
         eq-proof (close e/lam (e/app* (e/const' (name/from-string "Eq.refl") [u]) ret lhs))]
     (let [eqn-name (name/from-string (str fn-name ".eq_1"))]
-      (swap! ansatz-env env/check-constant (env/mk-thm eqn-name [] eq-type eq-proof))
+      (swap! eqn-env env/check-constant (env/mk-thm eqn-name [] eq-type eq-proof))
       eqn-name)))
 
 (clojure.core/defn- report-equation-error! [errors lemma cause]
@@ -2281,222 +2306,15 @@
       :mdata (expr-fvar-ids (e/mdata-expr expr))
       #{})))
 
-(clojure.core/defn- define-verified-impl
-  "Structural-recursion path. Throws {:kind ::redirect-wf :measure m} when recursion is
-   non-structural but a WF measure was synthesized (handled by define-verified)."
-  [fn-name params ret-type-form body-form]
-  (let [env (env)
-        pairs (parse-params params)
-        n (count pairs)
-        cname (name/from-string (str fn-name))
-        source-symbols (filter symbol? (tree-seq coll? seq body-form))
-        source-name (fn [x] (let [nm (name x)]
-                              (if (.startsWith nm "@") (subs nm 1) nm)))
-        recursive? (some #(= (source-name %) (str fn-name)) source-symbols)
-        explicit-ih? (some #(.startsWith (source-name %) "ih_") source-symbols)
-        leading-match-body (loop [form body-form]
-                             (cond
-                               (and (seq? form) (#{'match 'match-as} (first form))) form
-                               (and (seq? form) (= 'let (first form)) (= 3 (count form)))
-                               (recur (nth form 2))
-                               :else nil))
-        ;; Lean FindRecArg.getRecArgInfos tries each function parameter. The
-        ;; elaborated structural compiler checks recursive applications and
-        ;; rejects candidates whose below dictionary cannot justify them.
-        candidate-positions (vec (range n))
-        structural-candidate? (and config/*lean-matchers*
-                                   config/*lean-structural-matchers*
-                                   recursive? (not explicit-ih?)
-                                   (seq candidate-positions))
-        matcher-elaboration? (and config/*lean-matchers*
-                                  (or structural-candidate?
-                                      (and (not recursive?) (not explicit-ih?))))
-        matcher-opts (when matcher-elaboration? {:lean-matchers? true :matcher-prefix (str fn-name)})
-        inferred-body (when (and matcher-elaboration? (= '_ ret-type-form))
-                        (build-telescope-fvar env pairs nil body-form matcher-opts))
-        ;; Build type ∀ params → ret-type up front (the self-axiom below needs it).
-        ;; `_` return type = INFER it from the body (non-recursive fns only — e.g. a
-        ;; select-keys terminal whose synthesized projection-record type is unnameable):
-        ;; elaborate the body once without a self-axiom and read its type.
-        {ret-ansatz :ret-ansatz type-ansatz :type-ansatz}
-        (if inferred-body
-          (let [ft (.inferType (ansatz.kernel.TypeChecker. (:env inferred-body)) (:expr inferred-body))
-                ret (loop [t ft k n] (if (zero? k) t (recur (e/forall-body t) (dec k))))]
-            {:ret-ansatz ret :type-ansatz ft})
-          (if (= '_ ret-type-form)
-          ;; a surface elaborator may SYNTHESIZE constants into the global env mid-flight
-          ;; (select-keys' projection record) — the snapshot the elaboration started with
-          ;; can't see them, so retry once against the refreshed env (synthesis is idempotent)
-            (let [build (fn [e] (build-telescope-fvar e pairs nil body-form))
-                  body-lam (try (build env) (catch Exception _ (build @ansatz-env)))
-                  tc0 (doto (ansatz.kernel.TypeChecker. ^ansatz.kernel.Env @ansatz-env)
-                        (.setFuel (long config/*default-fuel*)))
-                  ft (.inferType tc0 body-lam)
-                  ret (loop [t ft, k n]
-                        (if (zero? k) t (recur (e/forall-body t) (dec k))))]
-              {:ret-ansatz ret :type-ansatz ft})
-            (elab-signature env pairs ret-type-form)))
-        ;; the inference pass may have EXTENDED the global env (e.g. select-keys
-        ;; synthesizing its projection record) — re-read it for the real elaboration
-        env (if (= '_ ret-type-form) @ansatz-env env)
-        ;; Structural predefinitions elaborate with a local self-reference and
-        ;; replace recursive applications using the below dictionary. The
-        ;; expression-only fallback uses a temporary axiom; surviving calls
-        ;; redirect to well-founded recursion before kernel admission.
-        tmp-env (env/add-constant (env/fork env) (env/mk-axiom cname [] type-ansatz))
-        top-match? (and (seq? body-form) (#{'match 'match-as} (first body-form)))
-        ;; Lean FixedParams: a parameter changed by a structural self-call belongs
-        ;; in the recursor motive. Keep the ordinary, smaller motive for definitions
-        ;; whose nonrecursive arguments are fixed.
-        generalized-self-params?
-        (and top-match?
-             (let [discr (second body-form)
-                   param-names (mapv first pairs)
-                   rec-pos (.indexOf param-names discr)]
-               (and (<= 0 rec-pos)
-                    (some (fn [form]
-                            (and (seq? form)
-                                 (= (first form) fn-name)
-                                 (<= n (dec (count form)))
-                                 (some (fn [i]
-                                         (and (not= i rec-pos)
-                                              (not= (nth (vec (rest form)) i)
-                                                    (nth param-names i))))
-                                       (range n))))
-                          (tree-seq coll? seq body-form)))))
-        ;; Lean FindRecArg: indices are distinct parameter variables, and each
-        ;; index type may depend on other indices, but not varying arguments.
-        structural-positions
-        (when structural-candidate?
-          (let [param-types (loop [ty type-ansatz i 0 acc []]
-                              (if (= i n)
-                                acc
-                                (recur (e/instantiate1 (e/forall-body ty) (e/fvar (inc i)))
-                                       (inc i) (conj acc (e/forall-type ty)))))]
-            (let [positions (vec (filter
-                                  (fn [rec-pos]
-                                    (let [[head ind-args] (e/get-app-fn-args
-                                                           (red/whnf env (nth param-types rec-pos) {}))
-                                          ind-name (when (e/const? head) (e/const-name head))
-                                          ci (when ind-name (env/lookup env ind-name))
-                                          ind-params (when ci (subvec ind-args 0 (.numParams ^ConstantInfo ci)))
-                                          indices (when ci (subvec ind-args (.numParams ^ConstantInfo ci)))
-                                          index-positions (when (every? e/fvar? indices)
-                                                            (mapv #(dec (e/fvar-id %)) indices))]
-                                      (and ci
-                                           (= (count indices) (.numIndices ^ConstantInfo ci))
-                                           (= (count indices) (count (distinct indices)))
-                                           (every? #(and (<= 0 %) (< % n) (not= % rec-pos)) index-positions)
-                                           (every? #(every? (set (map e/fvar-id indices))
-                                                            (expr-fvar-ids (nth param-types %)))
-                                                   index-positions)
-                                           (every? #(or (not (e/has-fvar-flag %))
-                                                        (some #{%} (map e/fvar (range 1 (inc n)))))
-                                                   ind-params)
-                                           ;; the data `below` (a definition); an inductive
-                                           ;; predicate's below is itself inductive and needs
-                                           ;; Lean's below-matcher transformation (not ported)
-                                           (some-> (env/lookup env (name/mk-str ind-name "below")) .isDef)
-                                           (env/lookup env (name/mk-str ind-name "brecOn")))))
-                                  candidate-positions))
-                  index-positions
-                  (set (mapcat (fn [pos]
-                                 (let [[head args] (e/get-app-fn-args
-                                                    (red/whnf env (nth param-types pos) {}))
-                                       ci (env/lookup env (e/const-name head))]
-                                   (map #(dec (e/fvar-id %))
-                                        (drop (.numParams ^ConstantInfo ci) args))))
-                               positions))]
-              ;; Lean FindRecArg.sortRecArgInfos: prefer data arguments over
-              ;; parameters used as indices of another eligible argument.
-              (vec (sort-by #(if (contains? index-positions %) 1 0) positions)))))
-        structural-matcher? (boolean (seq structural-positions))
-        lean-matchers? (and matcher-elaboration?
-                            (or structural-matcher?
-                                (and (not recursive?) (not explicit-ih?))))
-        body-result (when lean-matchers?
-                      (or inferred-body
-                          (build-telescope-fvar
-                           env pairs ret-type-form body-form
-                           (cond-> matcher-opts
-                             structural-matcher?
-                             (assoc :self-name fn-name :self-type type-ansatz)))))
-        compiled-structural
-        (when structural-matcher?
-          (let [failures (atom [])
-                result (some (fn [pos]
-                               (try
-                                 {:pos pos
-                                  :expr (structural/compile-recursive-match
-                                         (:env body-result) (:expr body-result) type-ansatz
-                                         (:self-fvar-id body-result) pos n)}
-                                 (catch Exception ex
-                                   (swap! failures conj ex)
-                                   nil)))
-                             structural-positions)]
-            (or result
-                (let [unexpected (first (remove #(= :non-structural-recursion
-                                                    (:kind (ex-data %))) @failures))
-                      ex (or unexpected (last @failures))
-                      measure (when-not unexpected
-                                (wf-guess-measure pairs body-form fn-name n))]
-                  (if measure
-                    (throw (ex-info "auto-measure WF"
-                                    {:kind ::redirect-wf :measure measure} ex))
-                    (if unexpected
-                      (throw ex)
-                      (throw (ex-info
-                              (str "Cannot auto-verify recursive function `" fn-name
-                                   "`: no structural parameter or decreasing measure was found. "
-                                   "Add :termination-by for well-founded recursion, or ^:partial "
-                                   "for trusted recursion.")
-                              {:fn fn-name :kind :non-structural-recursion} ex))))))))
-        rec-pos (:pos compiled-structural)
-        body-ansatz (if structural-matcher?
-                      (:expr compiled-structural)
-                      (if lean-matchers? (:expr body-result)
-                          (build-telescope-fvar tmp-env pairs ret-type-form body-form)))
-        ;; If a self-call survived as the axiom, structural auto-detection didn't apply — give an
-        ;; actionable error (the recursion lane prompt) instead of a cryptic kernel "unknown constant".
-        _ (when (mentions-const? body-ansatz cname)
-            ;; Not structural. Try lean4's GuessLex (single Nat measure) — if a measure makes
-            ;; every recursive call provably decrease, redirect to well-founded recursion;
-            ;; otherwise give the actionable recursion-lane prompt.
-            (if-let [m (wf-guess-measure pairs body-form fn-name n)]
-              (throw (ex-info "auto-measure WF" {:kind ::redirect-wf :measure m}))
-              (throw (ex-info
-                      (str "Cannot auto-verify recursive function `" fn-name "`: its recursive call isn't "
-                           "structurally decreasing on a parameter, and no Nat measure (single or "
-                           "lexicographic pair) was found to be decreasing. Add `:termination-by <measure>` "
-                           "(a vector for lexicographic, e.g. [m n]) for well-founded recursion, or "
-                           "`^:partial` for trusted (unverified) recursion.")
-                      {:fn fn-name :kind :non-structural-recursion}))))
-        ;; Type-check on the REAL env (no axiom — every self-call must have become an IH).
-        definition-env (if lean-matchers? (:env body-result) env)
-        tc (ansatz.kernel.TypeChecker. definition-env)
-        _ (.inferType tc body-ansatz)
-        ci (env/mk-def cname [] type-ansatz body-ansatz)
-        _ (if lean-matchers?
-            (reset! ansatz-env (env/check-constant definition-env ci))
-            (swap! ansatz-env env/check-constant ci))
-        _ (warn-if-uses-sorry! fn-name type-ansatz body-ansatz)
-        _ (when (or structural-matcher? recursive? explicit-ih?)
-            (swap! ansatz-env rec-ext/mark-as-recursive cname))
-        ;; Lean Structural/Main.lean: addSmartUnfoldingDef. Without it Meta unfolding (simp's
-        ;; `unfold?`) has no fallback when no split equation matches, e.g. `f best (h :: t)`
-        ;; whose equations are per constructor of a nested `match best`. Its absence only
-        ;; loses that fallback, so a failure is reported, never fatal to the definition.
-        _ (when structural-matcher?
-            (try
-              (swap! ansatz-env sunfold/add-smart-unfolding-def cname [] type-ansatz
-                     (e/instantiate1 (e/abstract1 (:expr body-result) (:self-fvar-id body-result))
-                                     (e/const' cname []))
-                     rec-pos)
-              (catch Exception ex
-                (when *verbose*
-                  (println (str "  ⚠ " fn-name "._sunfold not added: " (ex-message ex)))))))
-        ;; Register arity for Clojure compilation (FAP/PAP dispatch)
-        _ (decl/plan! env (str fn-name) type-ansatz (count pairs))
+(clojure.core/defn- definition-equations
+  "Lean getEqnsFor? for a recursive (or recursor-elaborated) definition of `define-verified`
+   (Structural/Eqns.lean mkEqns; the explicit-IH recursor path is Ansatz's own): its equations
+   realized into `environment`, with their inventory registered (registerEqnThms). `info` is what
+   the definition recorded at admission (its :eqn-info). Returns {:env :added}."
+  [environment {:keys [fn-name n pairs body-ansatz body-expr self-fvar-id structural-matcher?
+                       leading-match-body rec-pos generalized-self-params?] :as info}]
+  (let [cname (name/from-string (str fn-name))
+        eqn-env (atom environment)
         equation-errors (atom [])
         equation-names (atom [])
         equation-auxiliaries (atom [])
@@ -2504,7 +2322,7 @@
         ;; Uses fvar-based open/close: create fvars for params+fields,
         ;; WHNF-reduce with fvars, then abstract-many to get correct bvars.
         _ (try
-            (let [env' @ansatz-env
+            (let [env' @eqn-env
                   ;; Find the outermost recursor in the body
                   peeled (loop [e body-ansatz i 0]
                            (if (and (< i n) (e/lam? e))
@@ -2518,15 +2336,8 @@
                   ctor-eq? (and rec-info
                                 (e/bvar? major) (< (e/bvar-idx major) n))
                   _ (when (and (not ctor-eq?) (not structural-matcher?))
-                      (if (and (not recursive?) (not explicit-ih?))
-                        ;; Lean Meta/Eqns.lean: a non-recursive definition's equations are
-                        ;; reserved names realized on first request (getEqnsFor? →
-                        ;; Elab/PreDefinition/Eqns.lean mkEqns declName #[], realizeConst);
-                        ;; addDecl creates none. elab-eqns/realize-eqns builds them into the
-                        ;; requesting proof's env.
-                        (swap! ansatz-env elab-eqns/mark-lazy-eqns cname)
-                        (let [eqn (install-unfold-equation! fn-name body-ansatz)]
-                          (swap! equation-names conj [cname eqn]))))]
+                      (let [eqn (install-unfold-equation! eqn-env fn-name body-ansatz)]
+                        (swap! equation-names conj [cname eqn])))]
               (when ctor-eq?
                 (let [^ConstantInfo rci (env/lookup env' (e/const-name rec-head))
                       np (.numParams rci)
@@ -2755,8 +2566,8 @@
                               (let [aux-counter (atom 0)
                                     create-aux (fn create-aux [st rhs]
                                                  (let [[h as] (e/get-app-fn-args rhs)
-                                                       blocked? (recursive-implementation-app? @ansatz-env h)
-                                                       rec-info (when-not blocked? (recursor-app-info @ansatz-env h as))]
+                                                       blocked? (recursive-implementation-app? @eqn-env h)
+                                                       rec-info (when-not blocked? (recursor-app-info @eqn-env h as))]
                                                    (if blocked?
                                                      rhs
                                                      (if (and rec-info (e/fvar? (:major rec-info)))
@@ -2796,7 +2607,7 @@
                                                                               (recur (dec j) (e/lam nm (e/abstract-many ft (subvec aux-fvids 0 j)) body :default)))))
                                                   ;; Infer aux type from body
                                                              aux-type (try
-                                                                        (let [tc-aux (ansatz.kernel.TypeChecker. @ansatz-env)]
+                                                                        (let [tc-aux (ansatz.kernel.TypeChecker. @eqn-env)]
                                                                           (.setFuel tc-aux (int config/*default-fuel*))
                                                                           (.inferType tc-aux aux-body))
                                                                         (catch Exception ex
@@ -2805,16 +2616,16 @@
                                                          (if-not aux-type
                                                            rhs  ;; fallback: return original stuck expr
                                                            (do ;; Register the auxiliary definition
-                                                             (swap! ansatz-env env/check-constant
+                                                             (swap! eqn-env env/check-constant
                                                                     (env/mk-def aux-cname [] aux-type aux-body))
                                                              (swap! equation-auxiliaries conj aux-cname)
                                                 ;; Generate equation theorems for the auxiliary
                                                 ;; (Use a simple approach: the aux matches on its last param)
                                                              (try
-                                                               (let [irci (env/lookup @ansatz-env (e/const-name h))
+                                                               (let [irci (env/lookup @eqn-env (e/const-name h))
                                                                      iind-str (let [s (name/->string (e/const-name h))]
                                                                                 (subs s 0 (- (count s) 4)))
-                                                                     iind-ci (env/lookup @ansatz-env (name/from-string iind-str))
+                                                                     iind-ci (env/lookup @eqn-env (name/from-string iind-str))
                                                                      ictors (.ctors iind-ci) inp (.numParams irci)
                                                                      iparams (vec (take inp as))
                                                                      ilevels (e/const-levels h)
@@ -2822,7 +2633,7 @@
                                                                  (doseq [ci-idx (range (count ictors))]
                                                                    (try
                                                                      (let [icn (nth ictors ci-idx)
-                                                                           ^ConstantInfo icci (env/lookup @ansatz-env icn)
+                                                                           ^ConstantInfo icci (env/lookup @eqn-env icn)
                                                                            inf (.numFields icci) icnp (.numParams icci)
                                                               ;; Create fvars for ctor fields
                                                                            cf-base (+ fv-base 5000000 (* aux-n 10000) (* ci-idx 100))
@@ -2850,17 +2661,17 @@
                                                               ;; Use CURRENT env (includes aux def) for TC state.
                                                                            st-cf (reduce (fn [s [fid nm tp]]
                                                                                            (update s :lctx red/lctx-add-local fid nm tp))
-                                                                                         (assoc (tc/mk-tc-state @ansatz-env) :lctx (:lctx st))
+                                                                                         (assoc (tc/mk-tc-state @eqn-env) :lctx (:lctx st))
                                                                                          (map vector cf-fvids
                                                                                               (map #(str "cf" %) (range inf)) cf-types))
-                                                                           aux-rhs-raw (equation-whnf @ansatz-env (:lctx st-cf) aux-lhs [aux-cname])
+                                                                           aux-rhs-raw (equation-whnf @eqn-env (:lctx st-cf) aux-lhs [aux-cname])
                                                               ;; Recursively replace stuck recursors in the aux RHS
                                                                            aux-rhs (create-aux st-cf aux-rhs-raw)
                                                               ;; Build equation: ∀ params fields, aux(params, ctor) = rhs
                                                                              ;; MatchEqs.lean getEquationsForImpl builds mkEq in
                                                                              ;; the alternative telescope, using this auxiliary's result.
                                                                            aux-ret (tc/infer-type st-cf aux-lhs)
-                                                                           aux-sort (red/whnf @ansatz-env (tc/infer-type st-cf aux-ret) (:lctx st-cf))
+                                                                           aux-sort (red/whnf @eqn-env (tc/infer-type st-cf aux-ret) (:lctx st-cf))
                                                                            aux-level (e/sort-level aux-sort)
                                                                            eq-body (e/app* (e/const' (name/from-string "Eq") [aux-level])
                                                                                            aux-ret aux-lhs aux-rhs)
@@ -2879,10 +2690,10 @@
                                                                                          (recur (dec j) (e/lam (str "p" j) (e/abstract-many (nth all-eq-types j) (subvec all-eq-fvids 0 j)) body :default))))
                                                                            eqn-nm (name/from-string (str aux-name-str ".eq_" (inc ci-idx)))]
                                                           ;; Verify and register
-                                                                       (let [tc-v (ansatz.kernel.TypeChecker. @ansatz-env)]
+                                                                       (let [tc-v (ansatz.kernel.TypeChecker. @eqn-env)]
                                                                          (.setFuel tc-v (int config/*default-fuel*))
                                                                          (.inferType tc-v full-pf)
-                                                                         (swap! ansatz-env env/check-constant (env/mk-thm eqn-nm [] full-eq-type full-pf))
+                                                                         (swap! eqn-env env/check-constant (env/mk-thm eqn-nm [] full-eq-type full-pf))
                                                                          (swap! equation-names conj [aux-cname eqn-nm])
                                                                          (when *verbose* (println (str "  ✓ " aux-name-str ".eq_" (inc ci-idx))))))
                                                                      (catch Exception ex
@@ -3053,10 +2864,10 @@
                                                                body :default))))
                                 eqn-name (name/from-string (str fn-name ".eq_" (inc i) (or suffix "")))]
                             (try
-                              (let [tc-v (ansatz.kernel.TypeChecker. @ansatz-env)]
+                              (let [tc-v (ansatz.kernel.TypeChecker. @eqn-env)]
                                 (.setFuel tc-v (int config/*default-fuel*))
                                 (.inferType tc-v full-proof)
-                                (swap! ansatz-env env/check-constant (env/mk-thm eqn-name [] full-type full-proof))
+                                (swap! eqn-env env/check-constant (env/mk-thm eqn-name [] full-type full-proof))
                                 (swap! equation-names conj [cname eqn-name])
                                 (when *verbose* (println (str "  ✓ " fn-name ".eq_" (inc i) (or suffix "")))))
                               (catch Exception e
@@ -3071,45 +2882,294 @@
                        (= rec-pos (.indexOf (mapv first pairs) (second leading-match-body))))
                 (let [{:keys [env names errors]}
                       (structural-eqns/constructor-equations
-                       @ansatz-env fn-name (:expr body-result)
-                       (:self-fvar-id body-result) rec-pos n)]
-                  (reset! ansatz-env env)
+                       @eqn-env fn-name body-expr
+                       self-fvar-id rec-pos n)]
+                  (reset! eqn-env env)
                   (swap! equation-names into (mapv (fn [eqn] [cname eqn]) names))
                   (doseq [[eqn ex] errors]
                     (report-equation-error! equation-errors eqn ex)))
-                (let [eqn (install-unfold-equation! fn-name body-ansatz)]
+                (let [eqn (install-unfold-equation! eqn-env fn-name body-ansatz)]
                   (swap! equation-names conj [cname eqn])))
               (catch Exception ex
                 (report-equation-error! equation-errors (str fn-name ".eq_1") ex))))
+        ;; Lean Meta/Eqns.lean registerEqnThms/getEqnsFor?: record the names at
+        ;; installation with each matcher owning its own equations.
+        ;; Preserve equation order within each owner; retain
+        ;; failures so consumers cannot mistake a partial inventory for a complete one.
+        _ (swap! eqn-env
+                 (fn [env]
+                   (let [own (fn [owner] (mapv second (filter #(= owner (first %)) @equation-names)))
+                         env (eqns/register-eqn-thms env cname (own cname) @equation-errors)]
+                     (reduce (fn [env aux]
+                               (eqns/register-eqn-thms env aux (own aux) @equation-errors))
+                             env @equation-auxiliaries))))]
+    {:env @eqn-env
+     :added (vec (distinct (concat @equation-auxiliaries (map second @equation-names))))}))
+
+(clojure.core/defn- definition-unfold-equation
+  "Lean getUnfoldEqnFor? for a structurally recursive definition of `define-verified`
+   (Structural/Eqns.lean mkUnfoldEq): `f.eq_def` realized into `environment`. A failure is
+   reported and recorded under :unfold-eqn-errors, apart from the equation inventory (whose errors
+   make simp/grind refuse the definition). Returns {:env :added}."
+  [environment {:keys [fn-name n body-expr self-fvar-id structural-matcher? rec-pos]}]
+  (let [cname (name/from-string (str fn-name))
+        eqn-env (atom environment)
         ;; Lean getUnfoldEqnFor? generates `f.eq_def` (what `unfold f` rewrites with). Not part
         ;; of the equation inventory; without it `unfold` keeps its delta fallback.
         _ (when structural-matcher?
             (try
-              (swap! ansatz-env structural-eqns/unfold-equation fn-name (:expr body-result)
-                     (:self-fvar-id body-result) rec-pos n)
+              (swap! eqn-env structural-eqns/unfold-equation fn-name body-expr
+                     self-fvar-id rec-pos n)
               ;; reported, and recorded apart from the constructor-equation inventory (whose
               ;; errors make simp/grind refuse the definition): not swallowed
               (catch Exception ex
                 (let [msg (str "Equation generation failed for " fn-name ".eq_def: " (.getMessage ex))]
                   (binding [*out* *err*] (println "WARNING:" msg))
-                  (swap! ansatz-env env/update-extension :unfold-eqn-errors {} assoc cname
-                         {:kind :equation-generation-error :lemma (str fn-name ".eq_def") :message msg})))))
-        ;; Lean Meta/Eqns.lean registerEqnThms/getEqnsFor?: record the names at
-        ;; installation with each matcher owning its own equations.
-        ;; Preserve equation order within each owner; retain
-        ;; failures so consumers cannot mistake a partial inventory for a complete one.
+                  (swap! eqn-env env/update-extension :unfold-eqn-errors {} assoc cname
+                         {:kind :equation-generation-error :lemma (str fn-name ".eq_def") :message msg})))))]
+    {:env @eqn-env
+     :added (if (env/lookup @eqn-env (name/mk-str cname "eq_def")) [(name/mk-str cname "eq_def")] [])}))
+
+(elab-eqns/register-eqns-generator!
+ :define-verified
+ {:eqns (fn [environment _ info] (definition-equations environment info))
+  :unfold (fn [environment _ info] (definition-unfold-equation environment info))})
+
+(clojure.core/defn- define-verified-impl
+  "Structural-recursion path. Throws {:kind ::redirect-wf :measure m} when recursion is
+   non-structural but a WF measure was synthesized (handled by define-verified)."
+  [fn-name params ret-type-form body-form]
+  (let [env (env)
+        pairs (parse-params params)
+        n (count pairs)
+        cname (name/from-string (str fn-name))
+        source-symbols (filter symbol? (tree-seq coll? seq body-form))
+        source-name (fn [x] (let [nm (name x)]
+                              (if (.startsWith nm "@") (subs nm 1) nm)))
+        recursive? (some #(= (source-name %) (str fn-name)) source-symbols)
+        explicit-ih? (some #(.startsWith (source-name %) "ih_") source-symbols)
+        leading-match-body (loop [form body-form]
+                             (cond
+                               (and (seq? form) (#{'match 'match-as} (first form))) form
+                               (and (seq? form) (= 'let (first form)) (= 3 (count form)))
+                               (recur (nth form 2))
+                               :else nil))
+        ;; Lean FindRecArg.getRecArgInfos tries each function parameter. The
+        ;; elaborated structural compiler checks recursive applications and
+        ;; rejects candidates whose below dictionary cannot justify them.
+        candidate-positions (vec (range n))
+        structural-candidate? (and config/*lean-matchers*
+                                   config/*lean-structural-matchers*
+                                   recursive? (not explicit-ih?)
+                                   (seq candidate-positions))
+        matcher-elaboration? (and config/*lean-matchers*
+                                  (or structural-candidate?
+                                      (and (not recursive?) (not explicit-ih?))))
+        matcher-opts (when matcher-elaboration? {:lean-matchers? true :matcher-prefix (str fn-name)})
+        inferred-body (when (and matcher-elaboration? (= '_ ret-type-form))
+                        (build-telescope-fvar env pairs nil body-form matcher-opts))
+        ;; Build type ∀ params → ret-type up front (the self-axiom below needs it).
+        ;; `_` return type = INFER it from the body (non-recursive fns only — e.g. a
+        ;; select-keys terminal whose synthesized projection-record type is unnameable):
+        ;; elaborate the body once without a self-axiom and read its type.
+        {ret-ansatz :ret-ansatz type-ansatz :type-ansatz}
+        (if inferred-body
+          (let [ft (.inferType (ansatz.kernel.TypeChecker. (:env inferred-body)) (:expr inferred-body))
+                ret (loop [t ft k n] (if (zero? k) t (recur (e/forall-body t) (dec k))))]
+            {:ret-ansatz ret :type-ansatz ft})
+          (if (= '_ ret-type-form)
+          ;; a surface elaborator may SYNTHESIZE constants into the global env mid-flight
+          ;; (select-keys' projection record) — the snapshot the elaboration started with
+          ;; can't see them, so retry once against the refreshed env (synthesis is idempotent)
+            (let [build (fn [e] (build-telescope-fvar e pairs nil body-form))
+                  body-lam (try (build env) (catch Exception _ (build @ansatz-env)))
+                  tc0 (doto (ansatz.kernel.TypeChecker. ^ansatz.kernel.Env @ansatz-env)
+                        (.setFuel (long config/*default-fuel*)))
+                  ft (.inferType tc0 body-lam)
+                  ret (loop [t ft, k n]
+                        (if (zero? k) t (recur (e/forall-body t) (dec k))))]
+              {:ret-ansatz ret :type-ansatz ft})
+            (elab-signature env pairs ret-type-form)))
+        ;; the inference pass may have EXTENDED the global env (e.g. select-keys
+        ;; synthesizing its projection record) — re-read it for the real elaboration
+        env (if (= '_ ret-type-form) @ansatz-env env)
+        ;; Structural predefinitions elaborate with a local self-reference and
+        ;; replace recursive applications using the below dictionary. The
+        ;; expression-only fallback uses a temporary axiom; surviving calls
+        ;; redirect to well-founded recursion before kernel admission.
+        tmp-env (env/add-constant (env/fork env) (env/mk-axiom cname [] type-ansatz))
+        top-match? (and (seq? body-form) (#{'match 'match-as} (first body-form)))
+        ;; Lean FixedParams: a parameter changed by a structural self-call belongs
+        ;; in the recursor motive. Keep the ordinary, smaller motive for definitions
+        ;; whose nonrecursive arguments are fixed.
+        generalized-self-params?
+        (and top-match?
+             (let [discr (second body-form)
+                   param-names (mapv first pairs)
+                   rec-pos (.indexOf param-names discr)]
+               (and (<= 0 rec-pos)
+                    (some (fn [form]
+                            (and (seq? form)
+                                 (= (first form) fn-name)
+                                 (<= n (dec (count form)))
+                                 (some (fn [i]
+                                         (and (not= i rec-pos)
+                                              (not= (nth (vec (rest form)) i)
+                                                    (nth param-names i))))
+                                       (range n))))
+                          (tree-seq coll? seq body-form)))))
+        ;; Lean FindRecArg: indices are distinct parameter variables, and each
+        ;; index type may depend on other indices, but not varying arguments.
+        structural-positions
+        (when structural-candidate?
+          (let [param-types (loop [ty type-ansatz i 0 acc []]
+                              (if (= i n)
+                                acc
+                                (recur (e/instantiate1 (e/forall-body ty) (e/fvar (inc i)))
+                                       (inc i) (conj acc (e/forall-type ty)))))]
+            (let [positions (vec (filter
+                                  (fn [rec-pos]
+                                    (let [[head ind-args] (e/get-app-fn-args
+                                                           (red/whnf env (nth param-types rec-pos) {}))
+                                          ind-name (when (e/const? head) (e/const-name head))
+                                          ci (when ind-name (env/lookup env ind-name))
+                                          ind-params (when ci (subvec ind-args 0 (.numParams ^ConstantInfo ci)))
+                                          indices (when ci (subvec ind-args (.numParams ^ConstantInfo ci)))
+                                          index-positions (when (every? e/fvar? indices)
+                                                            (mapv #(dec (e/fvar-id %)) indices))]
+                                      (and ci
+                                           (= (count indices) (.numIndices ^ConstantInfo ci))
+                                           (= (count indices) (count (distinct indices)))
+                                           (every? #(and (<= 0 %) (< % n) (not= % rec-pos)) index-positions)
+                                           (every? #(every? (set (map e/fvar-id indices))
+                                                            (expr-fvar-ids (nth param-types %)))
+                                                   index-positions)
+                                           (every? #(or (not (e/has-fvar-flag %))
+                                                        (some #{%} (map e/fvar (range 1 (inc n)))))
+                                                   ind-params)
+                                           ;; the data `below` (a definition); an inductive
+                                           ;; predicate's below is itself inductive and needs
+                                           ;; Lean's below-matcher transformation (not ported)
+                                           (some-> (env/lookup env (name/mk-str ind-name "below")) .isDef)
+                                           (env/lookup env (name/mk-str ind-name "brecOn")))))
+                                  candidate-positions))
+                  index-positions
+                  (set (mapcat (fn [pos]
+                                 (let [[head args] (e/get-app-fn-args
+                                                    (red/whnf env (nth param-types pos) {}))
+                                       ci (env/lookup env (e/const-name head))]
+                                   (map #(dec (e/fvar-id %))
+                                        (drop (.numParams ^ConstantInfo ci) args))))
+                               positions))]
+              ;; Lean FindRecArg.sortRecArgInfos: prefer data arguments over
+              ;; parameters used as indices of another eligible argument.
+              (vec (sort-by #(if (contains? index-positions %) 1 0) positions)))))
+        structural-matcher? (boolean (seq structural-positions))
+        lean-matchers? (and matcher-elaboration?
+                            (or structural-matcher?
+                                (and (not recursive?) (not explicit-ih?))))
+        body-result (when lean-matchers?
+                      (or inferred-body
+                          (build-telescope-fvar
+                           env pairs ret-type-form body-form
+                           (cond-> matcher-opts
+                             structural-matcher?
+                             (assoc :self-name fn-name :self-type type-ansatz)))))
+        compiled-structural
+        (when structural-matcher?
+          (let [failures (atom [])
+                result (some (fn [pos]
+                               (try
+                                 {:pos pos
+                                  :expr (structural/compile-recursive-match
+                                         (:env body-result) (:expr body-result) type-ansatz
+                                         (:self-fvar-id body-result) pos n)}
+                                 (catch Exception ex
+                                   (swap! failures conj ex)
+                                   nil)))
+                             structural-positions)]
+            (or result
+                (let [unexpected (first (remove #(= :non-structural-recursion
+                                                    (:kind (ex-data %))) @failures))
+                      ex (or unexpected (last @failures))
+                      measure (when-not unexpected
+                                (wf-guess-measure pairs body-form fn-name n))]
+                  (if measure
+                    (throw (ex-info "auto-measure WF"
+                                    {:kind ::redirect-wf :measure measure} ex))
+                    (if unexpected
+                      (throw ex)
+                      (throw (ex-info
+                              (str "Cannot auto-verify recursive function `" fn-name
+                                   "`: no structural parameter or decreasing measure was found. "
+                                   "Add :termination-by for well-founded recursion, or ^:partial "
+                                   "for trusted recursion.")
+                              {:fn fn-name :kind :non-structural-recursion} ex))))))))
+        rec-pos (:pos compiled-structural)
+        body-ansatz (if structural-matcher?
+                      (:expr compiled-structural)
+                      (if lean-matchers? (:expr body-result)
+                          (build-telescope-fvar tmp-env pairs ret-type-form body-form)))
+        ;; If a self-call survived as the axiom, structural auto-detection didn't apply — give an
+        ;; actionable error (the recursion lane prompt) instead of a cryptic kernel "unknown constant".
+        _ (when (mentions-const? body-ansatz cname)
+            ;; Not structural. Try lean4's GuessLex (single Nat measure) — if a measure makes
+            ;; every recursive call provably decrease, redirect to well-founded recursion;
+            ;; otherwise give the actionable recursion-lane prompt.
+            (if-let [m (wf-guess-measure pairs body-form fn-name n)]
+              (throw (ex-info "auto-measure WF" {:kind ::redirect-wf :measure m}))
+              (throw (ex-info
+                      (str "Cannot auto-verify recursive function `" fn-name "`: its recursive call isn't "
+                           "structurally decreasing on a parameter, and no Nat measure (single or "
+                           "lexicographic pair) was found to be decreasing. Add `:termination-by <measure>` "
+                           "(a vector for lexicographic, e.g. [m n]) for well-founded recursion, or "
+                           "`^:partial` for trusted (unverified) recursion.")
+                      {:fn fn-name :kind :non-structural-recursion}))))
+        ;; Type-check on the REAL env (no axiom — every self-call must have become an IH).
+        definition-env (if lean-matchers? (:env body-result) env)
+        tc (ansatz.kernel.TypeChecker. definition-env)
+        _ (.inferType tc body-ansatz)
+        ci (env/mk-def cname [] type-ansatz body-ansatz)
+        _ (if lean-matchers?
+            (reset! ansatz-env (env/check-constant definition-env ci))
+            (swap! ansatz-env env/check-constant ci))
+        _ (warn-if-uses-sorry! fn-name type-ansatz body-ansatz)
+        _ (when (or structural-matcher? recursive? explicit-ih?)
+            (swap! ansatz-env rec-ext/mark-as-recursive cname))
+        ;; Lean Structural/Main.lean: addSmartUnfoldingDef. Without it Meta unfolding (simp's
+        ;; `unfold?`) has no fallback when no split equation matches, e.g. `f best (h :: t)`
+        ;; whose equations are per constructor of a nested `match best`. Its absence only
+        ;; loses that fallback, so a failure is reported, never fatal to the definition.
+        _ (when structural-matcher?
+            (try
+              (swap! ansatz-env sunfold/add-smart-unfolding-def cname [] type-ansatz
+                     (e/instantiate1 (e/abstract1 (:expr body-result) (:self-fvar-id body-result))
+                                     (e/const' cname []))
+                     rec-pos)
+              (catch Exception ex
+                (when *verbose*
+                  (println (str "  ⚠ " fn-name "._sunfold not added: " (ex-message ex)))))))
+        ;; Register arity for Clojure compilation (FAP/PAP dispatch)
+        _ (decl/plan! env (str fn-name) type-ansatz (count pairs))
+        ;; Lean addDecl creates no equation theorem (Meta/Eqns.lean): `f.eq_<i>` and `f.eq_def`
+        ;; are reserved names realized on first request (getEqnsFor?/getUnfoldEqnFor?). A
+        ;; non-recursive definition's are split at its matchers (elab-eqns/nonrec-equations); a
+        ;; recursive one records what its equations are built from (:eqn-info, generator
+        ;; `definition-equations`).
         _ (swap! ansatz-env
-                 (fn [env]
-                   (let [own (fn [owner] (mapv second (filter #(= owner (first %)) @equation-names)))
-                         ;; a lazily realized definition has no inventory until its equations
-                         ;; are requested (Lean registerEqnThms runs in getEqnsFor?)
-                         env (if (and (elab-eqns/lazy-eqns? env cname) (empty? (own cname))
-                                      (empty? @equation-errors))
-                               env
-                               (eqns/register-eqn-thms env cname (own cname) @equation-errors))]
-                     (reduce (fn [env aux]
-                               (eqns/register-eqn-thms env aux (own aux) @equation-errors))
-                             env @equation-auxiliaries))))
+                 (fn [environment]
+                   (if (and (not structural-matcher?) (not recursive?) (not explicit-ih?)
+                            (not (recursor-equations? environment body-ansatz n)))
+                     (elab-eqns/mark-lazy-eqns environment cname)
+                     (elab-eqns/mark-eqn-info
+                      environment cname
+                      {:kind :define-verified :fn-name (str fn-name) :n n :pairs pairs
+                       :body-ansatz body-ansatz :body-expr (:expr body-result)
+                       :self-fvar-id (:self-fvar-id body-result)
+                       :structural-matcher? structural-matcher?
+                       :leading-match-body leading-match-body :rec-pos rec-pos
+                       :generalized-self-params? generalized-self-params?}))))
+        equation-errors (atom [])
         ;; Lean Structural/Main.lean structuralRecursion and Basic.lean
         ;; addAndCompilePartialRec compile the predefinition, never its kernel
         ;; recursion encoding. Keep direct emission mandatory for recursive bodies,
@@ -3340,6 +3400,23 @@
       (when *verbose* (println "✓ csimp:" f "→" g "(verified replacement)")))
     [f g]))
 
+(clojure.core/defn- mutual-equations
+  "Lean Structural/Eqns.lean getEqnsFor? for a member of a mutual block: its constructor
+   equations realized into `environment` and registered. Returns {:env :added}."
+  [environment {:keys [fn-name source self-id rec-pos n]}]
+  (let [cname (name/from-string fn-name)
+        errors (atom [])
+        {:keys [env names] errs :errors}
+        (try (structural-eqns/constructor-equations environment fn-name source self-id rec-pos n)
+             (catch Exception ex
+               (report-equation-error! errors (str fn-name ".eq_1") ex)
+               {:env environment :names [] :errors []}))]
+    (doseq [[eqn ex] errs] (report-equation-error! errors eqn ex))
+    {:env (eqns/register-eqn-thms env cname (vec names) @errors) :added (vec names)}))
+
+(elab-eqns/register-eqns-generator!
+ :structural-mutual {:eqns (fn [environment _ info] (mutual-equations environment info))})
+
 (clojure.core/defn define-mutual-verified
   "Lean `mutual … end` for structurally recursive functions (Elab/PreDefinition/Structural):
    each function recurses on one argument whose type belongs to one inductive group (a mutual
@@ -3414,19 +3491,13 @@
                                           (if (= self-id keep) x
                                               (e/instantiate1 (e/abstract1 x self-id) (e/const' cname []))))
                                         source specs))
-               ;; Lean Structural/Eqns: constructor equations for every function of the block
+               ;; Lean Structural/Eqns: constructor equations for every function of the block,
+               ;; realized on request (mutual-equations)
                  _ (doseq [{:keys [fn-name cname self-id n source] :as spec} specs]
-                     (let [errors (atom [])]
-                       (try
-                         (let [{:keys [env names] errs :errors}
-                               (structural-eqns/constructor-equations @ansatz-env fn-name (as-constants source self-id)
-                                                                      self-id (rec-pos spec) n)]
-                           (reset! ansatz-env env)
-                           (doseq [[eqn ex] errs] (report-equation-error! errors eqn ex))
-                           (swap! ansatz-env eqns/register-eqn-thms cname (vec names) @errors))
-                         (catch Exception ex
-                           (report-equation-error! errors (str fn-name ".eq_1") ex)
-                           (swap! ansatz-env eqns/register-eqn-thms cname [] @errors)))))
+                     (swap! ansatz-env elab-eqns/mark-eqn-info cname
+                            {:kind :structural-mutual :fn-name (str fn-name)
+                             :source (as-constants source self-id) :self-id self-id
+                             :rec-pos (rec-pos spec) :n n}))
                  emit (requiring-resolve 'ansatz.codegen.storedef/emit-direct-recursion!)
                  conventions (fn [] (mapv #(select-keys (get @arity-registry (str (:fn-name %))) [:arity :erased :value?])
                                           specs))]

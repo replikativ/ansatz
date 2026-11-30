@@ -241,9 +241,13 @@
     (let [done (env/get-extension @state/ansatz-env :clj-model-lemmas {})
           todo (remove #(or (contains? done %) (fix-op? %)) (distinct ops))]
       (when (seq todo)
-        (let [env @state/ansatz-env
+        (let [{rec true plain false} (group-by #(recursive-op? @state/ansatz-env %) todo)
+              ;; a recursive op's equations are realized on request (Lean getEqnsFor?)
+              _ (when (seq rec)
+                  (swap! state/ansatz-env
+                         #(reduce (requiring-resolve 'ansatz.elab.eqns/realize-eqns) % rec)))
+              env @state/ansatz-env
               allow (delta-allow-set env)
-              {rec true plain false} (group-by #(recursive-op? env %) todo)
               made (into {} (map (fn [op] [op (op-lemmas env allow op 2)])) plain)
               eqns (into {} (map (fn [op] [op (equation-lemmas env op)])) rec)]
           (swap! state/ansatz-env
