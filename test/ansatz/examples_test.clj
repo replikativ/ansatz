@@ -200,7 +200,7 @@
                                                          (true (ex-wf-nested-head k))
                                                          (false 0)))))) 'n)
           ci (env/lookup (a/env) (name/from-string "ex-wf-nested-head"))
-          eq (env/lookup (a/env) (name/from-string "ex-wf-nested-head.eq_3"))]
+          eq (a/realize-const! "ex-wf-nested-head.eq_3")]
       (is (= 0 (f 4)))
       (is (uses-wf-fix? ci))
       (is (some? eq))
@@ -244,9 +244,9 @@
                            (succ [p] (match-as p Nat Nat (zero 0)
                                                (succ [k] (Nat.succ (ex-div2 k)))))))))
       ;; the three leaf equations exist (f 0 = 0, f 1 = 0, f (k+2) = (f k)+1)
-      (is (some? (env/lookup (a/env) (name/from-string "ex-div2.eq_1"))) "eq_1 generated")
-      (is (some? (env/lookup (a/env) (name/from-string "ex-div2.eq_2"))) "eq_2 generated")
-      (is (some? (env/lookup (a/env) (name/from-string "ex-div2.eq_3"))) "eq_3 generated")
+      (is (some? (a/realize-const! "ex-div2.eq_1")) "eq_1 generated")
+      (is (some? (a/realize-const! "ex-div2.eq_2")) "eq_2 generated")
+      (is (some? (a/realize-const! "ex-div2.eq_3")) "eq_3 generated")
       ;; simp uses them: symbolic unfold (a wf-fix value is STUCK definitionally on a
       ;; symbolic argument — only the fix_eq equations make this provable)
       (is (try (a/prove-theorem (name/from-string "div2-eq-symbolic") '[k :- Nat]
@@ -282,8 +282,8 @@
                                                   (e/lit-nat 3) (e/lit-nat 4)))))
               "ex-add2 3 4 = 7"))
         ;; per-leaf equations in the user-facing 2-arg form
-        (is (some? (env/lookup (a/env) (name/from-string "ex-add2.eq_1"))) "eq_1 generated")
-        (is (some? (env/lookup (a/env) (name/from-string "ex-add2.eq_2"))) "eq_2 generated")))))
+        (is (some? (a/realize-const! "ex-add2.eq_1")) "eq_1 generated")
+        (is (some? (a/realize-const! "ex-add2.eq_2")) "eq_2 generated")))))
 
 (deftest test-wf-fix-lexicographic-ackermann
   (testing "Stage 3-C: LEXICOGRAPHIC termination — Ackermann, the function no single Nat
@@ -323,9 +323,9 @@
           (is (= 7 (ack 2 2)) "ack 2 2 = 7")
           (is (= 61 (ack 3 3)) "ack 3 3 = 61"))
         ;; the three textbook defining equations
-        (is (some? (env/lookup (a/env) (name/from-string "ex-ack.eq_1"))) "ack 0 n = n+1")
-        (is (some? (env/lookup (a/env) (name/from-string "ex-ack.eq_2"))) "ack (m+1) 0 = ack m 1")
-        (is (some? (env/lookup (a/env) (name/from-string "ex-ack.eq_3"))) "ack (m+1) (n+1) = ack m (ack (m+1) n)"))
+        (is (some? (a/realize-const! "ex-ack.eq_1")) "ack 0 n = n+1")
+        (is (some? (a/realize-const! "ex-ack.eq_2")) "ack (m+1) 0 = ack m 1")
+        (is (some? (a/realize-const! "ex-ack.eq_3")) "ack (m+1) (n+1) = ack m (ack (m+1) n)"))
       ;; a non-decreasing lexicographic measure is rejected (no fuel fallback exists for lex)
       (let [msg (try (eval '(ansatz.core/defn ^Nat ex-bad-lex [^Nat m ^Nat n]
                               :termination-by [m n]
@@ -464,7 +464,7 @@
         (let []
           (is (= 13 (long (@(resolve 'ex-lex3) 1 1 1)))
               "lex3 1 1 1 = 13 (hand-checked: 4 + f(0,0,9) = 4 + 9)"))
-        (is (some? (env/lookup (a/env) (name/from-string "ex-lex3.eq_1"))) "leaf equations generated")))))
+        (is (some? (a/realize-const! "ex-lex3.eq_1")) "leaf equations generated")))))
 
 (deftest test-wf-guess-lex-measure
   (testing "GuessLex tuples: Ackermann with NO :termination-by — the auto-measure finds the
@@ -637,9 +637,9 @@
         (is (= '(1 2 3) (isort-fn '(3 1 2))))
         (is (= '(1 1 2 3) (isort-fn '(3 1 2 1)))))
       ;; Equation theorems generated
-      (is (some? (env/lookup (a/env) (name/from-string "ex-sorted.eq_1"))))
-      (is (some? (env/lookup (a/env) (name/from-string "ex-insertSorted.eq_1"))))
-      (is (some? (env/lookup (a/env) (name/from-string "ex-isort.eq_1")))))))
+      (is (some? (a/realize-const! "ex-sorted.eq_1")))
+      (is (some? (a/realize-const! "ex-insertSorted.eq_1")))
+      (is (some? (a/realize-const! "ex-isort.eq_1"))))))
 
 (deftest test-isort-base
   (testing "sorted(insertSorted x []) = true (base case)"
@@ -918,7 +918,7 @@
       ;; a non-recursive definition's equations are realized on request (Lean getEqnsFor?)
       (swap! a/ansatz-env (requiring-resolve 'ansatz.elab.eqns/realize-eqns) "ex-balance1b")
       ;; Verify: eq_1 should have balance1 leaf v r on LHS
-      (let [ci (env/lookup (a/env) (name/from-string "ex-balance1b.eq_1"))
+      (let [ci (a/realize-const! "ex-balance1b.eq_1")
             ^ansatz.kernel.TypeChecker tc (ansatz.kernel.TypeChecker. (a/env))]
         (.setFuel tc (int 50000000))
         (is (some? ci) "eq_1 exists")
@@ -935,6 +935,8 @@
                (match-as l (List Nat) (List Nat)
                          (nil (cons x nil)) (cons [hd tl] (match-as (<= x hd) Bool (List Nat)
                                                                     (true (cons x l)) (false (cons hd ih_tail)))))))
+      ;; realized on request (Lean getEqnsFor?), as `#check @ex-ins2.eq_1` does
+      (doseq [suffix ["1" "2"]] (a/realize-const! (str "ex-ins2.eq_" suffix)))
       (let [^ansatz.kernel.TypeChecker tc (ansatz.kernel.TypeChecker. (a/env))]
         (.setFuel tc (int 50000000))
         (doseq [suffix ["1" "2"]]

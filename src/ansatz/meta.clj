@@ -1813,6 +1813,141 @@
           (when-let [v2 (eval-nat mctx t)]
             (when (nat-type?) (if (= v1 v2) mctx ::false))))))))
 
+;; ── Unification hints (Lean Meta/UnificationHint.lean) ────────────────────────────────────
+
+(def ^:private init-hint-name
+  "The name Init/Hints.lean's `unif_hint (p : Prop) where ⊢ Not p =?= p → False` elaborates to
+   (the macro's hygienic `hint`), as Lean v4.36.0 reports it."
+  "hint._@.Init.Hints.1215944719._hygCtx._hyg.3")
+
+(defn- init-hints
+  "Init's own unification hints (Init/Hints.lean): `Not p =?= p → False`, which makes `¬p` and
+   `p → False` unify at reducible transparency although `Not` is only `@[implicit_reducible]`.
+   Lean has it in every environment that imports Init. The bundled Init tier does not export the
+   hint's (hygienic, auxiliary) declaration, so its value is built here, from `Not`, `Eq` and
+   `False`, in an environment that has them."
+  [env]
+  (when (every? #(env/lookup env (name/from-string %)) ["Not" "Eq" "False"])
+    (let [prop (e/sort' lvl/zero)
+          p (e/bvar 0)]
+      [{:name init-hint-name
+        :level-params []
+        :value (e/lam "p" prop
+                      (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)])
+                              prop
+                              (e/app (e/const' (name/from-string "Not") []) p)
+                              (e/forall' "a" p (e/const' (name/from-string "False") []) :default))
+                      :default)}])))
+
+(def ^:private hint-dependency-sentinel -7350001)
+
+(defn- mentions-fvar? [x id]
+  (and (e/has-fvar-flag x)
+       (case (e/tag x)
+         :fvar (= id (e/fvar-id x))
+         :app (or (mentions-fvar? (e/app-fn x) id) (mentions-fvar? (e/app-arg x) id))
+         :lam (or (mentions-fvar? (e/lam-type x) id) (mentions-fvar? (e/lam-body x) id))
+         :forall (or (mentions-fvar? (e/forall-type x) id) (mentions-fvar? (e/forall-body x) id))
+         :let (or (mentions-fvar? (e/let-type x) id) (mentions-fvar? (e/let-value x) id)
+                  (mentions-fvar? (e/let-body x) id))
+         :mdata (mentions-fvar? (e/mdata-expr x) id)
+         :proj (mentions-fvar? (e/proj-struct x) id)
+         false)))
+
+(defn decode-unification-hint
+  "Lean decodeUnificationHint: the body of a hint's value (its binders opened as loose bvars,
+   `nvars` of them) is `c₁ = d₁ → … → lhs = rhs`. Returns {:nvars :lhs :rhs :constraints
+   [[c d] …]}, or nil when the body has another shape."
+  [value]
+  (let [[nvars body] (loop [v value n 0] (if (e/lam? v) (recur (e/lam-body v) (inc n)) [n v]))
+        eq? (fn [x] (let [[h args] (e/get-app-fn-args x)]
+                      (when (and (e/const? h) (= "Eq" (name/->string (e/const-name h))) (= 3 (count args)))
+                        [(nth args 1) (nth args 2)])))]
+    (loop [x body cs []]
+      (if (e/forall? x)
+        (when-let [c (eq? (e/forall-type x))]
+          ;; a constraint may not be depended upon (Lean: "unexpected dependency")
+          (let [sentinel (e/fvar hint-dependency-sentinel)
+                b (e/instantiate1 (e/forall-body x) sentinel)]
+            (when-not (mentions-fvar? b hint-dependency-sentinel)
+              (recur b (conj cs c)))))
+        (when-let [[lhs rhs] (eq? x)]
+          {:nvars nvars :lhs lhs :rhs rhs :constraints cs})))))
+
+(defn add-unification-hint
+  "Lean addUnificationHint (the `@[unification_hint]` attribute): `env` with definition
+   `decl-name`, whose value is a hint, registered in the `:unification-hints` extension."
+  [env decl-name]
+  (let [n (if (instance? ansatz.kernel.Name decl-name) decl-name (name/from-string (str decl-name)))
+        ci (env/lookup env n)]
+    (when-not (and ci (.isDef ^ansatz.kernel.ConstantInfo ci))
+      (throw (ex-info "invalid unification hint, it must be a definition" {:name n})))
+    (when-not (decode-unification-hint (env/ci-value ci))
+      (throw (ex-info "invalid unification hint" {:name n})))
+    (env/update-extension env :unification-hints [] conj
+                          {:name (name/->string n)
+                           :level-params (vec (env/ci-level-params ci))
+                           :value (env/ci-value ci)})))
+
+(def ^:private hint-tables
+  "env → {:hints [decoded…] :java UnifHint[]} (weak in the env)."
+  (java.util.WeakHashMap.))
+
+(defn- hint-table [env]
+  (locking hint-tables
+    (or (.get ^java.util.WeakHashMap hint-tables env)
+        (let [hints (vec (keep (fn [{:keys [value] :as h}]
+                                 (when-let [d (decode-unification-hint value)]
+                                   (let [head (e/get-app-fn (:lhs d))]
+                                     (when (e/const? head)
+                                       (merge h d {:key (e/const-name head)})))))
+                               (concat (init-hints env) (env/get-extension env :unification-hints []))))
+              java (into-array ansatz.kernel.TypeChecker$UnifHint
+                               (for [{:keys [key nvars lhs rhs constraints level-params]} hints
+                                     :when (empty? level-params)]
+                                 (ansatz.kernel.TypeChecker$UnifHint.
+                                  key (int nvars) lhs rhs
+                                  (into-array ansatz.kernel.Expr (map first constraints))
+                                  (into-array ansatz.kernel.Expr (map second constraints)))))
+              table {:hints hints :java java}]
+          (.put ^java.util.WeakHashMap hint-tables env table)
+          table))))
+
+(def ^:dynamic ^:private *unification-hints?*
+  "Lean's `Meta.Config.unificationHints`; a hint's pattern is matched with it off."
+  true)
+
+(declare is-def-eq)
+
+(defn- try-unification-hints
+  "Lean tryUnificationHints t s: a hint keyed by `t`'s head whose pattern unifies with `t` and `s`
+   (isDefEqPattern: reducible, hints off), then its constraints (tryCandidate). The hint's
+   variables are fresh metavariables, its level parameters fresh level metavariables."
+  [mctx st bound t s]
+  (when (and *unification-hints?* (not (e/mvar? t)))
+    (let [head (e/get-app-fn t)]
+      (when (e/const? head)
+        (some (fn [{:keys [key level-params value]}]
+                (when (= key (e/const-name head))
+                  (let [lids (vec (repeatedly (count level-params) #(swap! (:next-id st) inc)))
+                        mctx (reduce add-level-mvar-decl mctx lids)
+                        v (if (seq level-params)
+                            (e/instantiate-level-params value (zipmap level-params (map lvl/mvar lids)))
+                            value)
+                        [mctx body] (loop [v v mctx mctx]
+                                      (if (e/lam? v)
+                                        (let [id (swap! (:next-id st) inc)]
+                                          (recur (e/instantiate1 (e/lam-body v) (e/mvar id))
+                                                 (add-expr-mvar-decl mctx id (e/lam-type v) (:lctx st))))
+                                        [mctx v]))]
+                    (when-let [{:keys [lhs rhs constraints]} (decode-unification-hint body)]
+                      (when-let [mctx (binding [*unification-hints?* false *transparency* :reducible]
+                                        (some-> (is-def-eq mctx st bound lhs t)
+                                                (is-def-eq st bound rhs s)))]
+                        (reduce (fn [mctx [c d]] (or (is-def-eq mctx st bound c d) (reduced nil)))
+                                mctx constraints))))))
+              (:hints (hint-table (:env st))))))))
+
 ;; ── Closed comparisons at a restricted transparency ───────────────────────────────────────
 
 (def ^:private unfold-predicates
@@ -1877,7 +2012,8 @@
     (let [env (:env st)
           mode *transparency*
           jtc (tc/java-tc-meta-restricted st [::restricted mode] (unfold-predicate env mode)
-                                          (when-not (= mode :implicit) (unfold-predicate env :implicit)))]
+                                          (when-not (= mode :implicit) (unfold-predicate env :implicit))
+                                          (:java (hint-table env)))]
       (if-not jtc
         (when (tc/is-def-eq st a b) mctx)
         (or (when (.isDefEq jtc a b) mctx)
@@ -2122,7 +2258,10 @@
                      ;; synthPending, through unstuckMVar on either side) and retry.
                      (when-let [mctx' (or (unstuck-mvar mctx st a')
                                           (unstuck-mvar mctx st b'))]
-                       (is-def-eq mctx' st bound a b)))))))))))
+                       (is-def-eq mctx' st bound a b))
+                     ;; isDefEqOnFailure: tryUnificationHints t s <||> tryUnificationHints s t
+                     (try-unification-hints mctx st bound a' b')
+                     (try-unification-hints mctx st bound b' a'))))))))))
 
 (declare local-decl-depends-on?)
 

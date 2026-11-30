@@ -1099,6 +1099,10 @@ public final class TypeChecker {
                 q = tryStringLitExpansion(tn, sn);
                 if (q != 0) { by = "string_lit"; r = q > 0; return q; }
                 if (isDefEqUnitLike(tn, sn)) { by = "unit_like"; r = true; return 1; }
+                if (unifHints != null && !inHintPattern
+                        && (tryUnificationHints(tn, sn) || tryUnificationHints(sn, tn))) {
+                    by = "unif_hint"; r = true; return 1;
+                }
                 by = "fail";
                 return -1;
             } finally {
@@ -1217,7 +1221,7 @@ public final class TypeChecker {
                             && isDefEqArgs(tn, sn)) {
                         return 1;
                     }
-                    cacheFailure(tn, sn);
+                    if (!inHintPattern) cacheFailure(tn, sn);
                 }
                 tn = unfoldWhnfCore(tn);
                 sn = unfoldWhnfCore(sn);
@@ -1372,6 +1376,114 @@ public final class TypeChecker {
         c.nextId = KERNEL_FRESH_BASE + (1L << 61);
         this.implicitArgChecker = c;
         return c;
+    }
+
+    // ============================================================
+    // Meta-level restricted comparison: Lean's unification hints (Meta/UnificationHint.lean)
+    // ============================================================
+
+    /**
+     * A unification hint `lhs =?= rhs` under constraints `cl[i] =?= cr[i]` (Lean
+     * Meta/UnificationHint.lean decodeUnificationHint), with the hint's `nvars` binders as the
+     * loose bound variables of its patterns (the first binder is bvar nvars-1). `key` is the head
+     * constant of `lhs` (Lean keys the hint by `lhs` in a discrimination tree). Level-polymorphic
+     * hints are not compiled for this checker; the Meta-level unifier handles them.
+     */
+    public static final class UnifHint {
+        final Name key;
+        final int nvars;
+        final Expr lhs, rhs;
+        final Expr[] cl, cr;
+
+        public UnifHint(Name key, int nvars, Expr lhs, Expr rhs, Expr[] cl, Expr[] cr) {
+            this.key = key; this.nvars = nvars; this.lhs = lhs; this.rhs = rhs; this.cl = cl; this.cr = cr;
+        }
+    }
+
+    /**
+     * Lean v4.36.0 Meta/ExprDefEq.lean isDefEqOnFailure: when a comparison fails, the unification
+     * hints whose pattern's left-hand side matches either side are tried (tryUnificationHints
+     * t s <||> tryUnificationHints s t). A meta-level comparison at a restricted transparency
+     * installs the environment's hints here (setUnifHints); the kernel's own checking has none,
+     * as Lean's kernel has none.
+     */
+    private UnifHint[] unifHints;
+    /** Lean runs the pattern match of a hint with `unificationHints := false`. */
+    private boolean inHintPattern;
+
+    public void setUnifHints(UnifHint[] hints) {
+        this.unifHints = (hints == null || hints.length == 0) ? null : hints;
+        if (implicitArgChecker != null) implicitArgChecker.setUnifHints(hints);
+    }
+
+    /** Lean tryUnificationHints t s: some hint keyed by t's head whose patterns unify with t and s. */
+    private boolean tryUnificationHints(Expr t, Expr s) {
+        Expr head = Reducer.getAppFn(t);
+        if (head.tag != Expr.CONST) return false;
+        for (UnifHint h : unifHints) {
+            if (!h.key.equals(head.o0)) continue;
+            if (tryUnificationHint(h, t, s)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Lean tryCandidate: the hint's variables are metavariables there, assigned by unifying the
+     * patterns with `t` and `s` (isDefEqPattern, hints off), then the constraints are unified.
+     * Here the variables are bound by a first-order traversal of the patterns against `t` and
+     * `s`; the instantiated patterns are then compared with `t` and `s` by this checker, so the
+     * binding only proposes and the comparison decides.
+     */
+    private boolean tryUnificationHint(UnifHint h, Expr t, Expr s) {
+        Expr[] bind = new Expr[h.nvars];
+        bindPattern(h, h.lhs, t, 0, bind);
+        bindPattern(h, h.rhs, s, 0, bind);
+        for (Expr b : bind) if (b == null) return false;
+        Expr lhs = Reducer.instantiateRev(h.lhs, h.nvars, bind, 0);
+        Expr rhs = Reducer.instantiateRev(h.rhs, h.nvars, bind, 0);
+        boolean saved = inHintPattern;
+        inHintPattern = true;
+        try {
+            if (!(isDefEq(lhs, t) && isDefEq(rhs, s))) return false;
+        } finally {
+            inHintPattern = saved;
+        }
+        for (int i = 0; i < h.cl.length; i++) {
+            if (!isDefEq(Reducer.instantiateRev(h.cl[i], h.nvars, bind, 0),
+                         Reducer.instantiateRev(h.cr[i], h.nvars, bind, 0))) return false;
+        }
+        return true;
+    }
+
+    private static void bindPattern(UnifHint h, Expr p, Expr e, int depth, Expr[] bind) {
+        if (p.bvarRange() <= depth) return;
+        switch (p.tag) {
+            case Expr.BVAR: {
+                long idx = p.longVal - depth;
+                if (idx >= 0 && idx < h.nvars) {
+                    int v = (int) (h.nvars - 1 - idx);
+                    if (bind[v] == null && e.bvarRange() == 0) bind[v] = e;
+                }
+                return;
+            }
+            case Expr.APP:
+                if (e.tag == Expr.APP) {
+                    bindPattern(h, (Expr) p.o0, (Expr) e.o0, depth, bind);
+                    bindPattern(h, (Expr) p.o1, (Expr) e.o1, depth, bind);
+                }
+                return;
+            case Expr.LAM: case Expr.FORALL:
+                if (e.tag == p.tag) {
+                    bindPattern(h, (Expr) p.o1, (Expr) e.o1, depth, bind);
+                    bindPattern(h, (Expr) p.o2, (Expr) e.o2, depth + 1, bind);
+                }
+                return;
+            case Expr.MDATA:
+                bindPattern(h, (Expr) p.o1, e.tag == Expr.MDATA ? (Expr) e.o1 : e, depth, bind);
+                return;
+            default:
+                return;
+        }
     }
 
     // ============================================================

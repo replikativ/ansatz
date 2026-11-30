@@ -113,7 +113,7 @@
   (a/defn ifp-vary [j :- Nat, n :- Nat] Nat
     (match n 0 j (Nat.succ k) (ifp-vary (Nat.succ j) k)))
   (is (= 7 (ifp-vary 3 4)))
-  (is (some? (kenv/lookup (a/env) (kn/from-string "ifp-vary.eq_2"))))
+  (is (some? (a/realize-const! "ifp-vary.eq_2")))
   (is (empty? (:errors (:equation-generation (meta ifp-vary)))))
   (a/theorem ifp-vary-zero [j :- Nat] (= (ifp-vary j 0) j) (rfl))
   (a/defn ifp-vary-scrutinee [j :- Nat, v :- Nat, n :- Nat] Nat
@@ -124,7 +124,7 @@
         0 v
         (Nat.succ r) r)))
   (is (= 3 (ifp-vary-scrutinee 2 1 3)))
-  (is (some? (kenv/lookup (a/env) (kn/from-string "ifp-vary-scrutinee.eq_2"))))
+  (is (some? (a/realize-const! "ifp-vary-scrutinee.eq_2")))
   (is (empty? (:errors (:equation-generation (meta ifp-vary-scrutinee))))))
 
 (deftest measure-guessed-for-the-pattern-form

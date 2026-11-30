@@ -108,7 +108,7 @@
 (deftest peak-equation-generation
   (cs/run-suite 'ansatz.nat-int-conformance-test [(nth defs 5)] [])
   (doseq [lemma ["peak.eq_1" "peak.eq_2"]]
-    (is (some? (env/lookup (a/env) (name/from-string lemma)))))
+    (is (some? (a/realize-const! lemma))))
   (is (= {:errors []}
          (:equation-generation
           (meta (var-get (ns-resolve 'ansatz.nat-int-conformance-test 'peak)))))))

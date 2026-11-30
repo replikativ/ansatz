@@ -4,6 +4,7 @@
             [ansatz.core :as a]
             [ansatz.fixtures :as fixtures]
             [ansatz.eqns :as eqns]
+            [ansatz.elab.eqns :as elab-eqns]
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.env :as env]
             [ansatz.meta.constructions.util :as util]
@@ -187,9 +188,9 @@
 
 (deftest equation-inventory-and-surface-tactics
   (is (= ["offset-pair.eq_1" "offset-pair.eq_2" "offset-pair.eq_3"]
-         (mapv name/->string (eqns/eqns-for (a/env) (name/from-string "offset-pair")))))
+         (mapv name/->string (eqns/get-eqns-for? (elab-eqns/realize-eqns (a/env) "offset-pair") (name/from-string "offset-pair")))))
   (is (= ["offset-loop.eq_1" "offset-loop.eq_2"]
-         (mapv name/->string (eqns/eqns-for (a/env) (name/from-string "offset-loop")))))
+         (mapv name/->string (eqns/get-eqns-for? (elab-eqns/realize-eqns (a/env) "offset-loop") (name/from-string "offset-loop")))))
   (doseq [tactics ['((simp only [offset-loop])) '((simp [offset-loop]))
                    '((unfold offset-loop) (cases n) (all_goals (rfl))) '((rw [offset-loop]))
                    '((delta offset-loop) (cases n) (all_goals (rfl)))]

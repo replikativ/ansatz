@@ -86,3 +86,23 @@ example (n : Nat) : n < Nat.add n 1 := by simp only [Nat.lt_add_one]
 theorem tm_Int_lt (a b : Int) : Int.lt a b = (a < b) := rfl
 example (x : Int) (h : @decide (Int.lt x 100) (Int.decLt x 100) = true) : x < 100 := by
   simp [tm_Int_lt] at h; exact h
+
+-- `Not` is @[implicit_reducible]: `.reducible` and `.instances` do not unfold it, yet `¬p` and
+-- `p → False` unify there through Init/Hints.lean's unification hint `Not p =?= p → False`
+-- (ExprDefEq.lean isDefEqOnFailure → tryUnificationHints). test/ansatz/meta_transparency_test.clj
+-- not-unifies-with-its-arrow-through-inits-hint.
+example (n : Nat) : (¬ n = 0) = (n = 0 → False) := by with_reducible rfl
+example (n : Nat) : (n = 0 → False) = (¬ n = 0) := by with_reducible rfl
+example (n : Nat) : (n ≠ 0) = (n = 0 → False) := by with_reducible_and_instances rfl
+example (n : Nat) : ((¬ n = 0) ∧ True) = ((n = 0 → False) ∧ True) := by with_reducible rfl
+/--
+error: Tactic `rfl` failed: The left-hand side
+  ¬n = 0
+is not definitionally equal to the right-hand side
+  n = 0 → True
+
+n : Nat
+⊢ (¬n = 0) = (n = 0 → True)
+-/
+#guard_msgs in
+example (n : Nat) : (¬ n = 0) = (n = 0 → True) := by with_reducible rfl
