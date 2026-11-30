@@ -82,6 +82,29 @@
 
 (defn corpus-files [] (mapv str (sort (fs/glob "corpus" "*.cljc"))))
 
+(def model-profiles ["jvm112" "bb" "js" "nbb"])
+
+(defn run-model!
+  "Run the CljCore model profiles (clj-hosts.cljcore-runner) in one JVM slot and split their
+   lines into results/raw/model-PROFILE.run1.out. Default corpus: the special-form files."
+  [& args]
+  (let [[profiles files] (if (= "--profiles" (first args))
+                           [(str/split (second args) #",") (drop 2 args)]
+                           [model-profiles args])
+        files (or (seq files) ["corpus/10-evaluation.cljc" "corpus/15-evaluator.cljc"])
+        out "results/raw/model.run1.all"
+        cmd (concat ["clojure" "-J-Xmx1g" "-J-Xss16m" "-M:cljcore" "-m" "clj-hosts.cljcore-runner"]
+                    profiles ["--"] files)]
+    (fs/create-dirs raw-dir)
+    (println "model profiles" profiles "corpus" (vec files))
+    @(p/process (concat (jvm-wrap) ["bash" "-c" (cmd-line cmd out (str out ".err"))]) {:inherit true})
+    (let [lines (filter #(str/starts-with? % "CLJHOSTS ") (str/split-lines (slurp out)))]
+      (doseq [pr profiles]
+        (let [host (str "model-" pr)
+              mine (filter #(str/includes? % (str ":host \"" host "\"")) lines)]
+          (spit (raw-file host 1) (str (str/join "\n" mine) "\n"))
+          (println (format "%-13s %4d results" host (count (remove #(str/includes? % ":done true") mine)))))))))
+
 (defn -main [& args]
   (let [opts (loop [args args acc {}]
                (if-let [[a b & more] (seq args)]

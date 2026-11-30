@@ -1,0 +1,594 @@
+;; CljCore S2: the evaluator for the pure special forms (doc/clj-core-design.md §3.5).
+;; Read and evaluated in order by ansatz.clj-core.eval/install! after types.edn and syntax.edn
+;; (see there for the conventions). Host-generic: the primitive tables and the profiles that
+;; use CljM through the embedding are prims.edn.
+;;
+;; ev re-traverses the term from the root, as λK's does (klara-lk lk/core.clj): one outcome per
+;; term, state changes travel up with their continuation and pass the frames (`frame`), and
+;; `settle` applies them at the root. A sub-term's outcome is computed only when every sibling
+;; to its left is a value (nested matches, not eager sequencing), so one move costs one walk to
+;; the redex.
+;;
+;; S2 covers lit coll hmap ent fnv grp vref cell exn var app let_ if_ letfn_ glob prim throw_
+;; try_ def_. setv, binding_, bound and quiet are state (S3): no claim here, as are the state
+;; outcomes setd/store/alloc/emit at the root.
+
+;; ---------------------------------------------------------------------------
+;; Names, worlds
+
+(a/defn CljCore.nameEq [x :- (List Nat), y :- (List Nat)] Bool
+  (match x
+    (List.nil) (match y (List.nil) true (List.cons b s) false)
+    (List.cons a r) (match y (List.nil) false (List.cons b s) (Bool.and (Nat.beq a b) (CljCore.nameEq r s)))))
+
+(a/defn CljCore.lookup [w :- CljCore.World, g :- (List Nat)] (Option CljCore.VarCell)
+  (match w
+    (CljCore.World.empty) (Option.none CljCore.VarCell)
+    (CljCore.World.bind g2 c r) (match (CljCore.nameEq g g2)
+                                  true (Option.some CljCore.VarCell c)
+                                  false (CljCore.lookup r g))))
+
+;; g's root: none when g is not interned or unbound
+(a/defn CljCore.rootOf [w :- CljCore.World, g :- (List Nat)] (Option CljCore.Tm)
+  (match (CljCore.lookup w g)
+    (Option.none) (Option.none CljCore.Tm)
+    (Option.some c) (CljCore.VarCell.root c)))
+
+;; publish v as g's root with stamp s (λK lk/world.clj publish); a name not yet interned is added
+(a/defn CljCore.publish [w :- CljCore.World, g :- (List Nat), s :- Nat, v :- CljCore.Tm] CljCore.World
+  (match w
+    (CljCore.World.empty) (CljCore.World.bind g (CljCore.VarCell.mk (Option.some CljCore.Tm v) s false) CljCore.World.empty)
+    (CljCore.World.bind g2 c r) (match (CljCore.nameEq g g2)
+                                  true (CljCore.World.bind g2 (CljCore.VarCell.mk (Option.some CljCore.Tm v) s (CljCore.VarCell.dynamic c)) r)
+                                  false (CljCore.World.bind g2 c (CljCore.publish r g s v)))))
+
+;; intern g (unbound) unless it is interned already: the compiler interns a def'd name when it
+;; analyzes the form (§1.5)
+(a/defn CljCore.intern [w :- CljCore.World, g :- (List Nat)] CljCore.World
+  (match (CljCore.lookup w g)
+    (Option.none) (CljCore.World.bind g (CljCore.VarCell.mk (Option.none CljCore.Tm) 0 false) w)
+    (Option.some c) w))
+
+(a/defn CljCore.internAll [w :- CljCore.World, gs :- (List (List Nat))] CljCore.World
+  (match gs
+    (List.nil) w
+    (List.cons g r) (CljCore.internAll (CljCore.intern w g) r)))
+
+;; the innermost thread binding of g (frames are installed by `bound`, S3)
+(a/defn CljCore.lookupDyn [dyn :- (List (Prod (List Nat) CljCore.Tm)), g :- (List Nat)] (Option CljCore.Tm)
+  (match dyn
+    (List.nil) (Option.none CljCore.Tm)
+    (List.cons p r) (match p (Prod.mk g2 v)
+                      (match (CljCore.nameEq g g2) true (Option.some CljCore.Tm v) false (CljCore.lookupDyn r g)))))
+
+;; ---------------------------------------------------------------------------
+;; Values and errors
+
+;; Clojure truthiness: nil and false are false
+(a/defn CljCore.truthyA [x :- CljCore.Atom] Bool
+  (match x (CljCore.Atom.nil) false (CljCore.Atom.bool b) b _ true))
+
+(a/defn CljCore.truthy [t :- CljCore.Tm] Bool
+  (match t (CljCore.Tm.lit x) (CljCore.truthyA x) _ true))
+
+(a/defn CljCore.pick [c :- CljCore.Tm, u :- CljCore.Tm, e :- CljCore.Tm] CljCore.Tm
+  (match (CljCore.truthy c) true u false e))
+
+(a/defn CljCore.nilTm [] CljCore.Tm (CljCore.Tm.lit CljCore.Atom.nil))
+
+;; a built-in error of kind k; its message is not modelled (the claims compare only "throws")
+(a/defn CljCore.errTm [k :- CljCore.ErrKind] CljCore.Tm
+  (CljCore.Tm.exn k CljCore.nilTm CljCore.nilTm CljCore.nilTm))
+
+(a/defn CljCore.errOut [k :- CljCore.ErrKind] CljCore.Out (CljCore.Out.thrown (CljCore.errTm k)))
+
+;; ---------------------------------------------------------------------------
+;; Frames: an outcome of a sub-term seen from its parent (λK lk/core.clj frame)
+
+(a/defn CljCore.frame [o :- CljCore.Out, fr :- (=> CljCore.Tm CljCore.Tm)] CljCore.Out
+  (match o
+    (CljCore.Out.val) CljCore.Out.val
+    (CljCore.Out.next a q e) (CljCore.Out.next a q (fr e))
+    (CljCore.Out.pub g v k) (CljCore.Out.pub g v (fr k))
+    (CljCore.Out.setd g v k) (CljCore.Out.setd g v (fr k))
+    (CljCore.Out.store i v k) (CljCore.Out.store i v (fr k))
+    (CljCore.Out.alloc b v k) (CljCore.Out.alloc b v (fr k))
+    (CljCore.Out.emit s k) (CljCore.Out.emit s (fr k))
+    (CljCore.Out.thrown x) (CljCore.Out.thrown x)
+    (CljCore.Out.noClaim) CljCore.Out.noClaim
+    (CljCore.Out.wrong) CljCore.Out.wrong
+    (CljCore.Out.call g v xs F) (CljCore.Out.call g v xs (fn [u :- CljCore.Tm] (fr (F u))))))
+
+;; ---------------------------------------------------------------------------
+;; Application (§1.2 fn*): the fixed arity of exactly n arguments, else the variadic arity when
+;; n reaches its fixed parameters. The body is instantiated (stamped, then the values
+;; substituted) with the rest parameter (nil, or the extra arguments as a seq), the fixed
+;; parameters (the last is index 0) and, above them, the function itself (self) or the group's
+;; members (member k-1 innermost).
+
+(a/defn CljCore.fixedAr [n :- Nat, ars :- (List CljCore.Arity)] (Option CljCore.Arity)
+  (match ars
+    (List.nil) (Option.none CljCore.Arity)
+    (List.cons ar r) (match ar (CljCore.Arity.mk m rest b)
+                       (match (Bool.and (Bool.not rest) (Nat.beq m n))
+                         true (Option.some CljCore.Arity ar)
+                         false (CljCore.fixedAr n r)))))
+
+(a/defn CljCore.varAr [n :- Nat, ars :- (List CljCore.Arity)] (Option CljCore.Arity)
+  (match ars
+    (List.nil) (Option.none CljCore.Arity)
+    (List.cons ar r) (match ar (CljCore.Arity.mk m rest b)
+                       (match (Bool.and rest (Nat.ble m n))
+                         true (Option.some CljCore.Arity ar)
+                         false (CljCore.varAr n r)))))
+
+(a/defn CljCore.pickAr [n :- Nat, ars :- (List CljCore.Arity)] (Option CljCore.Arity)
+  (match (CljCore.fixedAr n ars)
+    (Option.none) (CljCore.varAr n ars)
+    (Option.some ar) (Option.some CljCore.Arity ar)))
+
+(a/defn CljCore.restVal [xs :- (List CljCore.Tm)] CljCore.Tm
+  (match xs
+    (List.nil) CljCore.nilTm
+    (List.cons x r) (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) (List.cons CljCore.Tm x r))))
+
+;; the parameter values, index 0 first: the rest parameter (if any), then the fixed ones reversed
+(a/defn CljCore.paramVals [rest :- Bool, m :- Nat, xs :- (List CljCore.Tm)] (List CljCore.Tm)
+  (match rest
+    true (List.cons CljCore.Tm (CljCore.restVal (List.drop CljCore.Tm m xs))
+                    (List.reverse CljCore.Tm (List.take CljCore.Tm m xs)))
+    false (List.reverse CljCore.Tm (List.take CljCore.Tm m xs))))
+
+;; the members of group (id, fs) of size n as values, member n-1 first
+(a/defn CljCore.membersRev [id :- Nat, fs :- (List (List CljCore.Arity)), n :- Nat] (List CljCore.Tm)
+  (match n
+    zero (List.nil CljCore.Tm)
+    (succ m) (List.cons CljCore.Tm (CljCore.Tm.grp id fs m) (CljCore.membersRev id fs m))))
+
+(a/defn CljCore.selfVals [self :- Bool, f :- CljCore.Tm] (List CljCore.Tm)
+  (match self true (List.cons CljCore.Tm f (List.nil CljCore.Tm)) false (List.nil CljCore.Tm)))
+
+;; member i's arities (an index outside the group: none, no arity matches)
+(a/defn CljCore.arsAt [fs :- (List (List CljCore.Arity)), i :- Nat] (List CljCore.Arity)
+  (match fs
+    (List.nil) (List.nil CljCore.Arity)
+    (List.cons ars r) (match i zero ars (succ j) (CljCore.arsAt r j))))
+
+;; a call that matches no arity: ArityException on the JVM; cljs pads or drops (no claim)
+(a/defn CljCore.arityOut [H :- CljCore.Host] CljCore.Out
+  (match (CljCore.Host.arityCheck H) true (CljCore.errOut CljCore.ErrKind.arity) false CljCore.Out.noClaim))
+
+(a/defn CljCore.enter [H :- CljCore.Host, a :- Nat, q :- Nat, selfs :- (List CljCore.Tm),
+                       ar :- (Option CljCore.Arity), xs :- (List CljCore.Tm)] CljCore.Out
+  (match ar
+    (Option.none) (CljCore.arityOut H)
+    (Option.some r) (match r (CljCore.Arity.mk m rest b)
+                      (let [p (CljCore.inst a (List.append CljCore.Tm (CljCore.paramVals rest m xs) selfs) b)]
+                        (CljCore.Out.next (Prod.fst p) q (Prod.snd p))))))
+
+;; a primitive's result as an outcome
+(a/defn CljCore.primOut [a :- Nat, q :- Nat, r :- CljCore.PrimRes] CljCore.Out
+  (match r
+    (CljCore.PrimRes.ok v) (CljCore.Out.next a q v)
+    (CljCore.PrimRes.fail k m) (CljCore.Out.thrown (CljCore.Tm.exn k m CljCore.nilTm CljCore.nilTm))
+    (CljCore.PrimRes.noClaim) CljCore.Out.noClaim))
+
+(a/defn CljCore.one [x :- CljCore.Tm] (List CljCore.Tm) (List.cons CljCore.Tm x (List.nil CljCore.Tm)))
+(a/defn CljCore.two [x :- CljCore.Tm, y :- CljCore.Tm] (List CljCore.Tm) (List.cons CljCore.Tm x (CljCore.one y)))
+(a/defn CljCore.three [x :- CljCore.Tm, y :- CljCore.Tm, z :- CljCore.Tm] (List CljCore.Tm) (List.cons CljCore.Tm x (CljCore.two y z)))
+
+;; a keyword or symbol called at another arity: the compiled hosts throw (ArityException,
+;; cljs a TypeError); the SCI hosts reject the call statically (M0 :arity/keyword-call-3), so on
+;; a host without static rejection it is no claim
+(a/defn CljCore.lookupArity [H :- CljCore.Host] CljCore.Out
+  (match (CljCore.Host.staticReject H) true (CljCore.errOut CljCore.ErrKind.arity) false CljCore.Out.noClaim))
+
+;; (:k m), (:k m d), and symbols the same: get (Keyword.invoke)
+(a/defn CljCore.lookupCall [H :- CljCore.Host, a :- Nat, q :- Nat, f :- CljCore.Tm, xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.nil) (CljCore.lookupArity H)
+    (List.cons m r) (match r
+                      (List.nil) (CljCore.primOut a q ((CljCore.Host.prims H) CljCore.PrimOp.get (CljCore.two m f)))
+                      (List.cons d r2) (match r2
+                                         (List.nil) (CljCore.primOut a q ((CljCore.Host.prims H) CljCore.PrimOp.get3 (CljCore.three m f d)))
+                                         (List.cons e r3) (CljCore.lookupArity H)))))
+
+;; a map or set called on one key: get; a vector on one index: nth; other arities: no claim
+(a/defn CljCore.collCall [H :- CljCore.Host, a :- Nat, q :- Nat, op :- CljCore.PrimOp, f :- CljCore.Tm, xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.nil) CljCore.Out.noClaim
+    (List.cons k r) (match r
+                      (List.nil) (CljCore.primOut a q ((CljCore.Host.prims H) op (CljCore.two f k)))
+                      (List.cons d r2) CljCore.Out.noClaim)))
+
+;; calling a value that is not a function: ClassCastException on the JVM (no claim on js)
+(a/defn CljCore.notFnOut [H :- CljCore.Host] CljCore.Out
+  (match (CljCore.Host.tower H) (CljCore.Tower.jvm) (CljCore.errOut CljCore.ErrKind.type) (CljCore.Tower.js) CljCore.Out.noClaim))
+
+(a/defn CljCore.atomCall [H :- CljCore.Host, a :- Nat, q :- Nat, x :- CljCore.Atom, f :- CljCore.Tm, xs :- (List CljCore.Tm)] CljCore.Out
+  (match x
+    (CljCore.Atom.kw ns nm) (CljCore.lookupCall H a q f xs)
+    (CljCore.Atom.sym ns nm) (CljCore.lookupCall H a q f xs)
+    (CljCore.Atom.nil) CljCore.Out.noClaim
+    _ (CljCore.notFnOut H)))
+
+(a/defn CljCore.kindCall [H :- CljCore.Host, a :- Nat, q :- Nat, k :- CljCore.Kind, f :- CljCore.Tm, xs :- (List CljCore.Tm)] CljCore.Out
+  (match k
+    (CljCore.Kind.vec) (CljCore.collCall H a q CljCore.PrimOp.nth f xs)
+    (CljCore.Kind.set) (CljCore.collCall H a q CljCore.PrimOp.get f xs)
+    _ (CljCore.notFnOut H)))
+
+;; apply the value f to the values xs (one move)
+(a/defn CljCore.applyV [H :- CljCore.Host, a :- Nat, q :- Nat, f :- CljCore.Tm, xs :- (List CljCore.Tm)] CljCore.Out
+  (match f
+    (CljCore.Tm.fnv id self ars) (CljCore.enter H a q (CljCore.selfVals self f)
+                                                (CljCore.pickAr (List.length CljCore.Tm xs) ars) xs)
+    (CljCore.Tm.grp id fs i) (CljCore.enter H a q (CljCore.membersRev id fs (List.length (List CljCore.Arity) fs))
+                                            (CljCore.pickAr (List.length CljCore.Tm xs)
+                                                            (CljCore.arsAt fs i))
+                                            xs)
+    ;; (#'g x …) calls g's root at the call (Var.invoke)
+    (CljCore.Tm.vref g) (CljCore.Out.next a q (CljCore.Tm.app (CljCore.Tm.glob g) xs))
+    (CljCore.Tm.lit x) (CljCore.atomCall H a q x f xs)
+    (CljCore.Tm.hmap o es) (CljCore.collCall H a q CljCore.PrimOp.get f xs)
+    (CljCore.Tm.coll k ys) (CljCore.kindCall H a q k f xs)
+    (CljCore.Tm.ent e) (CljCore.collCall H a q CljCore.PrimOp.nth f xs)
+    _ (CljCore.notFnOut H)))
+
+;; ---------------------------------------------------------------------------
+;; Control primitives
+
+;; the items a seqable value spreads into (apply): nil, lists, vectors, insertion-ordered seqs
+;; and array maps; a hashed collection's order is the oracle's (S3): none
+(a/defn CljCore.entTms [es :- (List CljCore.Entry)] (List CljCore.Tm)
+  (match es
+    (List.nil) (List.nil CljCore.Tm)
+    (List.cons e r) (List.cons CljCore.Tm (CljCore.Tm.ent e) (CljCore.entTms r))))
+
+(a/defn CljCore.kindItems [k :- CljCore.Kind, ys :- (List CljCore.Tm)] (Option (List CljCore.Tm))
+  (match k
+    (CljCore.Kind.seq o) (match o (CljCore.Ord.ins) (Option.some (List CljCore.Tm) ys) (CljCore.Ord.hashed) (Option.none (List CljCore.Tm)))
+    (CljCore.Kind.set) (Option.none (List CljCore.Tm))
+    _ (Option.some (List CljCore.Tm) ys)))
+
+(a/defn CljCore.spread [s :- CljCore.Tm] (Option (List CljCore.Tm))
+  (match s
+    (CljCore.Tm.lit x) (match x (CljCore.Atom.nil) (Option.some (List CljCore.Tm) (List.nil CljCore.Tm)) _ (Option.none (List CljCore.Tm)))
+    (CljCore.Tm.coll k ys) (CljCore.kindItems k ys)
+    (CljCore.Tm.hmap o es) (match o (CljCore.Ord.ins) (Option.some (List CljCore.Tm) (CljCore.entTms es))
+                             (CljCore.Ord.hashed) (Option.none (List CljCore.Tm)))
+    _ (Option.none (List CljCore.Tm))))
+
+;; (apply f s): f called on the items of s
+(a/defn CljCore.applyPrim [a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.nil) CljCore.Out.noClaim
+    (List.cons f r) (match r
+                      (List.nil) CljCore.Out.noClaim
+                      (List.cons s r2) (match r2
+                                         (List.nil) (match (CljCore.spread s)
+                                                      (Option.none) CljCore.Out.noClaim
+                                                      (Option.some ys) (CljCore.Out.next a q (CljCore.Tm.app f ys)))
+                                         (List.cons e r3) CljCore.Out.noClaim))))
+
+;; (deref #'g): g's value, as evaluating g; atoms and volatiles are S3
+(a/defn CljCore.derefPrim [a :- Nat, q :- Nat, xs :- (List CljCore.Tm)] CljCore.Out
+  (match xs
+    (List.nil) CljCore.Out.noClaim
+    (List.cons x r) (match r
+                      (List.nil) (match x (CljCore.Tm.vref g) (CljCore.Out.next a q (CljCore.Tm.glob g)) _ CljCore.Out.noClaim)
+                      (List.cons e r2) CljCore.Out.noClaim)))
+
+(a/defn CljCore.primStep [H :- CljCore.Host, a :- Nat, q :- Nat, op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.Out
+  (match op
+    (CljCore.PrimOp.apply) (CljCore.applyPrim a q xs)
+    (CljCore.PrimOp.deref) (CljCore.derefPrim a q xs)
+    _ (CljCore.primOut a q ((CljCore.Host.prims H) op xs))))
+
+;; ---------------------------------------------------------------------------
+;; Globals: a var is dereferenced when it is evaluated (late binding); a dynamic var reads its
+;; innermost thread binding first (S3). An unbound var is no claim (JVM: Var$Unbound; cljs: nil).
+
+(a/defn CljCore.rootOut [w :- CljCore.World, a :- Nat, q :- Nat, g :- (List Nat)] CljCore.Out
+  (match (CljCore.rootOf w g)
+    (Option.none) CljCore.Out.noClaim
+    (Option.some v) (CljCore.Out.next a q v)))
+
+(a/defn CljCore.globOut [w :- CljCore.World, dyn :- (List (Prod (List Nat) CljCore.Tm)), a :- Nat, q :- Nat, g :- (List Nat)] CljCore.Out
+  (match (CljCore.lookupDyn dyn g)
+    (Option.none) (CljCore.rootOut w a q g)
+    (Option.some v) (CljCore.Out.next a q v)))
+
+;; ---------------------------------------------------------------------------
+;; throw, try/catch/finally
+
+;; (throw v): an exception object; with Host.throwAny false (JVM) any other value throws a
+;; ClassCastException instead
+(a/defn CljCore.throwOut [H :- CljCore.Host, x :- CljCore.Tm] CljCore.Out
+  (match x
+    (CljCore.Tm.exn k m d c) (CljCore.Out.thrown x)
+    _ (match (CljCore.Host.throwAny H) true (CljCore.Out.thrown x) false (CljCore.errOut CljCore.ErrKind.type))))
+
+;; does a catch selector take the thrown value? none: no claim. A thrown value that is not an
+;; exception object (throwAny) is caught by :default only.
+(a/defn CljCore.selects [H :- CljCore.Host, s :- CljCore.Sel, x :- CljCore.Tm] (Option Bool)
+  (match x
+    (CljCore.Tm.exn k m d c) ((CljCore.Host.catches H) s k)
+    _ (match s
+        (CljCore.Sel.all) (Option.some Bool true)
+        (CljCore.Sel.exInfo) (Option.some Bool false)
+        _ (Option.none Bool))))
+
+;; the first clause that takes x, its handler instantiated with x: some (some h); no clause:
+;; some none; a selector the host leaves open before a match: none (no claim)
+(a/defn CljCore.findCatch [H :- CljCore.Host, x :- CljCore.Tm, cs :- (List CljCore.Catch)] (Option (Option CljCore.Tm))
+  (match cs
+    (List.nil) (Option.some (Option CljCore.Tm) (Option.none CljCore.Tm))
+    (List.cons c r) (match c (CljCore.Catch.mk s h)
+                      (match (CljCore.selects H s x)
+                        (Option.none) (Option.none (Option CljCore.Tm))
+                        (Option.some b) (match b
+                                          true (Option.some (Option CljCore.Tm) (Option.some CljCore.Tm (CljCore.subst 0 x h)))
+                                          false (CljCore.findCatch H x r))))))
+
+;; finally runs after the body or the handler and keeps their outcome; a throw in it replaces
+;; that outcome. `let_ f v` evaluates f, then gives the closed value v.
+(a/defn CljCore.finThen [fin :- (Option CljCore.Tm), a :- Nat, q :- Nat, t :- CljCore.Tm, done :- CljCore.Out] CljCore.Out
+  (match fin
+    (Option.none) done
+    (Option.some f) (CljCore.Out.next a q (CljCore.Tm.let_ f t))))
+
+(a/defn CljCore.caught [H :- CljCore.Host, a :- Nat, q :- Nat, x :- CljCore.Tm, cs :- (List CljCore.Catch), fin :- (Option CljCore.Tm)] CljCore.Out
+  (match (CljCore.findCatch H x cs)
+    (Option.none) CljCore.Out.noClaim
+    (Option.some o) (match o
+                      (Option.none) (CljCore.finThen fin a q (CljCore.Tm.throw_ x) (CljCore.Out.thrown x))
+                      (Option.some h) (CljCore.Out.next a q (CljCore.Tm.try_ h (List.nil CljCore.Catch) fin)))))
+
+(a/defn CljCore.tryOut [H :- CljCore.Host, a :- Nat, q :- Nat, ob :- CljCore.Out, b :- CljCore.Tm,
+                        cs :- (List CljCore.Catch), fin :- (Option CljCore.Tm)] CljCore.Out
+  (match ob
+    (CljCore.Out.val) (CljCore.finThen fin a q b (CljCore.Out.next a q b))
+    (CljCore.Out.thrown x) (CljCore.caught H a q x cs fin)
+    _ (CljCore.frame ob (fn [u :- CljCore.Tm] (CljCore.Tm.try_ u cs fin)))))
+
+;; ---------------------------------------------------------------------------
+;; def: the root is published at the root of the term (settle); the def's own value is #'g, the
+;; value, or nil (Host.defValue)
+
+(a/defn CljCore.defVal [H :- CljCore.Host, g :- (List Nat), v :- CljCore.Tm] CljCore.Tm
+  (match (CljCore.Host.defValue H)
+    (CljCore.DefVal.var) (CljCore.Tm.vref g)
+    (CljCore.DefVal.value) v
+    (CljCore.DefVal.nil) CljCore.nilTm))
+
+;; (def g) leaves the root as it is; its value on hosts without var values is not modelled
+(a/defn CljCore.defNone [H :- CljCore.Host, a :- Nat, q :- Nat, g :- (List Nat)] CljCore.Out
+  (match (CljCore.Host.defValue H)
+    (CljCore.DefVal.var) (CljCore.Out.next a q (CljCore.Tm.vref g))
+    _ CljCore.Out.noClaim))
+
+;; ---------------------------------------------------------------------------
+;; One outcome of a term (§3.5). One function per container type it visits (Tm, Entry, List Tm,
+;; List Entry, Option Tm); the list functions take the frame that rebuilds the parent.
+
+(a/mutual
+ (a/defn CljCore.ev [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                     dyn :- (List (Prod (List Nat) CljCore.Tm)), a :- Nat, q :- Nat, t :- CljCore.Tm] CljCore.Out
+   (match t
+     (CljCore.Tm.lit x) CljCore.Out.val
+     (CljCore.Tm.coll k xs) (CljCore.evL H orc w h dyn a q xs (fn [ys :- (List CljCore.Tm)] (CljCore.Tm.coll k ys)))
+     (CljCore.Tm.hmap o es) (CljCore.evEs H orc w h dyn a q es (fn [ys :- (List CljCore.Entry)] (CljCore.Tm.hmap o ys)))
+     (CljCore.Tm.ent e) (CljCore.evE H orc w h dyn a q e (fn [e2 :- CljCore.Entry] (CljCore.Tm.ent e2)))
+     (CljCore.Tm.fnv id self ars) CljCore.Out.val
+     (CljCore.Tm.grp id fs i) CljCore.Out.val
+     (CljCore.Tm.vref g) CljCore.Out.val
+     (CljCore.Tm.cell id) CljCore.Out.val
+     (CljCore.Tm.exn k m d c)
+     (let [o1 (CljCore.ev H orc w h dyn a q m)]
+       (match o1
+         (CljCore.Out.val) (let [o2 (CljCore.ev H orc w h dyn a q d)]
+                             (match o2
+                               (CljCore.Out.val) (CljCore.frame (CljCore.ev H orc w h dyn a q c)
+                                                                (fn [u :- CljCore.Tm] (CljCore.Tm.exn k m d u)))
+                               _ (CljCore.frame o2 (fn [u :- CljCore.Tm] (CljCore.Tm.exn k m u c)))))
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (CljCore.Tm.exn k u d c)))))
+     (CljCore.Tm.var i) CljCore.Out.wrong
+     (CljCore.Tm.app f xs)
+     (let [o1 (CljCore.ev H orc w h dyn a q f)]
+       (match o1
+         (CljCore.Out.val) (let [o2 (CljCore.evL H orc w h dyn a q xs (fn [ys :- (List CljCore.Tm)] (CljCore.Tm.app f ys)))]
+                             (match o2
+                               (CljCore.Out.val) (CljCore.applyV H a q f xs)
+                               _ o2))
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (CljCore.Tm.app u xs)))))
+     (CljCore.Tm.let_ e b)
+     (let [o1 (CljCore.ev H orc w h dyn a q e)]
+       (match o1
+         (CljCore.Out.val) (CljCore.Out.next a q (CljCore.subst 0 e b))
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (CljCore.Tm.let_ u b)))))
+     (CljCore.Tm.if_ c u e)
+     (let [o1 (CljCore.ev H orc w h dyn a q c)]
+       (match o1
+         (CljCore.Out.val) (CljCore.Out.next a q (CljCore.pick c u e))
+         _ (CljCore.frame o1 (fn [v :- CljCore.Tm] (CljCore.Tm.if_ v u e)))))
+     ;; the group gets a fresh identity stamp; b binds its members
+     (CljCore.Tm.letfn_ fs b) (CljCore.Out.next (+ a 1) q
+                                               (CljCore.substAll (CljCore.membersRev (+ a 1) fs (List.length (List CljCore.Arity) fs)) b))
+     (CljCore.Tm.glob g) (CljCore.globOut w dyn a q g)
+     (CljCore.Tm.prim op xs)
+     (let [o1 (CljCore.evL H orc w h dyn a q xs (fn [ys :- (List CljCore.Tm)] (CljCore.Tm.prim op ys)))]
+       (match o1
+         (CljCore.Out.val) (CljCore.primStep H a q op xs)
+         _ o1))
+     (CljCore.Tm.throw_ e)
+     (let [o1 (CljCore.ev H orc w h dyn a q e)]
+       (match o1
+         (CljCore.Out.val) (CljCore.throwOut H e)
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (CljCore.Tm.throw_ u)))))
+     (CljCore.Tm.try_ b cs fin) (CljCore.tryOut H a q (CljCore.ev H orc w h dyn a q b) b cs fin)
+     (CljCore.Tm.def_ g e)
+     (match e
+       (Option.none) (CljCore.defNone H a q g)
+       (Option.some x) (let [o1 (CljCore.evO H orc w h dyn a q e (fn [u :- (Option CljCore.Tm)] (CljCore.Tm.def_ g u)))]
+                         (match o1
+                           (CljCore.Out.val) (CljCore.Out.pub g x (CljCore.Tm.var 0))
+                           _ o1)))
+     _ CljCore.Out.noClaim))
+ (a/defn CljCore.evE [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                      dyn :- (List (Prod (List Nat) CljCore.Tm)), a :- Nat, q :- Nat, e :- CljCore.Entry,
+                      fr :- (=> CljCore.Entry CljCore.Tm)] CljCore.Out
+   (match e
+     (CljCore.Entry.mk k v)
+     (let [o1 (CljCore.ev H orc w h dyn a q k)]
+       (match o1
+         (CljCore.Out.val) (CljCore.frame (CljCore.ev H orc w h dyn a q v) (fn [u :- CljCore.Tm] (fr (CljCore.Entry.mk k u))))
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (fr (CljCore.Entry.mk u v))))))))
+ (a/defn CljCore.evL [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                      dyn :- (List (Prod (List Nat) CljCore.Tm)), a :- Nat, q :- Nat, xs :- (List CljCore.Tm),
+                      fr :- (=> (List CljCore.Tm) CljCore.Tm)] CljCore.Out
+   (match xs
+     (List.nil) CljCore.Out.val
+     (List.cons x r)
+     (let [o1 (CljCore.ev H orc w h dyn a q x)]
+       (match o1
+         (CljCore.Out.val) (CljCore.evL H orc w h dyn a q r (fn [ys :- (List CljCore.Tm)] (fr (List.cons CljCore.Tm x ys))))
+         _ (CljCore.frame o1 (fn [u :- CljCore.Tm] (fr (List.cons CljCore.Tm u r))))))))
+ (a/defn CljCore.evEs [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                       dyn :- (List (Prod (List Nat) CljCore.Tm)), a :- Nat, q :- Nat, es :- (List CljCore.Entry),
+                       fr :- (=> (List CljCore.Entry) CljCore.Tm)] CljCore.Out
+   (match es
+     (List.nil) CljCore.Out.val
+     (List.cons e r)
+     (let [o1 (CljCore.evE H orc w h dyn a q e (fn [e2 :- CljCore.Entry] (fr (List.cons CljCore.Entry e2 r))))]
+       (match o1
+         (CljCore.Out.val) (CljCore.evEs H orc w h dyn a q r (fn [ys :- (List CljCore.Entry)] (fr (List.cons CljCore.Entry e ys))))
+         _ o1))))
+ (a/defn CljCore.evO [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                      dyn :- (List (Prod (List Nat) CljCore.Tm)), a :- Nat, q :- Nat, o :- (Option CljCore.Tm),
+                      fr :- (=> (Option CljCore.Tm) CljCore.Tm)] CljCore.Out
+   (match o
+     (Option.none) CljCore.Out.val
+     (Option.some x) (CljCore.frame (CljCore.ev H orc w h dyn a q x) (fn [u :- CljCore.Tm] (fr (Option.some CljCore.Tm u)))))))
+
+;; ---------------------------------------------------------------------------
+;; Moves, the step function and the budgeted run (§3.5, λK lk/core.clj settle/move/step/run)
+
+;; apply an outcome at the root: one move. A publication takes the next stamp s + 1 and
+;; continues with the def's value; setd/store/alloc/emit are S3/M2 (no claim here); `wrong` (a
+;; free variable, excluded by well-scopedness) is no claim.
+(a/defn CljCore.settle [H :- CljCore.Host, c :- CljCore.Config, o :- CljCore.Out] CljCore.Move
+  (match c
+    (CljCore.Config.mk w s h a q out t)
+    (match o
+      (CljCore.Out.val) (CljCore.Move.halt (CljCore.Result.val t))
+      (CljCore.Out.next a2 q2 t2) (CljCore.Move.go (CljCore.Config.mk w s h a2 q2 out t2))
+      (CljCore.Out.pub g v k) (CljCore.Move.go (CljCore.Config.mk (CljCore.publish w g (+ s 1) v) (+ s 1) h a q out
+                                                                 (CljCore.subst 0 (CljCore.defVal H g v) k)))
+      (CljCore.Out.thrown x) (CljCore.Move.halt (CljCore.Result.thrown x))
+      (CljCore.Out.call g v xs F) (CljCore.Move.go (CljCore.Config.mk w s h a q out (F (CljCore.Tm.app v xs))))
+      _ (CljCore.Move.halt CljCore.Result.noClaim))))
+
+(a/defn CljCore.move [H :- CljCore.Host, orc :- CljCore.Oracle, c :- CljCore.Config] CljCore.Move
+  (match c
+    (CljCore.Config.mk w s h a q out t)
+    (CljCore.settle H c (CljCore.ev H orc w h (List.nil (Prod (List Nat) CljCore.Tm)) a q t))))
+
+;; the specification: a total step function on configurations (none: halted)
+(a/defn CljCore.step [H :- CljCore.Host, orc :- CljCore.Oracle, c :- CljCore.Config] (Option CljCore.Config)
+  (match (CljCore.move H orc c)
+    (CljCore.Move.go c2) (Option.some CljCore.Config c2)
+    (CljCore.Move.halt r) (Option.none CljCore.Config)))
+
+;; at most `fuel` moves (every move costs one, also the last, which observes the value); the
+;; result with the configuration it ended in
+(a/defn CljCore.runC [H :- CljCore.Host, orc :- CljCore.Oracle, fuel :- Nat, c :- CljCore.Config] (Prod CljCore.Result CljCore.Config)
+  (match fuel
+    zero (Prod.mk CljCore.Result CljCore.Config CljCore.Result.exhausted c)
+    (succ k) (match (CljCore.move H orc c)
+               (CljCore.Move.go c2) (CljCore.runC H orc k c2)
+               (CljCore.Move.halt r) (Prod.mk CljCore.Result CljCore.Config r c))))
+
+(a/defn CljCore.run [H :- CljCore.Host, orc :- CljCore.Oracle, fuel :- Nat, c :- CljCore.Config] CljCore.Result
+  (Prod.fst (CljCore.runC H orc fuel c)))
+
+;; ---------------------------------------------------------------------------
+;; run is monotone in fuel: a run that ends (not exhausted) ends the same way, in the same
+;; configuration, with every larger budget (as λK's run-mono, klara-lk lk/props.clj)
+
+(a/theorem CljCore.runC_zero [H :- CljCore.Host, orc :- CljCore.Oracle, c :- CljCore.Config]
+  (= CljCore.Result (Prod.fst (CljCore.runC H orc 0 c)) CljCore.Result.exhausted)
+  (rfl))
+
+(a/theorem CljCore.runC_go [H :- CljCore.Host, orc :- CljCore.Oracle, k :- Nat, c :- CljCore.Config, c2 :- CljCore.Config,
+                            h :- (= CljCore.Move (CljCore.move H orc c) (CljCore.Move.go c2))]
+  (= (Prod CljCore.Result CljCore.Config) (CljCore.runC H orc (+ k 1) c) (CljCore.runC H orc k c2))
+  (simp only [CljCore.runC, h]))
+
+(a/theorem CljCore.runC_halt [H :- CljCore.Host, orc :- CljCore.Oracle, k :- Nat, c :- CljCore.Config, r :- CljCore.Result,
+                              h :- (= CljCore.Move (CljCore.move H orc c) (CljCore.Move.halt r))]
+  (= (Prod CljCore.Result CljCore.Config) (CljCore.runC H orc (+ k 1) c) (Prod.mk CljCore.Result CljCore.Config r c))
+  (simp only [CljCore.runC, h]))
+
+(a/theorem CljCore.runC_mono_all [H :- CljCore.Host, orc :- CljCore.Oracle, k :- Nat]
+  (forall [c :- CljCore.Config] (forall [i :- Nat]
+    (=> (Not (= CljCore.Result (Prod.fst (CljCore.runC H orc k c)) CljCore.Result.exhausted))
+        (= (Prod CljCore.Result CljCore.Config) (CljCore.runC H orc (+ k i) c) (CljCore.runC H orc k c)))))
+  (induction k)
+  (case [zero] (intro c) (intro i) (intro h) (exact (absurd (CljCore.runC_zero H orc c) h)))
+  (case [succ m ih]
+    (intro c) (intro i) (intro h)
+    (have e (= Nat (+ (+ m 1) i) (+ (+ m i) 1))) (omega)
+    (rw [e])
+    (cases hm (CljCore.move H orc c))
+    (case [go c2]
+      (rw [(CljCore.runC_go H orc (+ m i) c c2 hm), (CljCore.runC_go H orc m c c2 hm)])
+      (rw [(CljCore.runC_go H orc m c c2 hm)] at h)
+      (exact (ih c2 i h)))
+    (case [halt r] (rw [(CljCore.runC_halt H orc (+ m i) c r hm), (CljCore.runC_halt H orc m c r hm)]))))
+
+(a/theorem CljCore.runC_mono [H :- CljCore.Host, orc :- CljCore.Oracle, k :- Nat, k2 :- Nat, c :- CljCore.Config,
+                              hk :- (<= k k2), h :- (Not (= CljCore.Result (Prod.fst (CljCore.runC H orc k c)) CljCore.Result.exhausted))]
+  (= (Prod CljCore.Result CljCore.Config) (CljCore.runC H orc k2 c) (CljCore.runC H orc k c))
+  (have e (= Nat k2 (+ k (- k2 k)))) (omega)
+  (rw [e])
+  (exact (CljCore.runC_mono_all H orc k c (- k2 k) h)))
+
+;; the statement on `run`
+(a/theorem CljCore.run_mono [H :- CljCore.Host, orc :- CljCore.Oracle, k :- Nat, k2 :- Nat, c :- CljCore.Config,
+                             hk :- (<= k k2), h :- (Not (= CljCore.Result (CljCore.run H orc k c) CljCore.Result.exhausted))]
+  (= CljCore.Result (CljCore.run H orc k2 c) (CljCore.run H orc k c))
+  (unfold CljCore.run)
+  (unfold CljCore.run at h)
+  (rw [(CljCore.runC_mono H orc k k2 c hk h)]))
+
+;; ---------------------------------------------------------------------------
+;; The loader (§3.5): top-level forms in order. Each form's def'd names are interned first
+;; (analysis-time interning), its own fnv/grp nodes stamped, then it runs. It stops after a
+;; form that does not end in a value.
+
+(a/defn CljCore.config0 [w :- CljCore.World] CljCore.Config
+  (CljCore.Config.mk w 0 CljCore.Heap.empty 0 0 (List.nil CljCore.Tm) CljCore.nilTm))
+
+(a/defn CljCore.loadForm [H :- CljCore.Host, orc :- CljCore.Oracle, fuel :- Nat, c :- CljCore.Config,
+                          gs :- (List (List Nat)), t :- CljCore.Tm] (Prod CljCore.Result CljCore.Config)
+  (match c
+    (CljCore.Config.mk w s h a q out t0)
+    (let [p (CljCore.stamp a t)]
+      (CljCore.runC H orc fuel (CljCore.Config.mk (CljCore.internAll w gs) s h (Prod.fst p) q out (Prod.snd p))))))
+
+(a/defn CljCore.isValR [r :- CljCore.Result] Bool (match r (CljCore.Result.val v) true _ false))
+
+(a/defn CljCore.loadAll [H :- CljCore.Host, orc :- CljCore.Oracle, fuel :- Nat, c :- CljCore.Config,
+                         forms :- (List (Prod (List (List Nat)) CljCore.Tm))] (Prod (List CljCore.Result) CljCore.Config)
+  (match forms
+    (List.nil) (Prod.mk (List CljCore.Result) CljCore.Config (List.nil CljCore.Result) c)
+    (List.cons f r) (match f
+                      (Prod.mk gs t)
+                      (let [p (CljCore.loadForm H orc fuel c gs t)]
+                        (match (CljCore.isValR (Prod.fst p))
+                          true (let [rest (CljCore.loadAll H orc fuel (Prod.snd p) r)]
+                                 (Prod.mk (List CljCore.Result) CljCore.Config
+                                          (List.cons CljCore.Result (Prod.fst p) (Prod.fst rest)) (Prod.snd rest)))
+                          false (Prod.mk (List CljCore.Result) CljCore.Config
+                                         (List.cons CljCore.Result (Prod.fst p) (List.nil CljCore.Result)) (Prod.snd p)))))))
