@@ -194,9 +194,9 @@
   ;; Lean pair test/lean/nonrec_equations.lean. `simp [f]` unfolds the non-recursive `f` and
   ;; rewrites its matcher with the matcher's equations (Simp/Rewrite.lean simpMatchCore); the
   ;; catch-all's overlap hypotheses `x = 0 → False`, `x = 1 → False` are discharged from the
-  ;; context. `f.eq_3` states the same with the hypotheses as premises. (The hypotheses are stated
-  ;; as `x = 0 → False`: Lean also discharges them from `x ≠ 0`, through its `Not` unification
-  ;; hint (isDefEq.onFailure), which Ansatz's reducible isDefEq does not have.)
+  ;; context. `f.eq_3` states the same with the hypotheses as premises. A hypothesis `x ≠ 0`
+  ;; discharges `x = 0 → False` at reducible transparency through Init's `Not` unification hint
+  ;; (Init/Hints.lean, isDefEqOnFailure), as in Lean.
   (binding [a/*verbose* false *ns* (the-ns 'ansatz.tactic.simp-matcher-test)]
     (eval '(a/defn matcher-ff [n :- Nat] Nat (match n 0 1 1 2 k (+ k 10))))
     (eval '(a/defn matcher-ov [m :- Nat, n :- Nat] Nat (match [m n] [0 _] 0 [_ 0] 1 [a b] (+ a b))))
@@ -204,17 +204,17 @@
   (is (= ["matcher-ff.eq_1" "matcher-ff.eq_2" "matcher-ff.eq_3"]
          (mapv str (ansatz.eqns/get-eqns-for? (ansatz.elab.eqns/realize-eqns (a/env) "matcher-ff") "matcher-ff"))))
   (doseq [[nm params prop tactics]
-          [['matcher-ff-catchall '[x :- Nat, h0 :- (=> (= Nat x 0) False), h1 :- (=> (= Nat x 1) False)]
+          [['matcher-ff-catchall '[x :- Nat, h0 :- (Ne x 0), h1 :- (Ne x 1)]
             '(= Nat (matcher-ff x) (+ x 10)) '[(simp [matcher-ff h0 h1])]]
            ['matcher-ff-catchall-ctx '[x :- Nat, h0 :- (=> (= Nat x 0) False), h1 :- (=> (= Nat x 1) False)]
             '(= Nat (matcher-ff x) (+ x 10)) '[(simp [matcher-ff])]]
            ['matcher-ff-literal '[] '(= Nat (matcher-ff 1) 2) '[(simp [matcher-ff])]]
-           ['matcher-ff-eq3 '[x :- Nat, h0 :- (=> (= Nat x 0) False), h1 :- (=> (= Nat x 1) False)]
+           ['matcher-ff-eq3 '[x :- Nat, h0 :- (Ne x 0), h1 :- (Ne x 1)]
             '(= Nat (matcher-ff x) (+ x 10)) '[(rw [(matcher-ff.eq_3 x h0 h1)])]]
-           ['matcher-ff-eq3-simp '[x :- Nat, h0 :- (=> (= Nat x 0) False), h1 :- (=> (= Nat x 1) False)]
+           ['matcher-ff-eq3-simp '[x :- Nat, h0 :- (Ne x 0), h1 :- (Ne x 1)]
             '(= Nat (matcher-ff x) (+ x 10)) '[(simp only [matcher-ff.eq_3 h0 h1])]]
-           ['matcher-ov-catchall '[m :- Nat, n :- Nat, h0 :- (=> (= Nat m 0) False), h1 :- (=> (= Nat n 0) False)]
+           ['matcher-ov-catchall '[m :- Nat, n :- Nat, h0 :- (Ne m 0), h1 :- (Ne n 0)]
             '(= Nat (matcher-ov m n) (+ m n)) '[(simp [matcher-ov h0 h1])]]
-           ['matcher-nt-below-head '[x :- Nat, h0 :- (=> (= Nat x 0) False)]
+           ['matcher-nt-below-head '[x :- Nat, h0 :- (Ne x 0)]
             '(= Nat (matcher-nt x) 7) '[(simp [matcher-nt h0])]]]]
     (is (true? (binding [a/*verbose* false] (a/prove-theorem nm params prop tactics) true)) (str nm))))

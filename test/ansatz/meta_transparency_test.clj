@@ -154,3 +154,33 @@
   (is (= :proved
          (run-simp '[x :- Int, h :- (= Bool (Decidable.decide (Int.lt x 100) (Int.decLt x 100)) true)]
                    '(< x 100) '[(simp [mt_Int_lt] at h) (exact h)]))))
+
+(deftest not-unifies-with-its-arrow-through-inits-hint
+  ;; Lean v4.36.0: `Not` is only @[implicit_reducible] (Prelude), so `.reducible` and `.instances`
+  ;; do not unfold it; Init/Hints.lean's `unif_hint (p : Prop) where ⊢ Not p =?= p → False`
+  ;; makes `¬p =?= (p → False)` succeed there anyway (ExprDefEq.lean isDefEqOnFailure →
+  ;; tryUnificationHints, either side). test/lean/transparency_modes.lean
+  (let [n (e/fvar n-id)
+        eq0 (e/app* (e/const' (name/from-string "Eq") [(ansatz.kernel.level/succ l0)]) (c "Nat") n (nat 0))
+        arrow (fn [p] (e/forall' "h" p (c "False") :default))
+        neg (fn [p] (e/app (c "Not") p))
+        ne0 (e/app* (e/const' (name/from-string "Ne") [(ansatz.kernel.level/succ l0)]) (c "Nat") n (nat 0))
+        and-true (fn [p] (e/app* (c "And") p (c "True")))]
+    (doseq [mode [:reducible :instances]]
+      (testing (str mode " `¬(n = 0) =?= (n = 0 → False)`, both ways")
+        (is (defeq-with-n mode (neg eq0) (arrow eq0)))
+        (is (defeq-with-n mode (arrow eq0) (neg eq0))))
+      (testing (str mode " `n ≠ 0 =?= (n = 0 → False)`: `Ne` is reducible, then the hint")
+        (is (defeq-with-n mode ne0 (arrow eq0))))
+      (testing (str mode " below a head: `(¬(n = 0) ∧ True) =?= ((n = 0 → False) ∧ True)`")
+        (is (defeq-with-n mode (and-true (neg eq0)) (and-true (arrow eq0)))))
+      (testing (str mode " the hint does not equate `¬(n = 0)` with `n = 0 → True`")
+        (is (not (defeq-with-n mode (neg eq0) (e/forall' "h" eq0 (c "True") :default))))))
+    (testing "with a metavariable: `?p → False =?= ¬(n = 0)` assigns `?p := n = 0`"
+      (let [st (tc/attach-lctx (tc/mk-tc-state (a/env)) {n-id {:tag :local :id n-id :name "n" :type (c "Nat")}})
+            mid 9301
+            mctx (meta/add-expr-mvar-decl meta/empty-context mid (e/sort' l0) (:lctx st))
+            mctx' (binding [meta/*transparency* :reducible]
+                    (meta/is-def-eq mctx st (arrow (e/mvar mid)) (neg eq0)))]
+        (is (some? mctx'))
+        (is (= eq0 (meta/zonk-expr mctx' (e/mvar mid))))))))

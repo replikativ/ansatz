@@ -384,13 +384,17 @@
    isDefEqOffset, TypeChecker.setMetaOffsetCnstrs), and, with `implicit-pred`, implicit and
    instance-implicit arguments by a companion checker that unfolds what `implicit-pred` accepts
    (Lean's isDefEqArgs raising their transparency to `.implicit`;
-   TypeChecker.newImplicitArgChecker)."
-  ^TypeChecker [st cache-key pred implicit-pred]
+   TypeChecker.newImplicitArgChecker), and, with `unif-hints` (TypeChecker$UnifHint[]), a failed
+   comparison tries the unification hints (Lean's isDefEqOnFailure)."
+  ^TypeChecker [st cache-key pred implicit-pred & [unif-hints]]
   (restricted-tc st cache-key pred
                  (fn [^TypeChecker tc]
                    (when implicit-pred
                      (.newImplicitArgChecker tc implicit-pred))
-                   (.setMetaOffsetCnstrs tc true))))
+                   (.setMetaOffsetCnstrs tc true)
+                   ;; Lean's isDefEqOnFailure → tryUnificationHints (TypeChecker.setUnifHints)
+                   (when unif-hints
+                     (.setUnifHints tc unif-hints)))))
 
 (defn is-def-eq
   "Check definitional equality of two expressions. Delegates to the Java
