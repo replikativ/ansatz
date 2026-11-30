@@ -3849,6 +3849,60 @@
       (list 'quote x)
       (list* `read-form-literal (map #(apply str %) (partition-all large-form-chars text))))))
 
+;; ── Unification hints (Lean's `unif_hint` command, Init/NotationExtra.lean) ───────────────────
+
+(clojure.core/defn- hint-telescope
+  "The value `fun xs => body` and type `∀ xs, Prop` of a hint whose statement elaborated to the
+   ∀-telescope `t` over `n` binders (Lean: `def name binders : Sort _ := body`, where `Sort _` is
+   `Prop` since `body` is an equation or an implication between equations)."
+  [t n]
+  (if (zero? n)
+    [t (e/sort' lvl/zero)]
+    (let [[v ty] (hint-telescope (e/forall-body t) (dec n))]
+      [(e/lam (e/forall-name t) (e/forall-type t) v (e/forall-info t))
+       (e/forall' (e/forall-name t) (e/forall-type t) ty (e/forall-info t))])))
+
+(clojure.core/defn add-unif-hint!
+  "Lean's `unif_hint name binders where c₁ ≟ d₁, … ⊢ lhs ≟ rhs` (Init/NotationExtra.lean): the
+   definition `name binders : Sort _ := c₁ = d₁ → … → lhs = rhs` with the `@[unification_hint]`
+   attribute (meta/add-unification-hint validates it and enters it in the env's discrimination
+   tree). `constraints` are [c d] pairs, `pattern` is [lhs rhs]. Returns the declaration name."
+  [hint-name params constraints [lhs rhs]]
+  (atomic-definition
+   (fn []
+     (let [environment (env)
+           pairs (parse-params params)
+           body (reduce (fn [acc [c d]] (list '=> (list '= c d) acc))
+                        (list '= lhs rhs) (reverse constraints))
+           statement (:type-ansatz (elab-signature environment pairs body))
+           [value type] (hint-telescope statement (count pairs))
+           cname (name/from-string (str hint-name))
+           height (inc ((requiring-resolve 'ansatz.meta.constructions.util/get-max-height) environment value))]
+       (swap! ansatz-env
+              (fn [environment]
+                (-> (env/check-constant environment (env/mk-def cname [] type value :hints {:regular height}))
+                    (meta/add-unification-hint cname))))
+       cname))))
+
+(clojure.core/defn- unif-constraint [form]
+  (if (and (seq? form) (= 3 (count form)) (contains? #{'=?= '≟} (first form)))
+    (vec (rest form))
+    (throw (ex-info (str "unif-hint: expected (=?= lhs rhs), got " (pr-str form)) {:form form}))))
+
+(defmacro unif-hint
+  "Lean's `unif_hint` command: declare and register a unification hint.
+     (a/unif-hint not-hint [p :- Prop] (=?= (Not p) (=> p False)))
+   Every form is `(=?= a b)` (or `(≟ a b)`); the last is the pattern (Lean's `⊢ lhs ≟ rhs`), the
+   ones before it the constraints (Lean's `where c ≟ d, …`):
+     (a/unif-hint h [n :- Nat, m :- Nat] (=?= m (+ n 1)) (=?= (f m) (g n)))
+   The meta unifier tries a hint when a comparison fails (Lean's isDefEqOnFailure)."
+  [hint-name params & forms]
+  (when (empty? forms)
+    (throw (ex-info "unif-hint: a pattern (=?= lhs rhs) is required" {:name hint-name})))
+  (let [cs (mapv unif-constraint forms)]
+    `(add-unif-hint! '~hint-name ~(large-form-literal params) ~(large-form-literal (pop cs))
+                     ~(large-form-literal (peek cs)))))
+
 (defmacro theorem
   "Prove a theorem.
    (a/theorem add-zero [n :- Nat] (= Nat (+ n 0) n) (simp Nat.add_zero))"
