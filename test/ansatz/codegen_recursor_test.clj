@@ -302,11 +302,13 @@
                  (if (<= n 0) (fn [x :- Nat] x)
                      (fn [x :- Nat]
                        (let [y (+ x 1)] (cg-result-wf-fuel (- n 1) y))))))
-        ;; A let in the returned lambda takes the existing fuel fallback, whose
-        ;; default must itself have the function result type.
+        ;; A let in the returned lambda: omega proves the decreasing goal `n - 1 < n` from the
+        ;; guard, as Lean's decreasing_tactic does, so this is a WellFounded.fix definition
+        ;; (the omega before Lean's canon/groundNat? atoms failed here, and the definition fell
+        ;; back to fuel).
         (is (#'a/mentions-const?
              (.getValue (env/lookup (a/env) (name/from-string "cg-result-wf-fuel")))
-             (name/from-string "Nat.rec")))
+             (name/from-string "WellFounded.Nat.fix")))
         (differential-closed! '[(cg-result-wf-fuel 0 5) (cg-result-wf-fuel 4 5)])
         (is (thrown-with-msg?
              clojure.lang.ExceptionInfo #"not provably decreasing"

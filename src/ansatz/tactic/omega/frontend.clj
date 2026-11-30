@@ -13,7 +13,8 @@
             [ansatz.tactic.proof :as proof]
             [ansatz.tactic.decide :as decide-tac]
             [ansatz.tactic.omega.core :as op]
-            [ansatz.tactic.omega.omega-m :as om]))
+            [ansatz.tactic.omega.omega-m :as om]
+            [ansatz.meta :as meta]))
 
 ;; ============================================================
 ;; Ansatz names for Lean.Omega.* constants
@@ -52,6 +53,41 @@
 
 (def ^:private mk-atom-table op/mk-atom-table)
 
+(def ^:private canon-arith-heads
+  "The Ansatz surface spells arithmetic bare (`Nat.div a b`), Lean's library through the
+   heterogeneous classes (`HDiv.hDiv … a b`); both spellings of an operation share a key, so
+   `canon` compares them (they agree at instances transparency)."
+  (into {} (for [[op names] {:add ["HAdd.hAdd" "Add.add" "Nat.add" "Int.add"]
+                             :sub ["HSub.hSub" "Sub.sub" "Nat.sub" "Int.sub"]
+                             :mul ["HMul.hMul" "Mul.mul" "Nat.mul" "Int.mul"]
+                             :div ["HDiv.hDiv" "Div.div" "Nat.div" "Int.div"]
+                             :mod ["HMod.hMod" "Mod.mod" "Nat.mod" "Int.emod"]}
+                 n names]
+             [(name/from-string n) op])))
+
+(defn- canon-key
+  "Meta/Canonicalizer.lean mkKey: a structural key that ignores every argument which is not
+   explicit (implicit and instance arguments), so `@id (Id Nat) x` and `@id Nat x` share it.
+   Lean hashes; the key here is the data itself. Proof arguments stay in the key."
+  [st e]
+  (case (e/tag e)
+    :app (let [[f args] (e/get-app-fn-args e)
+               infos (loop [t (try (tc/infer-type st f) (catch clojure.lang.ExceptionInfo _ nil))
+                            acc []]
+                       (if (and t (e/forall? t) (< (count acc) (count args)))
+                         (recur (e/forall-body t) (conj acc (e/forall-info t)))
+                         acc))]
+           (into [(or (when (e/const? f) (canon-arith-heads (e/const-name f))) (canon-key st f))]
+                 (keep-indexed (fn [i a] (when (= :default (get infos i :default)) (canon-key st a))))
+                 args))
+    :const (e/const-name e)
+    :mdata (canon-key st (e/mdata-expr e))
+    :lam [:lam (canon-key st (e/lam-type e)) (canon-key st (e/lam-body e))]
+    :forall [:forall (canon-key st (e/forall-type e)) (canon-key st (e/forall-body e))]
+    :let [:let (canon-key st (e/let-value e)) (canon-key st (e/let-body e))]
+    :proj [:proj (e/proj-idx e) (canon-key st (e/proj-struct e))]
+    e))
+
 (defn- intern-atom
   "Intern an expression as an atom. Returns [table' idx].
    Also stores the Int version of the atom for proof construction.
@@ -59,12 +95,19 @@
    the expression itself is assumed to be Int."
   ([table st expr] (intern-atom table st expr nil))
   ([table st expr int-expr]
-   (let [expr-whnf (#'tc/cached-whnf st expr)]
+   ;; OmegaM.lookup: the atom is `canon e` (Meta/Canonicalizer.lean canon), the first atom
+   ;; with the same key that is definitionally equal at instances transparency. The atom is
+   ;; not reduced, and atoms with different keys are never compared: whnf or a defeq test
+   ;; against `n` unfolds `n - 65536` through 65536 `Nat.sub` steps.
+   (let [expr-whnf expr
+         key (canon-key st expr)]
      (if-let [idx (get (:expr->idx table) expr-whnf)]
        [table idx]
        (let [match (some (fn [[e idx]]
-                           (when (tc/is-def-eq st e expr-whnf) idx))
-                         (:expr->idx table))]
+                           (when (binding [meta/*transparency* :instances]
+                                   (meta/is-def-eq meta/empty-context st e expr-whnf))
+                             idx))
+                         (get (:canon table) key))]
          (if match
            [table match]
            (let [idx (:next-idx table)
@@ -97,6 +140,7 @@
                                   []))))
                  table' (-> table'
                             (assoc-in [:expr->idx expr-whnf] idx)
+                            (update-in [:canon key] (fnil conj []) [expr-whnf idx])
                             (assoc-in [:idx->expr idx] expr-whnf)
                             (update :new-facts into facts))]
              [table' idx])))))))
@@ -162,14 +206,66 @@
             :else nil))))
     :else nil))
 
-(defn- ground-nat-val
-  "`ground-int-val` restricted to NON-NEGATIVE values.
-
-   Used wherever the value feeds a `Nat`-flavoured computation (`quot`, `mod`, the
-   `0 < k` divisor test): `Int` division floors while Clojure's `quot` truncates, so
-   folding a negative ground quotient here would be quietly wrong."
+(defn- numeral?
+  "Lean `Expr.nat?`/`Expr.int?` (and OmegaM `natCast?`/`intCast?`): the value of a numeral as
+   spelled, without reduction — `OfNat.ofNat _ k _`, a raw literal, the Int constructors
+   `Int.ofNat k`/`Int.negSucc k`, `Nat.cast k`, `-k`. nil otherwise."
   [expr]
-  (when-let [v (ground-int-val expr)]
+  (or (ground-int-val expr)
+      (let [[h as] (e/get-app-fn-args expr)
+            hn (when (e/const? h) (name/->string (e/const-name h)))]
+        (case hn
+          "OfNat.ofNat" (when (and (= 3 (count as)) (e/lit-nat? (nth as 1))) (e/lit-nat-val (nth as 1)))
+          ("Nat.cast" "NatCast.natCast" "IntCast.intCast") (when (= 3 (count as)) (numeral? (nth as 2)))
+          "Neg.neg" (when (= 3 (count as)) (some-> (numeral? (nth as 2)) -'))
+          nil))))
+
+(defn- int-ediv
+  "Lean's `Int` `/` (`Int.div`, Euclidean): the remainder is in [0, |b|); x / 0 = 0."
+  [a b]
+  (if (zero? b) 0
+      (let [r (mod a (if (neg? b) (-' b) b))]
+        (quot (-' a r) b))))
+
+(defn- ground-value
+  "OmegaM `groundNat?`/`groundInt?`: the value of a closed numeral expression built from
+   `+ * - / ^` on numerals, read syntactically — the operands are never unfolded, so a large
+   literal costs nothing (whnf of `n - 65536` recurses 65536 times through `Nat.sub`).
+   `nat?` selects Nat's truncated `-` and `/`, else Int's. Also reads the bare `Nat.add`/
+   `Nat.sub`/`Nat.mul`/`Nat.div` the Ansatz surface emits."
+  [nat? expr]
+  (let [[h as] (e/get-app-fn-args expr)
+        hn (when (e/const? h) (name/->string (e/const-name h)))
+        op (fn [f x y] (let [x (ground-value nat? x) y (ground-value nat? y)]
+                         (when (and x y) (f x y))))
+        sub (fn [x y] (if nat? (max 0 (-' x y)) (-' x y)))
+        div (fn [x y] (if nat? (if (zero? y) 0 (quot x y)) (int-ediv x y)))
+        pow (fn [x y] (when (and (<= 0 y) (<= y 65536)) (reduce *' 1 (repeat y x))))]
+    (case hn
+      ("Nat.cast" "NatCast.natCast") (when (= 3 (count as)) (ground-value true (nth as 2)))
+      "HAdd.hAdd" (when (= 6 (count as)) (op +' (nth as 4) (nth as 5)))
+      "HMul.hMul" (when (= 6 (count as)) (op *' (nth as 4) (nth as 5)))
+      "HSub.hSub" (when (= 6 (count as)) (op sub (nth as 4) (nth as 5)))
+      "HDiv.hDiv" (when (= 6 (count as)) (op div (nth as 4) (nth as 5)))
+      "HPow.hPow" (when (= 6 (count as))
+                    (let [x (ground-value nat? (nth as 4)) y (ground-value true (nth as 5))]
+                      (when (and x y) (pow x y))))
+      "Nat.add" (when (= 2 (count as)) (op +' (nth as 0) (nth as 1)))
+      "Nat.mul" (when (= 2 (count as)) (op *' (nth as 0) (nth as 1)))
+      "Nat.sub" (when (= 2 (count as)) (op sub (nth as 0) (nth as 1)))
+      "Nat.div" (when (= 2 (count as)) (op div (nth as 0) (nth as 1)))
+      (numeral? expr))))
+
+(defn- ground-nat
+  "groundNat? on a Nat operand."
+  [expr]
+  (ground-value true expr))
+
+(defn- ground-nonneg
+  "A ground operand of carrier Nat (`nat?`) or Int, when its value is non-negative — the
+   divisor and quotient folds, where Clojure's `quot` must not meet a negative operand."
+  [nat? expr]
+  (when-let [v (ground-value nat? expr)]
     (when (>= v 0) v)))
 
 (defn- try-match-head [st expr]
@@ -284,8 +380,9 @@
                         guard in Nat.div fails, so this needs no rewrite lemma)
      a, b both literal → the computed quotient."
   [st table expr a b type-name]
-  (let [av (ground-nat-val (#'tc/cached-whnf st a))
-        bv (ground-nat-val (#'tc/cached-whnf st b))]
+  (let [nat? (= type-name (:nat-name omega-names))
+        av (ground-nonneg nat? a)
+        bv (ground-nonneg nat? b)]
     (cond
       ;; NAT only: `Nat.div n 0` reduces to `0` because the `0 < b` guard fails before
       ;; the recursion, so the rfl eval proof holds definitionally. `Int.ediv x 0` is
@@ -318,7 +415,7 @@
    Returns nil (caller falls through) when `b` is not a positive literal. The Nat path
    does not come here; see `reify-mod-atom`."
   [st table a b mk-div mk-mul]
-  (let [bv (ground-nat-val (#'tc/cached-whnf st b))]
+  (let [bv (ground-nonneg false b)]
     (when (and bv (pos? bv))
       (let [[table lc-a prf-a] (reify-term st table a)
             [table lc-b prf-b] (reify-term st table b)
@@ -368,8 +465,8 @@
    is a theorem (`Nat.mod_zero`), not a definitional equality. It is tagged like any
    other literal divisor and `add-div-bounds` states the right lemma for it."
   [st table expr a b]
-  (let [av (ground-nat-val (#'tc/cached-whnf st a))
-        bv (ground-nat-val (#'tc/cached-whnf st b))]
+  (let [av (ground-nat a)
+        bv (ground-nat b)]
     (cond
       (and av bv (pos? bv))
       (let [lc (mk-lc (mod av bv))]
@@ -489,8 +586,8 @@
                   a (nth args 4) b (nth args 5)]
               (if (and (e/const? alpha) (= (e/const-name alpha) (:nat-name omega-names)))
                 ;; Nat subtraction: ground → max(0,a-b); else atom + dichotomy tag
-                (let [av (ground-nat-val (#'tc/cached-whnf st a))
-                      bv (ground-nat-val (#'tc/cached-whnf st b))]
+                (let [av (ground-nat a)
+                      bv (ground-nat b)]
                   (if (and av bv)
                     (let [lc (mk-lc (max 0 (- av bv)))]
                       [table lc (mk-eval-rfl-proof lc)])
@@ -510,8 +607,8 @@
 
             ;; Nat.sub a b → ground or atom with dichotomy tag
             (and (= head-name (:nat-sub omega-names)) (= 2 (count args)))
-            (let [av (ground-nat-val (#'tc/cached-whnf st (nth args 0)))
-                  bv (ground-nat-val (#'tc/cached-whnf st (nth args 1)))]
+            (let [av (ground-nat (nth args 0))
+                  bv (ground-nat (nth args 1))]
               (if (and av bv)
                 (let [lc (mk-lc (max 0 (- av bv)))]
                   [table lc (mk-eval-rfl-proof lc)])
@@ -535,34 +632,36 @@
 
             ;; Nat.mul a b → handle if one operand is ground
             (and (= head-name (:nat-mul omega-names)) (= 2 (count args)))
-            (let [a-whnf (#'tc/cached-whnf st (nth args 0))
-                  b-whnf (#'tc/cached-whnf st (nth args 1))]
+            (let [ka (ground-nat (nth args 0))
+                  kb (ground-nat (nth args 1))]
               (cond
-                (e/lit-nat? a-whnf)
+                ka
                 (let [[table' lc-b prf-b] (reify-term st table (nth args 1))
-                      k (e/lit-nat-val a-whnf)
+                      k ka
                       result-lc (lc-scale lc-b k)]
                   [table' result-lc (mk-scale-eval-proof lc-b k prf-b (nth args 1) expr :left)])
-                (e/lit-nat? b-whnf)
+                kb
                 (let [[table' lc-a prf-a] (reify-term st table (nth args 0))
-                      k (e/lit-nat-val b-whnf)
+                      k kb
                       result-lc (lc-scale lc-a k)]
                   [table' result-lc (mk-scale-eval-proof lc-a k prf-a (nth args 0) expr :right)])
                 :else nil))  ;; fall through to WHNF path
 
             ;; HMul.hMul _ _ _ _ a b → a * b (pre-WHNF, handles ground operand)
             (and (= head-name (:hmul omega-names)) (= 6 (count args)))
-            (let [a-whnf (#'tc/cached-whnf st (nth args 4))
-                  b-whnf (#'tc/cached-whnf st (nth args 5))]
+            (let [nat? (let [ty (#'tc/cached-whnf st (nth args 0))]
+                         (and (e/const? ty) (= (e/const-name ty) (:nat-name omega-names))))
+                  ka (when nat? (ground-nat (nth args 4)))
+                  kb (when nat? (ground-nat (nth args 5)))]
               (cond
-                (e/lit-nat? a-whnf)
+                ka
                 (let [[table' lc-b prf-b] (reify-term st table (nth args 5))
-                      k (e/lit-nat-val a-whnf)
+                      k ka
                       result-lc (lc-scale lc-b k)]
                   [table' result-lc (mk-scale-eval-proof lc-b k prf-b (nth args 5) expr :left)])
-                (e/lit-nat? b-whnf)
+                kb
                 (let [[table' lc-a prf-a] (reify-term st table (nth args 4))
-                      k (e/lit-nat-val b-whnf)
+                      k kb
                       result-lc (lc-scale lc-a k)]
                   [table' result-lc (mk-scale-eval-proof lc-a k prf-a (nth args 4) expr :right)])
                 ;; Lean Frontend.lean HMul: reify both factors; when one is a constant
@@ -1172,14 +1271,16 @@
   [st args hyp-proof]
   (when hyp-proof
     (let [lhs (nth args 1)
-          rhs-w (#'tc/cached-whnf st (nth args 2))
           [lh la] (e/get-app-fn-args lhs)
           lh-name (when (e/const? lh) (e/const-name lh))
-          rhs-name (when (e/const? rhs-w) (e/const-name rhs-w))
-          true? (= rhs-name (:bool-true omega-names))
-          false? (= rhs-name (:bool-false omega-names))
           ble? (= lh-name (:nat-ble omega-names))
-          blt? (= lh-name (:nat-blt omega-names))]
+          blt? (= lh-name (:nat-blt omega-names))
+          ;; only a Bool equation's right side is reduced: whnf of an arbitrary Nat side
+          ;; (`x = n - 65536`) unfolds its arithmetic
+          rhs-w (when (or ble? blt?) (#'tc/cached-whnf st (nth args 2)))
+          rhs-name (when (and rhs-w (e/const? rhs-w)) (e/const-name rhs-w))
+          true? (= rhs-name (:bool-true omega-names))
+          false? (= rhs-name (:bool-false omega-names))]
       (when (and (or ble? blt?) (= 2 (count la)) (or true? false?))
         ;; `Nat.blt a b` unfolds to `Nat.ble (Nat.succ a) b`; state everything over
         ;; the `ble` operands so one code path serves both.
@@ -1809,12 +1910,12 @@
                 proof-fn (mk-ineq-proof-fn pushed-proof gt-a gt-b diff diff-prf type-name)]
             [table'' (add-inequality problem (:const diff) (:coeffs diff) proof-fn)])
 
-          ;; Goal: And P Q → ¬(P ∧ Q): split into ¬P ∨ ¬Q via
-          ;; Classical.not_and_iff_not_or_not
+          ;; ¬(P ∧ Q) → the disjunction ¬P ∨ ¬Q, case split later (Frontend.lean pushNot And:
+          ;; Decidable.or_not_not_of_not_and; addFact queues an Or, :502-504). Each branch adds
+          ;; its ¬P / ¬Q as a fact.
           (and (= head-name (:and-name omega-names)) (= 2 (count args)))
           (let [p-arg (nth args 0) q-arg (nth args 1)
                 not-const (e/const' (:not-name omega-names) [])
-                ;; ¬P and ¬Q types (Not constant, matching the lemma's statement)
                 not-p (e/app not-const p-arg)
                 not-q (e/app not-const q-arg)
                 ;; Iff.mp (@Classical.not_and_iff_not_or_not P Q) hyp-proof : ¬P ∨ ¬Q
@@ -1827,25 +1928,10 @@
                                    neg-and or-neg
                                    (e/app* (e/const' (:not-and-or omega-names) [])
                                            p-arg q-arg)
-                                   hyp-proof))
-                ;; Create fvars for Or.elim branches
-                left-fvar-id (long (System/nanoTime))
-                right-fvar-id (long (+ 1 (System/nanoTime)))
-                left-hyp (e/fvar left-fvar-id)
-                right-hyp (e/fvar right-fvar-id)
-                ;; Each branch: negate the inner prop with the ¬P / ¬Q proof
-                [table' left-result] (negate-goal st table problem p-arg left-hyp)
-                [table'' right-result] (negate-goal st table' problem q-arg right-hyp)]
-            ;; If either branch produces a nested disjunction, bail out
-            (if (or (:disjunction left-result) (:disjunction right-result))
-              [table problem]  ;; fall through to decide
-              [table'' {:disjunction
-                        {:branches [left-result right-result]
-                         :left-type not-p :right-type not-q
-                         :left-fvar-id left-fvar-id :right-fvar-id right-fvar-id
-                         :or-proof or-proof}}]))
+                                   hyp-proof))]
+            [table {:disjunction {:left-type not-p :right-type not-q :or-proof or-proof}}])
 
-          ;; Goal: Or P Q → ¬(P ∨ Q): gives ¬P ∧ ¬Q, then negate both
+          ;; Goal: Or P Q → ¬(P ∨ Q): gives ¬P ∧ ¬Q
           (and (= head-name (:or-name omega-names)) (= 2 (count args)))
           (let [p-arg (nth args 0) q-arg (nth args 1)
                 not-const (e/const' (:not-name omega-names) [])
@@ -1859,20 +1945,11 @@
                                     neg-or and-neg
                                     (e/app* (e/const' (:not-or omega-names) [])
                                             p-arg q-arg)
-                                    hyp-proof))
-                ;; Split into ¬P and ¬Q, then negate each
-                left-proof (when and-proof
-                             (e/app* (e/const' (:and-left omega-names) [])
-                                     not-p not-q and-proof))
-                right-proof (when and-proof
-                              (e/app* (e/const' (:and-right omega-names) [])
-                                      not-p not-q and-proof))
-                [table' problem'] (negate-goal st table problem p-arg left-proof)
-                [table'' problem''] (negate-goal st table' problem' q-arg right-proof)]
-            ;; If either returns a disjunction, bail out
-            (if (or (:disjunction problem') (:disjunction problem''))
-              [table problem]
-              [table'' problem'']))
+                                    hyp-proof))]
+            ;; Frontend.lean pushNot Or (and_not_not_of_not_or) then addFact: the conjunction
+            ;; splits into the facts ¬P and ¬Q, and a disjunction either produces (¬(a = b))
+            ;; is queued for case splitting
+            (reify-prop st table problem and-neg and-proof))
 
           ;; Goal: Iff P Q → ¬(P ↔ Q): convert to (¬P ↔ Q) via Decidable.not_iff
           ;; then feed as positive Iff hypothesis.
@@ -2011,20 +2088,10 @@
                                     neg-imp and-type
                                     (e/app* (e/const' (:not-imp omega-names) [])
                                             p-type q-type)
-                                    hyp-proof))
-                ;; Extract P and ¬Q from the conjunction
-                p-proof (when and-proof
-                          (e/app* (e/const' (:and-left omega-names) [])
-                                  p-type not-q and-proof))
-                nq-proof (when and-proof
-                           (e/app* (e/const' (:and-right omega-names) [])
-                                   p-type not-q and-proof))
-                ;; Reify P as positive hypothesis, negate Q
-                [table' problem'] (reify-prop st table problem p-type p-proof)
-                [table'' problem''] (negate-goal st table' problem' q-type nq-proof)]
-            (if (:disjunction problem'')
-              [table problem]  ;; bail if nested disjunction
-              [table'' problem'']))))
+                                    hyp-proof))]
+            ;; Frontend.lean pushNot forallE (Decidable.and_not_of_not_imp) then addFact: P is a
+            ;; fact, ¬Q is pushed in turn, and a disjunction is queued
+            (reify-prop st table problem and-type and-proof))))
       ;; Not a forall
       [table problem])))
 
@@ -2095,9 +2162,7 @@
       ;; visit of the same index would duplicate the constraints.
       (let [table (update table :div-bounds-added (fnil conj #{}) idx)
             carrier (#'tc/cached-whnf st (tc/infer-type st expr))
-            k (if (= type-name (:nat-name omega-names))
-                (ground-nat-val (#'tc/cached-whnf st b))
-                (ground-int-val (#'tc/cached-whnf st b)))]
+            k (ground-value (= type-name (:nat-name omega-names)) b)]
         (if-not (and (e/const? carrier)
                      (#{(:nat-name omega-names) (:int-name omega-names)} (e/const-name carrier))
                      k (pos? k))
@@ -2500,67 +2565,57 @@
             (if (= :tactic-error (:kind (ex-data ex))) nil (throw ex))))))))
 
 (defn omega
-  "Close the current goal using the omega decision procedure with proof term construction.
+  "Close the current goal using the omega decision procedure with proof term construction
+   (Frontend.lean omegaTactic: by_contra, then the facts of every hypothesis).
 
    Strategy:
    1. Try decide first (fast path for ground cases)
-   2. Try rfl for def-eq equality goals
-   3. Run FM solver with Justification tracking
-   4. Construct proof term from Justification tree; invalid certificates escape"
+   2. Run FM solver with Justification tracking
+   3. Construct proof term from Justification tree; invalid certificates escape
+
+   There is no reflexivity step, as in Lean: an equation omega's arithmetic does not prove is
+   not proved by unfolding either (a default-transparency defeq check of `n - 65536 = m`
+   recurses through 65536 `Nat.sub` steps)."
   [ps]
   (or (try-decide ps)
-      ;; Try rfl
       (let [goal (proof/current-goal ps)
             _ (when-not goal (tactic-error! "No goals" {}))
             env (:env ps)
-            st (tc/mk-tc-state env)
-            st (assoc st :lctx (:lctx goal))
-            goal-type (:type goal)
-            goal-whnf (#'tc/cached-whnf st goal-type)
-            [head args] (e/get-app-fn-args goal-whnf)]
-        ;; Try rfl
-        (if (and (e/const? head)
-                 (= (e/const-name head) (:eq-name omega-names))
-                 (= 3 (count args))
-                 (tc/is-def-eq st (nth args 1) (nth args 2)))
-          (let [proof-term (e/app* (e/const' (:eq-refl omega-names) (e/const-levels head))
-                                   (nth args 0) (nth args 1))]
-            (-> (proof/assign-mvar ps (:id goal) {:kind :exact :term proof-term})
-                (proof/record-tactic :omega [] (:id goal))))
+            goal-type (:type goal)]
           ;; If the env lacks Init.Omega, DECLINE rather than commit a proof that
           ;; fails at kernel check.
-          (let [_ (when-not (reconstruction-available? env)
-                    (tactic-error! "omega: Lean.Omega.* reconstruction constants unavailable" {}))
-                prepared (prepare-goal env goal-type (:lctx goal))
-                {:keys [inner-goal fvar-infos neg-hyp-fvar-id neg-type is-false-goal]} prepared]
-            (let [result (run-check prepared)]
-              (if-not result
-                (tactic-error! "omega failed — could not derive contradiction"
-                               {:goal goal-type})
+        (let [_ (when-not (reconstruction-available? env)
+                  (tactic-error! "omega: Lean.Omega.* reconstruction constants unavailable" {}))
+              prepared (prepare-goal env goal-type (:lctx goal))
+              {:keys [inner-goal fvar-infos neg-hyp-fvar-id neg-type is-false-goal]} prepared]
+          (let [result (run-check prepared)]
+            (if-not result
+              (tactic-error! "omega failed — could not derive contradiction"
+                             {:goal goal-type})
                 ;; Found contradiction. Try to construct proof term.
-                (let [false-proof
-                      (if (:direct-false result)
+              (let [false-proof
+                    (if (:direct-false result)
                           ;; Direct False hypothesis — already have proof of False
-                        (:direct-false result)
+                      (:direct-false result)
                           ;; Build proof (handles simple and disjunction cases via omega-impl)
-                        (let [atom-table (:atom-table result)
-                              atoms-expr (if atom-table
-                                           (build-atoms-expr atom-table)
-                                           (e/app (e/const' (name/from-string "List.nil") [lvl/zero]) int-type))]
-                          (build-false-proof-from-result env result atoms-expr)))
-                      inner-proof (if is-false-goal
-                                    false-proof
-                                    (let [lam-body (e/abstract1 false-proof neg-hyp-fvar-id)
-                                          lam-term (e/lam "h_neg" neg-type lam-body :default)]
-                                      (e/app* (e/const' (:decidable-by-contra omega-names) [])
-                                              inner-goal
-                                              (e/app (e/const' (:classical-prop-dec omega-names) [])
-                                                     inner-goal)
-                                              lam-term)))
+                      (let [atom-table (:atom-table result)
+                            atoms-expr (if atom-table
+                                         (build-atoms-expr atom-table)
+                                         (e/app (e/const' (name/from-string "List.nil") [lvl/zero]) int-type))]
+                        (build-false-proof-from-result env result atoms-expr)))
+                    inner-proof (if is-false-goal
+                                  false-proof
+                                  (let [lam-body (e/abstract1 false-proof neg-hyp-fvar-id)
+                                        lam-term (e/lam "h_neg" neg-type lam-body :default)]
+                                    (e/app* (e/const' (:decidable-by-contra omega-names) [])
+                                            inner-goal
+                                            (e/app (e/const' (:classical-prop-dec omega-names) [])
+                                                   inner-goal)
+                                            lam-term)))
                         ;; Wrap in lambdas for the intro'd forall binders
-                      proof-term (wrap-proof-in-lambdas inner-proof fvar-infos)]
-                  (-> (proof/assign-mvar ps (:id goal) {:kind :exact :term proof-term})
-                      (proof/record-tactic :omega [] (:id goal)))))))))))
+                    proof-term (wrap-proof-in-lambdas inner-proof fvar-infos)]
+                (-> (proof/assign-mvar ps (:id goal) {:kind :exact :term proof-term})
+                    (proof/record-tactic :omega [] (:id goal))))))))))
 
 ;; ============================================================
 ;; Interactive cross-level API

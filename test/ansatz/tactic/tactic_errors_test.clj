@@ -34,3 +34,16 @@
                                    '(= (List Nat) xs (List.nil Nat)) '[(rfl)]))]
       (is (re-find #"h : .*List.length Nat xs" msg))
       (is (not (re-find #"\?fv" msg))))))
+
+(deftest a-stack-overflow-is-reported-as-max-rec-depth
+  ;; Lean's maxRecDepth error (Core.lean throwMaxRecDepthAt) has a message and the goals; the
+  ;; JVM's StackOverflowError has neither.
+  (let [deep (fn deep [n] (inc (deep (inc n))))
+        registry @a/tactic-registry]
+    (try
+      (swap! a/tactic-registry assoc 'overflow_for_test (fn [_ps _args] (deep 0)))
+      (let [ex (failure '[n :- Nat] '(= Nat n n) '[(overflow_for_test)])]
+        (is (re-find #"maximum recursion depth has been reached" (ex-message ex)))
+        (is (re-find #"⊢ " (ex-message ex)))
+        (is (= :max-rec-depth (:limit (ex-data ex)))))
+      (finally (reset! a/tactic-registry registry)))))
