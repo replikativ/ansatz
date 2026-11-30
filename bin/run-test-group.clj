@@ -6,7 +6,7 @@
 
    peak-after-gc-mb  most heap in use right after any GC while the namespace ran (G1 leaves
                      old-generation garbage until a mixed collection, so this bounds what the
-                     namespace needed from above);
+                     namespace needed from above; 0 when no GC ran meanwhile);
    live-after-mb     heap live after a full GC once it finished: what it leaves behind for the
                      rest of the group. It should stay flat along a group. Measured once 2 s of
                      tests have run since the last measurement, else `-` (a full GC costs
