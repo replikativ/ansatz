@@ -2,7 +2,7 @@
 ;; each operation forces, chunking per source and per transformation, infinite sources, exceptions
 ;; and re-forcing, dynamic bindings at realization, the memo states seen by realized?, and the
 ;; demand of =, hash, str, conj and apply. Effects are counted with an atom; sources that are not
-;; chunked use a list. Probe format: see ../README.md. Hosts only for now (not in model-corpus.edn).
+;; chunked use a list. Probe format: see ../README.md. In model-corpus.edn since S4b.
 
 {:section "S4b: how much an operation forces" :predict :S}
 {:id :lzf/create-forces-nothing

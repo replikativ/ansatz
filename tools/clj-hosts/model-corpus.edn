@@ -1,8 +1,8 @@
 ;; The corpus files the CljCore model profiles run by default (bb cljcore, bb cljcore-compare)
 ;; and that the CljCore module test gates on: no model-bug on any profile. Since S4 stage 2 the
-;; full M0 corpus, except the hosts-only files: 17-review-resource (a caught stack overflow,
-;; outside the claim, D14) and 22-laziness (real laziness, S4b).
+;; full M0 corpus, except the hosts-only file 17-review-resource (a caught stack overflow, outside
+;; the claim, D14); since S4b also 22-laziness.
 ["corpus/10-evaluation.cljc" "corpus/15-evaluator.cljc" "corpus/16-review.cljc"
- "corpus/20-data-equality.cljc" "corpus/21-entries-seqs.cljc" "corpus/30-numbers.cljc"
+ "corpus/20-data-equality.cljc" "corpus/21-entries-seqs.cljc" "corpus/22-laziness.cljc" "corpus/30-numbers.cljc"
  "corpus/40-seqs-laziness.cljc" "corpus/50-dispatch-state-errors.cljc" "corpus/60-strings-names.cljc"
  "corpus/80-contract-model.cljc" "corpus/81-contract-dsl.cljc" "corpus/90-followups.cljc"]
