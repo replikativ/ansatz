@@ -47,6 +47,8 @@
             [ansatz.surface.diagnostics :as diagnostics]
             [ansatz.codegen :as codegen]
             [ansatz.codegen.decl :as decl]
+            [ansatz.codegen.value :as value]
+            [ansatz.surface.list-literal :as list-literal]
             [ansatz.wf :as wf]
             [ansatz.attrs :as attrs]
             [ansatz.matchers :as matchers]
@@ -2233,6 +2235,9 @@
   (atomic-definition
    (fn []
      (let [param-names (mapv first (parse-params params))
+           ;; a long explicit List.cons spine (generated code writes one) becomes Lean's
+           ;; balanced let tree before any pass recurses over it
+           body-form (list-literal/shallow-spines body-form)
            body-form (hoist-loops! fn-name param-names body-form)
            body-form (expand-explicit-ih (env) fn-name param-names body-form)]
        (try
@@ -3228,9 +3233,18 @@
                        (if-let [opt @optimize-hook]
                          (or (opt @ansatz-env (str fn-name) body-ansatz) body-ansatz)
                          body-ansatz))
-        clj-fn (if direct-fn direct-fn
-                   (decl/emit-classic! (str fn-name)
-                                       #(ansatz->clj @ansatz-env runtime-body [])))]
+        ;; Lean compiles a closed term as an initializer, never as code to re-run. A closed
+        ;; nullary definition that is already DATA of a type the codec carries (constructors,
+        ;; literals, data lets) gets its runtime value decoded from the kernel term instead:
+        ;; compiled, a large literal is one JVM method over the 64 KB limit, nested past the
+        ;; Clojure compiler's stack (ansatz.codegen.value).
+        data-value (when (and (not direct-fn) (zero? n))
+                     (value/closed-data-value @ansatz-env type-ansatz body-ansatz))
+        clj-fn (cond
+                 direct-fn direct-fn
+                 data-value (decl/register-value! (str fn-name) (:value data-value))
+                 :else (decl/emit-classic! (str fn-name)
+                                           #(ansatz->clj @ansatz-env runtime-body [])))]
     ;; a nullary definition compiles to a plain value (Long, Boolean, …) that cannot carry
     ;; metadata; its equation-generation errors were already printed as warnings
     (if (instance? clojure.lang.IObj clj-fn)
@@ -3657,6 +3671,27 @@
                                      (tag-kernel-name (nth ~fns ~i) '~name '~sym)))
                           parsed)))))
 
+(def ^:private large-form-chars
+  "Above this printed size a macro argument is emitted as a string read at load time: a quoted
+   constant is built by bytecode in the class initializer, which the JVM caps at 64 KB
+   (\"Method code too large\")."
+  16384)
+
+(clojure.core/defn read-form-literal
+  "Read the form `large-form-literal` printed (the reader never evaluates)."
+  [& chunks]
+  (binding [*read-eval* false] (read-string (apply str chunks))))
+
+(clojure.core/defn- large-form-literal
+  "Code yielding the form `x`: a quote, or for a large form its printed text (metadata
+   included) as string constants of at most 16 K characters, read once when the code runs."
+  [x]
+  (let [text (binding [*print-meta* true *print-dup* false *print-length* nil *print-level* nil]
+               (pr-str x))]
+    (if (< (count text) large-form-chars)
+      (list 'quote x)
+      (list* `read-form-literal (map #(apply str %) (partition-all large-form-chars text))))))
+
 (defmacro defn
   "Define a verified function. Types are METADATA on the binders and the name — the binding vector
    stays a normal Clojure vector, so typing composes (add types without reshaping the form):
@@ -3705,6 +3740,11 @@
                                  "bodies are pure")
                             {:kind :clj/refused :reason :multi-form-body :form (cons body extra)
                              :hint "keep only the value form"})))
+        ;; a long explicit List.cons spine becomes Lean's balanced let tree here, before the
+        ;; body is quoted: a deeply nested quoted constant overflows the Clojure compiler
+        body (list-literal/shallow-spines body)
+        ;; a large body is emitted as text read at load time (64 KB class-initializer limit)
+        body-literal (large-form-literal body)
         partial? (:partial (meta fn-name))
         check? (:check (meta fn-name))
         ;; Surface mode: the name's :lean wins, else the namespace's :ansatz/lean
@@ -3720,17 +3760,17 @@
     (let [definition
           (cond
             partial?
-            `(def ~runtime-name (tag-kernel-name (define-partial '~nm '~params '~ret-type '~body) '~nm '~runtime-sym))
+            `(def ~runtime-name (tag-kernel-name (define-partial '~nm '~params '~ret-type ~body-literal) '~nm '~runtime-sym))
             (:termination-by opts)
-            `(def ~runtime-name (tag-kernel-name (define-verified-wf '~nm '~params '~ret-type '~body '~(:termination-by opts)) '~nm '~runtime-sym))
+            `(def ~runtime-name (tag-kernel-name (define-verified-wf '~nm '~params '~ret-type ~body-literal '~(:termination-by opts)) '~nm '~runtime-sym))
             :else
-            `(def ~runtime-name (tag-kernel-name (define-verified '~nm '~params '~ret-type '~body) '~nm '~runtime-sym)))]
+            `(def ~runtime-name (tag-kernel-name (define-verified '~nm '~params '~ret-type ~body-literal) '~nm '~runtime-sym)))]
       ;; Qualified Clojure callers can already resolve dotted vars. Preserve
       ;; that spelling as an alias; generated references use the escaped name.
       ;; The quoted source is recorded for ansatz.clj-check (the Clojure reading of the body);
       ;; ^:check on the name runs check-clojure! once the definition is in place.
       `(do (ingest/record-source! '~nm {:ns '~(ns-name *ns*) :params '~params :ret '~ret-type
-                                        :body '~body :raw-name '~nm})
+                                        :body ~body-literal :raw-name '~nm})
            ~@(let [definition (if (some? clj-surface)
                                 ;; false: a Lean-style body (Nat truncation, …), not Clojure
                                 `(binding [config/*clj-surface* ~clj-surface] ~definition)
@@ -3838,27 +3878,6 @@
    The replacement only fires when g is lowerable, so inherited compiler-internal targets are skipped."
   [eq-name params prop & tactics]
   `(define-csimp '~eq-name '~params '~prop '~(vec tactics)))
-
-(def ^:private large-form-chars
-  "Above this printed size a macro argument is emitted as a string read at load time: a quoted
-   constant is built by bytecode in the class initializer, which the JVM caps at 64 KB
-   (\"Method code too large\")."
-  16384)
-
-(clojure.core/defn read-form-literal
-  "Read the form `large-form-literal` printed (the reader never evaluates)."
-  [& chunks]
-  (binding [*read-eval* false] (read-string (apply str chunks))))
-
-(clojure.core/defn- large-form-literal
-  "Code yielding the form `x`: a quote, or for a large form its printed text (metadata
-   included) as string constants of at most 16 K characters, read once when the code runs."
-  [x]
-  (let [text (binding [*print-meta* true *print-dup* false *print-length* nil *print-level* nil]
-               (pr-str x))]
-    (if (< (count text) large-form-chars)
-      (list 'quote x)
-      (list* `read-form-literal (map #(apply str %) (partition-all large-form-chars text))))))
 
 ;; ── Unification hints (Lean's `unif_hint` command, Init/NotationExtra.lean) ───────────────────
 

@@ -33,6 +33,7 @@
             [ansatz.meta.match.matcher-info :as matcher-info]
             [ansatz.surface.match :as match]
             [ansatz.surface.ingest :as ingest]
+            [ansatz.surface.list-literal :as list-literal]
             [ansatz.surface.clj-obligations :as obligations]
             [ansatz.surface.diagnostics :as diagnostics]
             [ansatz.surface.pp :as pp])
@@ -222,7 +223,9 @@
   [est]
   (swap! (:meta-mctx est)
          (fn [mctx]
-           (reduce meta/instantiate-mvar-decl-mvars mctx (keys (:decls mctx))))))
+           ;; one memo per sync: the assignment is fixed while the declarations are rewritten
+           (let [memo (java.util.IdentityHashMap.)]
+             (reduce #(meta/instantiate-mvar-decl-mvars %1 %2 memo) mctx (keys (:decls mctx)))))))
 
 (defn- unsolved-mvars [est]
   (let [mctx @(:meta-mctx est)]
@@ -995,6 +998,10 @@
           val-expr (elab-term est val-sexpr)
           _ (when-not (unify! est (infer-with-mvars est val-expr) typ-expr)
               (elab-error! "let value type mismatch" {:binder binder-vec}))
+          ;; instantiated before it enters the local context, which every later
+          ;; unification zonks
+          val-expr (zonk est val-expr)
+          typ-expr (zonk est typ-expr)
           fvar-id (fresh-id! est)
           est' (-> est
                    (assoc-in [:scope nam] {:fvar-id fvar-id :type typ-expr})
@@ -2197,8 +2204,10 @@
                                                         (assoc :definition-body bform))
                                                 bform))
                                    (let [[nm vform] (first ps)
-                                         vexpr (elab-term est vform)
-                                         vtype (infer-with-mvars est vexpr)
+                                         ;; instantiated before it enters the local context,
+                                         ;; which every later unification zonks
+                                         vexpr (zonk est (elab-term est vform))
+                                         vtype (zonk est (infer-with-mvars est vexpr))
                                          fid (fresh-id! est)
                                          est' (-> est
                                                   (assoc-in [:scope nm] {:fvar-id fid :type vtype})
@@ -2302,8 +2311,27 @@
     ;; vector literal = List literal: [a b c] → (cons a (cons b (cons c nil))).
     ;; Generalizes the bare-nil = List.nil rule above; the element type is
     ;; inferred through List.cons as usual ([] elaborates as List.nil ?α).
+    ;; From 64 elements on, Lean's balanced let tree (Init/Data/List/Notation.lean).
       (vector? sexpr)
-      (elab-term est (reduce (fn [acc x] (list 'cons x acc)) nil (rseq sexpr)))
+      (let [;; a large literal as a definition body at a declared `List T` becomes Lean's
+            ;; balanced let tree at that type: each let value is solved (and instantiated)
+            ;; before it enters the local context, which every later unification zonks.
+            ;; Without a known element type the nested conses stay (an untyped let tree
+            ;; would carry unsolved numerals through every unification).
+            ret (when (and (= sexpr (:definition-body est))
+                           (>= (count sexpr) list-literal/split-threshold))
+                  (some->> (:definition-ret est) (zonk est)))
+            list-ty (when (and ret (not (.hasMVar ^Expr ret))
+                               (let [[h as] (e/get-app-fn-args ret)]
+                                 (and (e/const? h) (= "List" (name/->string (e/const-name h)))
+                                      (= 1 (count as)))))
+                      ret)]
+        (elab-term est (if list-ty
+                         (let [elem-ty (first (e/get-app-args list-ty))]
+                           (list-literal/literal sexpr nil
+                                                 (fn [x acc] (list 'List.cons elem-ty x acc))
+                                                 (fn [y v body] (list 'let [y list-ty v] body))))
+                         (reduce (fn [acc x] (list 'cons x acc)) nil (rseq sexpr)))))
 
       :else
       (elab-error! (str "Unsupported form: " (pr-str sexpr)) {:form sexpr}))))

@@ -55,6 +55,35 @@
                 (or (> (count fields) 2)
                     (and (= 2 (count fields)) (pos? (first fields)))))))))
 
+(clojure.core/defn constructor-rep
+  "How a value built by the constructor `ci` runs: the one decision `compile-constructor-app`
+   emits code for and `ansatz.codegen.value` builds values by.
+     {:kind :native-inductive :rep r}  native multi-constructor type (Option: nil / the value)
+     {:kind :native-structure :rep r}  runtime builtin or trivial structure (never a vector)
+     {:kind :map :fields fs}           a malli [:map …] record: an array-map
+     {:kind :record :ctor-sym s}       an a/structure: its defrecord constructor
+     {:kind :tagged}                   [cidx field …]
+     {:kind :enum}                     a field-less constructor: nil for index 0, else the index
+     {:kind :vector}                   [field …]
+   The codegen-registry seam is not consulted here; a registered lowering overrides this."
+  [env ^ConstantInfo ci]
+  (let [nf (.numFields ci)
+        parent (name/->string (.inductName ci))
+        structure (get @structure-registry parent)]
+    (cond
+      ;; Native multi-constructor representation (Option: nil / the value).
+      (native/native-inductive parent) {:kind :native-inductive :rep (native/native-inductive parent)}
+      ;; Native representation (String, UIntN, Char, Array, …): never a vector.
+      (native/native-structure env parent)
+      {:kind :native-structure :rep (native/native-structure env parent)}
+      (and structure (= nf (count (:fields structure))))
+      (if (:map? structure)
+        {:kind :map :fields (:fields structure)}
+        {:kind :record :ctor-sym (:ctor-sym structure)})
+      (tagged-inductive? env parent) {:kind :tagged}
+      (zero? nf) {:kind :enum}
+      :else {:kind :vector})))
+
 (clojure.core/defn- compile-constructor-app [env ^ConstantInfo ci ca]
   ;; Lean 4.33.1 ToLCNF.lean visitCtor/etaIfUnderApplied: expose missing
   ;; constructor parameters before building its value. This backend retains
@@ -65,23 +94,16 @@
         missing (vec (repeatedly (max 0 (- total (count ca))) #(gensym "ctor_")))
         args (into (vec ca) missing)
         fields (subvec args np total)
-        parent (name/->string (.inductName ci))
-        structure (get @structure-registry parent)
-        body (cond
-               ;; Native multi-constructor representation (Option: nil / the value).
-               (native/native-inductive parent)
-               ((:ctor (native/native-inductive parent)) (.cidx ci) fields)
-               ;; Native representation (String, UIntN, Char, Array, …): never a vector.
-               (native/native-structure env parent)
-               ((:ctor (native/native-structure env parent)) fields)
-               (and structure (= nf (count (:fields structure))))
-               (if (:map? structure)
-                 (apply list 'clojure.core/array-map
-                        (mapcat (fn [field value] [(keyword field) value]) (:fields structure) fields))
-                 (apply list (:ctor-sym structure) fields))
-               (tagged-inductive? env parent) (into [(.cidx ci)] fields)
-               (zero? nf) (when-not (zero? (.cidx ci)) (.cidx ci))
-               :else (vec fields))]
+        {:keys [kind rep] :as crep} (constructor-rep env ci)
+        body (case kind
+               :native-inductive ((:ctor rep) (.cidx ci) fields)
+               :native-structure ((:ctor rep) fields)
+               :map (apply list 'clojure.core/array-map
+                           (mapcat (fn [field value] [(keyword field) value]) (:fields crep) fields))
+               :record (apply list (:ctor-sym crep) fields)
+               :tagged (into [(.cidx ci)] fields)
+               :enum (when-not (zero? (.cidx ci)) (.cidx ci))
+               :vector (vec fields))]
     (reduce (fn [body param] (list 'fn [param] body)) body (rseq missing))))
 
 (declare ansatz->clj beta-apply runtime-instance-op standard-real-approx)
@@ -509,6 +531,12 @@
   [cn]
   (or (contains? builtin-app cn) (contains? builtin-value cn)
       (contains? @codegen-registry cn)))
+
+(clojure.core/defn lowered-constructor?
+  "Whether constructor `cn` compiles through a built-in or registered lowering instead of
+   `constructor-rep` (List.cons, Bool.true, a runtime's Prod.mk, …)."
+  [cn]
+  (native-extern? cn))
 
 (clojure.core/defn unhandled-extern?
   "Whether an externally implemented constant has neither a native lowering nor a Lean body

@@ -568,10 +568,12 @@
   [mctx expr]
   (let [cache (java.util.IdentityHashMap.)
         visiting (atom #{})]
-    (letfn [(go [expr]
+    (letfn [(go [^ansatz.kernel.Expr expr]
                 (or (.get cache expr)
                     (let [result
-                          (case (e/tag expr)
+                          (case (if (.hasMVar expr) (e/tag expr) :ground)
+                            ;; an mvar-free subterm (the O(1) flag) instantiates to itself
+                            :ground expr
                             :mvar (let [id (e/mvar-id expr)]
                                     (if-let [s (expr-assignment mctx id)]
                                       (do
@@ -884,33 +886,42 @@
 
 (defn instantiate-lctx-mvars
   "Instantiate assigned expression and level metavariables in every declaration
-   in an Ansatz local context."
-  [mctx lctx]
+   in an Ansatz local context. `memo` (an IdentityHashMap, optional) shares the work across
+   calls under the same assignment: metavariables declared in one scope share its
+   declarations, so syncing all of them zonks each declaration once."
+  ([mctx lctx] (instantiate-lctx-mvars mctx lctx nil))
+  ([mctx lctx ^java.util.IdentityHashMap memo]
   ;; A declaration whose type and value zonk to themselves (no assigned mvar in them, the
   ;; common case) is kept, so a sorted lctx is only rebuilt along the keys that changed.
-  (let [zonk-decl (fn [decl]
-                    (let [t (:type decl) v (:value decl)
-                          t' (when t (zonk-expr mctx t))
-                          v' (when v (zonk-expr mctx v))]
-                      (if (and (identical? t t') (identical? v v'))
-                        decl
-                        (cond-> decl t (assoc :type t') v (assoc :value v')))))]
-    (if (sorted? lctx)
-      (reduce-kv (fn [acc id decl]
-                   (let [decl' (zonk-decl decl)]
-                     (if (identical? decl decl') acc (assoc acc id decl'))))
-                 lctx lctx)
-      (reduce-kv (fn [acc id decl] (assoc acc id (zonk-decl decl))) (red/empty-lctx) lctx))))
+   (let [zonk-decl* (fn [decl]
+                      (let [t (:type decl) v (:value decl)
+                            t' (when t (zonk-expr mctx t))
+                            v' (when v (zonk-expr mctx v))]
+                        (if (and (identical? t t') (identical? v v'))
+                          decl
+                          (cond-> decl t (assoc :type t') v (assoc :value v')))))
+         zonk-decl (if memo
+                     (fn [decl]
+                       (or (.get memo decl)
+                           (let [d (zonk-decl* decl)] (.put memo decl d) d)))
+                     zonk-decl*)]
+     (if (sorted? lctx)
+       (reduce-kv (fn [acc id decl]
+                    (let [decl' (zonk-decl decl)]
+                      (if (identical? decl decl') acc (assoc acc id decl'))))
+                  lctx lctx)
+       (reduce-kv (fn [acc id decl] (assoc acc id (zonk-decl decl))) (red/empty-lctx) lctx)))))
 
 (defn instantiate-mvar-decl-mvars
   "Instantiate assigned mvars in a metavariable declaration's local context and
-   type, then store the updated declaration."
-  [mctx id]
-  (let [decl (expr-decl! mctx id)]
-    (assoc-in mctx [:decls id]
-              (-> decl
-                  (update :lctx #(instantiate-lctx-mvars mctx %))
-                  (update :type #(zonk-expr mctx %))))))
+   type, then store the updated declaration. `memo` as in `instantiate-lctx-mvars`."
+  ([mctx id] (instantiate-mvar-decl-mvars mctx id nil))
+  ([mctx id memo]
+   (let [decl (expr-decl! mctx id)]
+     (assoc-in mctx [:decls id]
+               (-> decl
+                   (update :lctx #(instantiate-lctx-mvars mctx % memo))
+                   (update :type #(zonk-expr mctx %)))))))
 
 (declare infer-type is-def-eq)
 
