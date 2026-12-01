@@ -67,7 +67,8 @@ jobs:
       - run:
           name: Test the EPL-1.0 CljCore module and build its release bytes
           command: ./bin/run-clj-core-checks
-          no_output_timeout: 10m
+          # the install and the first profile of the model-corpus gate print nothing for ~10 min on medium
+          no_output_timeout: 20m
       - run:
           name: Retain the exact checked CljCore release bytes
           command: |
