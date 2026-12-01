@@ -194,7 +194,12 @@
     ;; a lazy seq, a Cons cell, realized cells: CljM's seqs have no laziness or cells
     (CljCore.Kind.lazy) (CljM.V.vlseq true c)
     (CljCore.Kind.cons t) (CljM.V.vlseq true c)
-    (CljCore.Kind.realized) (CljM.V.vlseq true c)))
+    (CljCore.Kind.realized) (CljM.V.vlseq true c)
+    ;; S4b: a vector's ChunkedSeq is an insertion-ordered seq to CljM; a chunk (not a seq) is
+    ;; guarded by the evaluator before any CljM operation sees it
+    (CljCore.Kind.cseq k) (CljM.V.vlseq true c)
+    (CljCore.Kind.chunk) (CljM.V.vlseq true c)
+    (CljCore.Kind.svec) (CljM.V.vvec c)))
 
 ;; A map: CljM's vmap is an array map up to 8 entries and a hash map above; a hashed map of at
 ;; most 8 entries (e.g. after dissoc on a hash map) has no CljM counterpart.

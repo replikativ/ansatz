@@ -53,7 +53,14 @@
      (CljCore.Tm.setv g e) (CljCore.Tm.setv g (CljCore.subst j v e))
      (CljCore.Tm.binding_ ps b) (CljCore.Tm.binding_ (CljCore.substPs j v ps) (CljCore.subst j v b))
      (CljCore.Tm.bound fr b) (CljCore.Tm.bound (CljCore.substPs j v fr) (CljCore.subst j v b))
-     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.subst j v b))))
+     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.subst j v b))
+     (CljCore.Tm.lzy id) (CljCore.Tm.lzy id)
+     (CljCore.Tm.scons x tl) (CljCore.Tm.scons (CljCore.subst j v x) (CljCore.subst j v tl))
+     (CljCore.Tm.chunked xs tl) (CljCore.Tm.chunked (CljCore.substL j v xs) (CljCore.subst j v tl))
+     (CljCore.Tm.rng s e st) (CljCore.Tm.rng s e st)
+     (CljCore.Tm.rep n x) (CljCore.Tm.rep n (CljCore.subst j v x))
+     (CljCore.Tm.forcing id r b) (CljCore.Tm.forcing id r (CljCore.subst j v b))
+     (CljCore.Tm.red x) (CljCore.Tm.red (CljCore.subst j v x))))
  (a/defn CljCore.substAr [j :- Nat, v :- CljCore.Tm, s :- Nat, ar :- CljCore.Arity] CljCore.Arity
    (match ar
      (CljCore.Arity.mk n r b) (CljCore.Arity.mk n r (CljCore.subst (+ (+ s (+ n (CljCore.restN r))) j) v b))))
@@ -124,7 +131,14 @@
      (CljCore.Tm.setv g e) (CljCore.Tm.setv g (CljCore.lift c e))
      (CljCore.Tm.binding_ ps b) (CljCore.Tm.binding_ (CljCore.liftPs c ps) (CljCore.lift c b))
      (CljCore.Tm.bound fr b) (CljCore.Tm.bound (CljCore.liftPs c fr) (CljCore.lift c b))
-     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.lift c b))))
+     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.lift c b))
+     (CljCore.Tm.lzy id) (CljCore.Tm.lzy id)
+     (CljCore.Tm.scons x tl) (CljCore.Tm.scons (CljCore.lift c x) (CljCore.lift c tl))
+     (CljCore.Tm.chunked xs tl) (CljCore.Tm.chunked (CljCore.liftL c xs) (CljCore.lift c tl))
+     (CljCore.Tm.rng s e st) (CljCore.Tm.rng s e st)
+     (CljCore.Tm.rep n x) (CljCore.Tm.rep n (CljCore.lift c x))
+     (CljCore.Tm.forcing id r b) (CljCore.Tm.forcing id r (CljCore.lift c b))
+     (CljCore.Tm.red x) (CljCore.Tm.red (CljCore.lift c x))))
  (a/defn CljCore.liftAr [c :- Nat, s :- Nat, ar :- CljCore.Arity] CljCore.Arity
    (match ar (CljCore.Arity.mk n r b) (CljCore.Arity.mk n r (CljCore.lift (+ (+ s (+ n (CljCore.restN r))) c) b))))
  (a/defn CljCore.liftE [c :- Nat, e :- CljCore.Entry] CljCore.Entry
@@ -163,7 +177,8 @@
    (match p (Prod.mk g x) (Prod.mk (List Nat) CljCore.Tm g (CljCore.lift c x)))))
 
 ;; ---------------------------------------------------------------------------
-;; Values (§3.3): lit fnv grp vref cell; coll hmap ent exn when every part is a value.
+;; Values (§3.3): lit fnv grp vref cell; coll hmap ent exn when every part is a value. S4b
+;; (§10.2): lzy and rng; scons, chunked, rep and red when every part is a value.
 ;; The block covers only Tm, Entry, List Tm, List Entry of the inductive group.
 
 (a/mutual
@@ -178,6 +193,12 @@
      (CljCore.Tm.vref g) true
      (CljCore.Tm.cell id) true
      (CljCore.Tm.exn k m d c) (Bool.and (CljCore.isVal m) (Bool.and (CljCore.isVal d) (CljCore.isVal c)))
+     (CljCore.Tm.lzy id) true
+     (CljCore.Tm.scons x tl) (Bool.and (CljCore.isVal x) (CljCore.isVal tl))
+     (CljCore.Tm.chunked xs tl) (Bool.and (CljCore.isValL xs) (CljCore.isVal tl))
+     (CljCore.Tm.rng s e st) true
+     (CljCore.Tm.rep n x) (CljCore.isVal x)
+     (CljCore.Tm.red x) (CljCore.isVal x)
      _ false))
  (a/defn CljCore.isValE [e :- CljCore.Entry] Bool
    (match e (CljCore.Entry.mk k v) (Bool.and (CljCore.isVal k) (CljCore.isVal v))))
@@ -215,7 +236,14 @@
      (CljCore.Tm.setv g e) (CljCore.wsb m e)
      (CljCore.Tm.binding_ ps b) (Bool.and (CljCore.wsbPs m ps) (CljCore.wsb m b))
      (CljCore.Tm.bound fr b) (Bool.and (CljCore.wsbPs m fr) (CljCore.wsb m b))
-     (CljCore.Tm.quiet b) (CljCore.wsb m b)))
+     (CljCore.Tm.quiet b) (CljCore.wsb m b)
+     (CljCore.Tm.lzy id) true
+     (CljCore.Tm.scons x tl) (Bool.and (CljCore.wsb m x) (CljCore.wsb m tl))
+     (CljCore.Tm.chunked xs tl) (Bool.and (CljCore.wsbL m xs) (CljCore.wsb m tl))
+     (CljCore.Tm.rng s e st) true
+     (CljCore.Tm.rep n x) (CljCore.wsb m x)
+     (CljCore.Tm.forcing id r b) (CljCore.wsb m b)
+     (CljCore.Tm.red x) (CljCore.wsb m x)))
  (a/defn CljCore.wsbAr [m :- Nat, s :- Nat, ar :- CljCore.Arity] Bool
    (match ar (CljCore.Arity.mk n r b) (CljCore.wsb (+ (+ s (+ n (CljCore.restN r))) m) b)))
  (a/defn CljCore.wsbE [m :- Nat, e :- CljCore.Entry] Bool
@@ -245,7 +273,8 @@
 (a/defn CljCore.WS [m :- Nat, t :- CljCore.Tm] Prop (= Bool (CljCore.wsb m t) true))
 
 ;; ---------------------------------------------------------------------------
-;; Data (§3.3): values built only from lit, coll, hmap, ent and vref.
+;; Data (§3.3): values built only from lit, coll, hmap, ent and vref; S4b: rng, and rep of data
+;; (they hold no user code). lzy, scons, chunked and red are not data (they may reach state).
 
 (a/mutual
  (a/defn CljCore.isData [t :- CljCore.Tm] Bool
@@ -255,6 +284,8 @@
      (CljCore.Tm.hmap o es) (CljCore.isDataEs es)
      (CljCore.Tm.ent e) (CljCore.isDataE e)
      (CljCore.Tm.vref g) true
+     (CljCore.Tm.rng s e st) true
+     (CljCore.Tm.rep n x) (CljCore.isData x)
      _ false))
  (a/defn CljCore.isDataE [e :- CljCore.Entry] Bool
    (match e (CljCore.Entry.mk k v) (Bool.and (CljCore.isData k) (CljCore.isData v))))
@@ -293,7 +324,14 @@
      (CljCore.Tm.setv g e) (CljCore.Tm.setv g (CljCore.erase e))
      (CljCore.Tm.binding_ ps b) (CljCore.Tm.binding_ (CljCore.erasePs ps) (CljCore.erase b))
      (CljCore.Tm.bound fr b) (CljCore.Tm.bound (CljCore.erasePs fr) (CljCore.erase b))
-     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.erase b))))
+     (CljCore.Tm.quiet b) (CljCore.Tm.quiet (CljCore.erase b))
+     (CljCore.Tm.lzy id) (CljCore.Tm.lzy id)
+     (CljCore.Tm.scons x tl) (CljCore.Tm.scons (CljCore.erase x) (CljCore.erase tl))
+     (CljCore.Tm.chunked xs tl) (CljCore.Tm.chunked (CljCore.eraseL xs) (CljCore.erase tl))
+     (CljCore.Tm.rng s e st) (CljCore.Tm.rng s e st)
+     (CljCore.Tm.rep n x) (CljCore.Tm.rep n (CljCore.erase x))
+     (CljCore.Tm.forcing id r b) (CljCore.Tm.forcing id r (CljCore.erase b))
+     (CljCore.Tm.red x) (CljCore.Tm.red (CljCore.erase x))))
  (a/defn CljCore.eraseAr [ar :- CljCore.Arity] CljCore.Arity
    (match ar (CljCore.Arity.mk n r b) (CljCore.Arity.mk n r (CljCore.erase b))))
  (a/defn CljCore.eraseE [e :- CljCore.Entry] CljCore.Entry
@@ -398,7 +436,21 @@
                                    q (CljCore.stamp (Prod.fst p) b)]
                                (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.bound (Prod.snd p) (Prod.snd q))))
      (CljCore.Tm.quiet b) (let [p (CljCore.stamp a b)]
-                            (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.quiet (Prod.snd p))))))
+                            (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.quiet (Prod.snd p))))
+     (CljCore.Tm.lzy id) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.lzy id))
+     (CljCore.Tm.scons x tl) (let [p (CljCore.stamp a x)
+                                   q (CljCore.stamp (Prod.fst p) tl)]
+                               (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.scons (Prod.snd p) (Prod.snd q))))
+     (CljCore.Tm.chunked xs tl) (let [p (CljCore.stampL a xs)
+                                      q (CljCore.stamp (Prod.fst p) tl)]
+                                  (Prod.mk Nat CljCore.Tm (Prod.fst q) (CljCore.Tm.chunked (Prod.snd p) (Prod.snd q))))
+     (CljCore.Tm.rng s e st) (Prod.mk Nat CljCore.Tm a (CljCore.Tm.rng s e st))
+     (CljCore.Tm.rep n x) (let [p (CljCore.stamp a x)]
+                            (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.rep n (Prod.snd p))))
+     (CljCore.Tm.forcing id r b) (let [p (CljCore.stamp a b)]
+                                   (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.forcing id r (Prod.snd p))))
+     (CljCore.Tm.red x) (let [p (CljCore.stamp a x)]
+                          (Prod.mk Nat CljCore.Tm (Prod.fst p) (CljCore.Tm.red (Prod.snd p))))))
  (a/defn CljCore.stampE [a :- Nat, e :- CljCore.Entry] (Prod Nat CljCore.Entry)
    (match e (CljCore.Entry.mk k x)
           (let [p (CljCore.stamp a k)
@@ -462,8 +514,8 @@
 ;; `induction … using r (motive_2 := …)` (gap G3): a lemma over the block applies its recursor
 ;; `@CljCore.Tm.rec` with 12 motives (Tm, Arity, Entry, Catch, List Tm, List Entry,
 ;; List Arity, List (List Arity), List Catch, Option Tm, List (Prod (List Nat) Tm),
-;; Prod (List Nat) Tm) and closes the 41 minor premises. `True` motives stand for the types a
-;; function does not visit.
+;; Prod (List Nat) Tm) and closes the 48 minor premises (41 before S4b's seven constructors).
+;; `True` motives stand for the types a function does not visit.
 
 (a/theorem CljCore.substVar_lt [v :- CljCore.Tm, i :- Nat, j :- Nat, h :- (< i j)]
   (= CljCore.Tm (CljCore.substVar v i j) (CljCore.Tm.var i))

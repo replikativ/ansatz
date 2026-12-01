@@ -217,7 +217,7 @@
    {:exhausted true} | {:rejected msg}."
   [p form & {:keys [setup fuel] :or {fuel 2000000}}]
   (let [[o _] (cev/run-probe (session p) {:setup setup :form form} :fuel fuel)]
-    (cond (:result o) (try (binding [cev/*host* p] (cev/result-value (:result o)))
+    (cond (:result o) (try (binding [cev/*host* p] (cev/with-heap (:heap o) (cev/result-value (:result o))))
                            (catch clojure.lang.ExceptionInfo e
                              (if (:ansatz.clj-core.eval/unclaimable (ex-data e)) {:no-claim true} (throw e))))
           (:setup-failed o) {:setup-failed (:setup-failed o)}
@@ -276,7 +276,10 @@
    "CljCore.step" "CljCore.runC" "CljCore.run" "CljCore.loadForm" "CljCore.loadAll" "CljCore.primsJvm"
    "CljCore.primsJs" "CljCore.jvm112" "CljCore.bb" "CljCore.js" "CljCore.nbb"
    ;; S3
-   "CljCore.Allowed" "CljCore.hashSort" "CljCore.permOf" "CljCore.boundOut" "CljCore.quietOut" "CljCore.markDynAll"])
+   "CljCore.Allowed" "CljCore.hashSort" "CljCore.permOf" "CljCore.boundOut" "CljCore.quietOut" "CljCore.markDynAll"
+   ;; S4b
+   "CljCore.lzRes" "CljCore.hdSeq" "CljCore.hdFirst" "CljCore.hdRest" "CljCore.hdNext" "CljCore.spine"
+   "CljCore.forcingOut" "CljCore.lazyStep" "CljCore.applyPrimL" "CljCore.realizedQPrim" "CljCore.cellWrites"])
 
 (deftest clj-core-evaluator-is-kernel-checked
   (clj-core-eval!)
@@ -353,7 +356,7 @@
         (is (:rejected (tr f)) (pr-str f))))
     (testing "no claim where the model does not cover the form"
       (doseq [f '[(.toString 1) (String. "a") (atom-s2) (set! *warn-on-reflection* true)
-                  (for [x [1]] x) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
+                  (dotimes [i 1] i) (binding [*out* nil] 1) 1N (with-redefs [inc dec] 1) (set! (.-x 1) 2)]]
         (let [r (tr f)] (is (or (:no-claim r) (:rejected r)) (pr-str f)))))
     (testing "case (S4 stage 2): = against each constant; a duplicate constant is rejected"
       (is (:tm (tr '(case 1 1 :a))))
@@ -474,13 +477,58 @@
       (is (true? (:value (model :jvm112 '(apply (fn [a & r] (list? r)) '(1 2 3))))))
       (is (= :npe (:value (model :jvm112 '(try (throw nil) (catch NullPointerException e :npe))))))
       (is (:no-claim (model :jvm112 '(vec (keys [[1 2]]))))))
-    (testing "quiet: the eager result of a lazy function does not claim its state changes or late reads"
-      (is (:no-claim (model :jvm112 '(let [a (atom 0) s (map (fn [x] (swap! a inc) x) [1 2])] [(vec s) @a]))))
-      (is (:no-claim (model :jvm112 '(let [s (binding [*s3d* 2] (map (fn [_] *s3d*) [1 2]))] (vec s)) :setup setup)))
+    (testing "S4b: a lazy seq is realized at its demand site, where its effects and reads are claims"
+      (is (= [[1 2] 2] (:value (model :jvm112 '(let [a (atom 0) s (map (fn [x] (swap! a inc) x) [1 2])] [(vec s) @a])))))
+      (is (= [1 1] (:value (model :jvm112 '(let [s (binding [*s3d* 2] (map (fn [_] *s3d*) [1 2]))] (vec s)) :setup setup)))
+          "the binding is the demand site's (the classic escape)")
       (is (= [2 3 4] (:value (model :jvm112 '(vec (map inc [1 2 3])))))))
     (testing "js profiles: set! at the root sets it, a non-dynamic var can be bound"
       (is (= 5 (:value (model :js '(do (set! *s3j* 5) *s3j*) :setup '[(def ^:dynamic *s3j* 1)]))))
       (is (= 2 (:value (model :js '(binding [s3j-static 2] s3j-static) :setup '[(def s3j-static 1)])))))))
+
+;; ── CljCore S4b: laziness (doc/clj-core-design.md §10) ──────────────────────────────────────
+;; The model's claim on each form against this JVM's Clojure 1.12 (the effects counted with an
+;; atom, read after the demand), and claims it must make: forcing at the demand site, chunking,
+;; infinite sources, the memo states.
+
+(def ^:private s4b-forms
+  '[(let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2 3))] (first s) @c)
+    (let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2 3))] (next s) @c)
+    (let [c (atom 0) s (map (fn [x] (swap! c inc) x) (range 100))] (first s) @c)
+    (let [c (atom 0) s (map (fn [x] (swap! c inc) x) (vec (range 40)))] (nth s 33) @c)
+    (let [c (atom 0) s (filter (fn [x] (swap! c inc) (> x 40)) (range 100))] (first s) @c)
+    (let [c (atom 0) s (for [x (range 100) :when (do (swap! c inc) (odd? x))] x)] (first s) @c)
+    (let [c (atom 0)] (doseq [x (range 40) :while (< x 3)] (swap! c inc)) @c)
+    (let [c (atom 0) s (iterate (fn [x] (swap! c inc) (inc x)) 0)] [(nth s 5) (nth s 3) @c])
+    (let [c (atom 0) s (lazy-seq (swap! c inc) [1 2])] (seq s) (first s) (count s) @c)
+    (let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2 3 4))] [(apply (fn [a & r] a) s) @c])
+    (let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2 3))] [(= s [9 9 9]) @c])
+    (let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2 3 4))] [(reduce (fn [a x] (if (= x 2) (reduced a) (+ a x))) 0 s) @c])
+    (try (doall (map (fn [x] (throw (ex-info "f" {:x x}))) [1])) (catch Exception e (ex-data e)))
+    (let [s (try (map (fn [x] (throw (ex-info "c" {}))) (list 1)) (catch Exception _ :caught))] (try (first s) (catch Exception _ :later)))
+    (take 5 (range)) (take 3 (drop 10 (iterate inc 0))) (take 5 (cycle [1 2 3])) (take 2 (repeat :x))
+    (letfn [(fib [a b] (lazy-seq (cons a (fib b (+ a b)))))] (nth (fib 0 1) 50))
+    (partition 2 1 [1 2 3]) (partition-all 2 [1 2 3]) (partition-by odd? [1 3 2 4 5]) (distinct [1 2 1 3])
+    (interpose :s [1 2 3]) (interleave [1 2] [:a :b :c]) (mapcat (fn [x] [x x]) [1 2]) (keep-indexed (fn [i x] (when (odd? i) x)) [:a :b :c])
+    (drop-last 2 [1 2 3 4]) (take-nth 2 (range 7)) (drop-while odd? [1 3 4 5]) (take-while odd? [1 3 4 5])
+    [(realized? (lazy-seq [1])) (let [s (lazy-seq [1])] (seq s) (realized? s)) (realized? (iterate inc 0))]
+    [(chunked-seq? (seq [1 2])) (chunked-seq? (range 3)) (chunked-seq? (seq (subvec [1 2 3] 1)))]])
+
+(deftest clj-core-s4b-laziness-agrees-with-clojure-1-12
+  (clj-core-eval!)
+  (doseq [f s4b-forms]
+    (let [m (model :jvm112 f) h (host f)]
+      (is (contains? m :value) (str "the model claims " (pr-str f) ": " (pr-str m)))
+      (when (contains? m :value)
+        (is (same-claim? (:value m) (:value h)) (str (pr-str f) "\n  model " (pr-str m) "\n  host " (pr-str h))))))
+  (testing "an infinite result is observed up to 1000 items, as the harness does"
+    (is (= 1001 (count (:value (model :jvm112 '(map inc (range))))))))
+  (testing "js profiles: a small vector's seq is not chunked; conj does not force a LazySeq"
+    (is (= 1 (:value (model :js '(let [c (atom 0) s (map (fn [x] (swap! c inc) x) [1 2 3])] (first s) @c)))))
+    (is (= 0 (:value (model :js '(let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2))] (conj s 0) @c)))))
+    (is (= 1 (:value (model :jvm112 '(let [c (atom 0) s (map (fn [x] (swap! c inc) x) (list 1 2))] (conj s 0) @c))))))
+  (testing "no claim: re-demand after a throw (D17)"
+    (is (:no-claim (model :jvm112 '(let [s (lazy-seq (throw (ex-info "x" {})))] (try (seq s) (catch Exception _ nil)) (seq s)))))))
 
 (deftest clj-core-term-prims-agree-with-cljm
   ;; prims.edn re-implements some primitives on terms (vectors, lists, seqs: they must also see

@@ -70,11 +70,15 @@
    semantics). Checked every 1024 moves."
   nil)
 
+(def ^:private value-ctors
+  "Constructor indices of value terms among those from 9 on (S4b: lzy scons chunked rng rep red)."
+  #{23 24 25 26 27 29})
+
 (defn context-depth>
   "Does term t (runtime representation) nest more than `limit` control terms (constructor index
-   9 and above: var app let_ if_ … quiet) on some path? Values (literals, collections, closures)
-   are not entered, except the items of a collection of at most 8 (a literal with computed
-   parts)."
+   9 and above: var app let_ if_ … quiet, and S4b's forcing frame) on some path? Values
+   (literals, collections, closures, S4b's lazy sequence values) are not entered, except the items
+   of a collection of at most 8 (a literal with computed parts)."
   [t limit]
   (loop [stack (list [t 0])]
     (if-let [[[x d] & more] (seq stack)]
@@ -84,7 +88,7 @@
         (let [i (nth x 0 nil)]
           (cond
             (not (integer? i)) (recur more)
-            (>= i 9) (recur (into more (map (fn [f] [f (inc d)])) (subvec x 1)))
+            (and (>= i 9) (not (value-ctors i))) (recur (into more (map (fn [f] [f (inc d)])) (subvec x 1)))
             (and (= i 1) (<= (count (nth x 2)) 8)) (recur (into more (map (fn [y] [y d]) (nth x 2))))
             :else (recur more)))
         (map? x) (recur (into more (map (fn [y] [y d]) (vals x))))
@@ -193,15 +197,16 @@
     [form]))
 
 (defn eval-top
-  "Load one top-level form on session s: [outcome s'], outcome {:result r} (the runtime Result)
-   or the front end's {:rejected …} / {:no-claim …}."
+  "Load one top-level form on session s: [outcome s'], outcome {:result r :heap h} (the runtime
+   Result, and the heap after it, through which a lazy sequence in it is read: `decode`) or the
+   front end's {:rejected …} / {:no-claim …}."
   [s form & {:keys [fuel] :or {fuel default-fuel}}]
   (reduce (fn [[o s] f]
             (if (and o (not (and (:result o) (= 0 (nth (:result o) 0)))))
               (reduced [o s])
               (let [r (translate s f)]
                 (if-let [t (:tm r)]
-                  (let [[res s2] (load-tm s (:defs r) (:dyns r) t fuel)] [{:result res} s2])
+                  (let [[res s2] (load-tm s (:defs r) (:dyns r) t fuel)] [{:result res :heap (nth (:config s2) 2)} s2])
                   (do
                     ;; the host may still define names in it: later references are no claim
                     (when-let [sh (and (:no-claim r) (get-in s [:env :shadowed]))]
@@ -211,8 +216,10 @@
 
 (defn run-probe
   "A probe as the eval runner of tools/clj-hosts runs it: the :setup forms at top level, then
-   (fn [] FORM) is analyzed and called. [outcome s'], outcome {:result r} | {:rejected …} |
-   {:no-claim …} | {:setup-failed outcome}."
+   (fn [] FORM) is analyzed and called, and its value observed as clj-hosts.norm realizes it
+   (the prelude's `observe`, doc/clj-core-design.md §10.5: after the call, outside its try).
+   [outcome s'], outcome {:result r :heap h} | {:rejected …} | {:no-claim …} |
+   {:setup-failed outcome}."
   [s {:keys [setup form]} & {:keys [fuel] :or {fuel default-fuel}}]
   (let [[so s] (reduce (fn [[_ s] f]
                          (let [[o s2] (eval-top s f :fuel fuel)]
@@ -222,7 +229,7 @@
                        [nil s] setup)]
     (if so
       [so s]
-      (eval-top s (list (list 'fn [] form)) :fuel fuel))))
+      (eval-top s (front/observe-form (list (list 'fn [] form))) :fuel fuel))))
 
 ;; ── Values back to Clojure ──────────────────────────────────────────────────────────────────
 
@@ -257,7 +264,98 @@
    the js hosts (cljs's Cons is an IList), a seq on the JVM."
   :jvm112)
 
+(def ^:dynamic *heap*
+  "The lazy objects `decode` reads a lazy sequence through: {id HObj} (`heap-objects`), nil for
+   none."
+  nil)
+
+(defn heap-objects
+  "{id HObj} of a runtime Heap (a log: an id's first obj entry is its current state)."
+  [h]
+  (loop [h h acc (transient {})]
+    (case (long (nth h 0))
+      0 (persistent! acc)
+      1 (recur (nth h 4) acc)
+      2 (let [id (nth h 1)] (recur (nth h 3) (if (contains? acc id) acc (assoc! acc id (nth h 2))))))))
+
+(defmacro with-heap
+  "Evaluate body with `decode` reading lazy sequences through runtime heap h."
+  [h & body]
+  `(binding [*heap* (some-> ~h heap-objects)] ~@body))
+
 (defn- js-host? [] (contains? #{:js :nbb} *host*))
+
+(def ^:private max-seq
+  "The items of a seq the observation realizes beyond the 1000 it normalizes (clj-hosts.norm)."
+  1001)
+
+(defn- obj-done
+  "The done value of heap object id's state, else unclaimable (not realized: the observation
+   did not reach it)."
+  [id]
+  (let [o (or (get *heap* id) (unclaimable :lazy-object-missing))
+        st (case (long (nth o 0)) 0 (nth o 1) 1 (nth o 2) 2 (nth o 2))]
+    (if (= 3 (long (nth st 0))) (nth st 1) (unclaimable :unrealized-lazy-object))))
+
+(declare decode)
+
+(defn seq-items
+  "The item terms of a seq value t (S4b: read through the heap), at most `limit` (nil: all), as
+   a vector; unclaimable where a cell before the limit is not realized."
+  [t limit]
+  (loop [t t acc (transient [])]
+    (let [n (count acc)]
+      (if (and limit (>= n limit))
+        (persistent! acc)
+        (case (long (nth t 0))
+          0 (if (= 0 (long (nth (nth t 1) 0))) (persistent! acc) (unclaimable :seq-of-a-scalar))
+          1 (let [items (vec (nth t 2))]
+              (if (and (sequential? (nth t 1)) (= 8 (nth (nth t 1) 0)))
+                (unclaimable :chunk)
+                (persistent! (reduce conj! acc (if limit (take (- limit n) items) items)))))
+          23 (let [id (nth t 1) o (or (get *heap* id) (unclaimable :lazy-object-missing))]
+               (case (long (nth o 0))
+                 0 (recur (obj-done id) acc)
+                 ;; an Iterate node: its seed, then its next node
+                 1 (let [v (obj-done id)
+                         nxt (nth o 3)]
+                     (if (nil? nxt)
+                       (if (and limit (>= (inc n) limit)) (persistent! (conj! acc v)) (unclaimable :unrealized-iterate))
+                       (recur [23 nxt] (conj! acc v))))
+                 ;; a Cycle node: the first item of its current seq, then its next node
+                 2 (let [c (obj-done id)
+                         v (first (seq-items c 1))
+                         nxt (nth o 3)]
+                     (if (nil? nxt)
+                       (if (and limit (>= (inc n) limit)) (persistent! (conj! acc v)) (unclaimable :unrealized-cycle))
+                       (recur [23 nxt] (conj! acc v))))))
+          24 (recur (nth t 2) (conj! acc (nth t 1)))
+          25 (recur (nth t 2) (reduce conj! acc (nth t 1)))
+          26 (let [[_ start end step] t
+                   start (long start) step (long step)
+                   in? (fn [x] (if (nil? end) true (if (pos? step) (< x (long end)) (> x (long end)))))
+                   k (if limit (- limit n) Long/MAX_VALUE)]
+               (if (and (nil? end) (nil? limit))
+                 (unclaimable :unbounded-range)
+                 (persistent! (reduce conj! acc (map (fn [x] [0 [2 x]]) (take k (take-while in? (iterate #(+ % step) start))))))))
+          27 (let [[_ c x] t]
+               (if (and (nil? c) (nil? limit))
+                 (unclaimable :unbounded-repeat)
+                 (persistent! (reduce conj! acc (repeat (if limit (min (- limit n) (or c Long/MAX_VALUE)) c) x)))))
+          (unclaimable (str "a seq value of constructor " (nth t 0))))))))
+
+(defn- decode-seq
+  "A lazy sequence value as the observation leaves it: a seq of its first 1000 items decoded and,
+   when it has more, one more element (never normalized: clj-hosts.norm cuts at 1000); a Cons
+   cell on the js hosts is a list (IList), all of whose items the observation realized."
+  [t]
+  (if (and (js-host?) (= 24 (long (nth t 0))))
+    (apply list (map decode (seq-items t nil)))
+    (let [items (seq-items t max-seq)
+          xs (mapv decode (take (dec max-seq) items))]
+      (if (> (count items) (dec max-seq))
+        (concat xs [::more])
+        (or (seq xs) (lazy-seq nil))))))
 
 (defn decode
   "The Clojure value a value term denotes, on the profile `*host*`: lists, vectors, seqs (a
@@ -279,12 +377,18 @@
           3 (set xs)
           4 (a-seq)
           5 (if (js-host?) (apply list xs) (a-seq))
-          6 (unclaimable :realized-lazy-seq)))
+          6 (unclaimable :realized-lazy-seq)
+          7 (a-seq)
+          8 (unclaimable :chunk)
+          9 xs))
     2 (let [[_ _ es] t] (into {} (map (fn [e] [(decode (:k e)) (decode (:v e))])) es))
     3 (let [e (nth t 1)] (clojure.lang.MapEntry. (decode (:k e)) (decode (:v e))))
     4 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) 0]})
     5 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) (inc (nth t 3))]})
     6 (var-value (nth t 1))
+    ;; S4b: a lazy sequence (a LazySeq, an Iterate or Cycle node, a Cons cell over a lazy rest, a
+    ;; ChunkedCons, a range, a repeat) through the heap
+    (23 24 25 26 27) (decode-seq t)
     (unclaimable (str "a value term of constructor " (nth t 0)))))
 
 (defn thrown-object
@@ -299,7 +403,8 @@
     (decode x)))
 
 (defn result-value
-  "A Result as {:value v} | {:thrown obj} | {:no-claim true} | {:exhausted true}."
+  "A Result as {:value v} | {:thrown obj} | {:no-claim true} | {:exhausted true}; a lazy
+   sequence in it is read through `*heap*` (with-heap)."
   [r]
   (case (long (nth r 0))
     0 {:value (decode (nth r 1))}

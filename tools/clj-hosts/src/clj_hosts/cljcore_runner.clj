@@ -91,10 +91,11 @@
                           (if (or (:throws (:claim so)) (:rejected (:claim so)))
                             {:claim {:rejected true} :detail (:detail so) :setup-failed true}
                             so))
+      ;; a lazy sequence in the result is read through the heap after the run (S4b)
       (:result o) (let [r (:result o)]
                     (case (long (nth r 0))
-                      0 (norm/value-outcome (ev/decode (nth r 1)))
-                      1 (norm/thrown-outcome (ev/thrown-object (nth r 1)) :call)
+                      0 (norm/value-outcome (ev/with-heap (:heap o) (ev/decode (nth r 1))))
+                      1 (norm/thrown-outcome (ev/with-heap (:heap o) (ev/thrown-object (nth r 1))) :call)
                       2 (no-claim "the model makes no claim")
                       3 (no-claim "the budget was exhausted"))))
     (catch clojure.lang.ExceptionInfo e
@@ -338,7 +339,7 @@
 
 (defn run-profile! [profile files]
   (run-corpus profile files norm/emit!)
-  (norm/emit! {:done true :host (str "model-" profile) :version {:clojure (clojure-version) :cljcore "S4"}}))
+  (norm/emit! {:done true :host (str "model-" profile) :version {:clojure (clojure-version) :cljcore "S4b"}}))
 
 (defn -main [& args]
   (let [[profiles [_ & files]] (split-with #(not= "--" %) args)]
