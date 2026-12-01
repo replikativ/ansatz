@@ -94,13 +94,43 @@
           (io/copy f dst))
         (.getName f)))))
 
+(defn- keying-env
+  "The store's environment as a session sees it when it queries a persisted key: the derived
+   `:attrs` tuples installed (reducibility statuses decide what a discrimination tree unfolds —
+   a reducible projection function such as `Subtype.val` is keyed as a projection), or marked
+   `:reducibility-legacy` when the store has none (core/prepare-proof-session does the same).
+   Keys computed in a bare env differ from the session's query keys and miss."
+  [sm branch & load-opts]
+  (let [env (apply storage/load-env sm branch load-opts)
+        tuples (storage/read-derived (:store sm) branch :attrs)]
+    (if (seq tuples)
+      (first (attrs/import-attr-tuples env tuples {:present? (constantly true)}))
+      (env/with-extension env :reducibility-legacy true))))
+
 (defn- annotated-instances
   "Lean's registry with each instance's discrimination-tree keys and synthesis order computed
-   from the store's environment (ansatz.tactic.instance-index/annotate-registry), so a session
-   selects candidates without loading their declarations."
+   from the store's environment as a session sees it (keying-env;
+   ansatz.tactic.instance-index/annotate-registry), so a session selects candidates without
+   loading their declarations."
   [sm branch idx parallelism]
-  (let [env (storage/load-env sm branch :value-policy :defs-only)]
-    (instance-index/annotate-registry env idx :parallelism parallelism)))
+  (instance-index/annotate-registry (keying-env sm branch :value-policy :defs-only) idx
+                                    :parallelism parallelism))
+
+(defn- simp-index-pass!
+  "Key every forward post @[simp] lemma of `simp-names` in the store's environment as a session
+   sees it (keying-env) and persist `:simp-keys` and the trie over them. Returns the entries."
+  [sm kstore branch by-rendering-resolver by-rendering simp-names parallelism]
+  ;; resolve-ci-shell asks keep-value? with the declaration's kernel Name, not a string:
+  ;; with the string set no body was kept, so rfl lemmas lost their rfl flag
+  (let [keep-simp-value? (into #{} (keep by-rendering) simp-names)
+        simp-env (keying-env sm branch :value-policy :defs-only :keep-value? keep-simp-value?)
+        simp-entries (parallel-keying (vec (sort simp-names)) parallelism
+                                      #(by-rendering-resolver :value-policy :defs-only
+                                                              :keep-value? keep-simp-value?)
+                                      (fn [resolve-fn names] (si/lemma-keys names simp-env resolve-fn)))]
+    (storage/write-derived! kstore branch :simp-keys (si/key-entries-artifact simp-entries))
+    (storage/write-derived! kstore branch :simp-trie (si/build-simp-trie (si/key-entries-artifact simp-entries)))
+    simp-entries))
 
 (defn import!
   "Import the Lean export at `:ndjson` into the store at `store-path` (created; refuses a
@@ -190,16 +220,7 @@
             _ (log! lw "  recall keys:" (count recall-entries) "in" (elapsed-s t-recall) "s")
             ;; 6. simp keys + the trie over them (lemma rfl-flags read the PROOF: keep values)
             t-simp (System/nanoTime)
-            ;; resolve-ci-shell asks keep-value? with the declaration's kernel Name, not a string:
-            ;; with the string set no body was kept, so rfl lemmas lost their rfl flag
-            keep-simp-value? (into #{} (keep by-rendering) simp-names)
-            simp-env (storage/load-env sm branch :value-policy :defs-only :keep-value? keep-simp-value?)
-            simp-entries (parallel-keying (vec (sort simp-names)) parallelism
-                                          #(by-rendering-resolver :value-policy :defs-only
-                                                                  :keep-value? keep-simp-value?)
-                                          (fn [resolve-fn names] (si/lemma-keys names simp-env resolve-fn)))
-            _ (storage/write-derived! kstore branch :simp-keys (si/key-entries-artifact simp-entries))
-            _ (storage/write-derived! kstore branch :simp-trie (si/build-simp-trie (si/key-entries-artifact simp-entries)))
+            simp-entries (simp-index-pass! sm kstore branch by-rendering-resolver by-rendering simp-names parallelism)
             _ (log! lw "  simp keys:" (count simp-entries) "for" (count simp-names) "lemmas in" (elapsed-s t-simp) "s")
             ;; 7. facts: kind/universes/binders/head + MENTIONS (statement) + DEPENDS-ON (value),
             ;;    by a raw walk of the expression records — no Expr objects (ansatz.export.facts);
@@ -277,6 +298,20 @@
     (storage/write-derived! (:store sm) branch :instances idx)
     (copy-input! tsv (io/file store-path "inputs"))
     (count idx)))
+
+(defn rebuild-simp-index!
+  "Recompute an existing store's derived `:simp-keys` and `:simp-trie` from its own `:attrs`
+   tuples, keyed as a session queries them (keying-env). Leaves the blobs alone. Returns the
+   entry count."
+  [store-path & {:keys [branch parallelism] :or {branch "main" parallelism 2}}]
+  (store/check-format! store-path)
+  (let [sm (storage/open-store store-path {:sync-blob? false})
+        {:keys [by-rendering]} (storage/rendering-index (storage/load-decl-order-names sm branch))
+        resolver (fn [& opts]
+                   (let [r (apply storage/branch-resolver sm branch opts)]
+                     (fn [s] (some-> (get by-rendering s) r))))
+        simp-names (attrs/forward-simp-names (storage/read-derived (:store sm) branch :attrs))]
+    (count (simp-index-pass! sm (:store sm) branch resolver by-rendering simp-names parallelism))))
 
 (defn rebuild-catalogue!
   "Recompute the FACTS (ansatz.export.facts) and the catalogue of an existing format-1 store,

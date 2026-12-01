@@ -85,6 +85,15 @@
       (is (pos? (count @a/ansatz-instance-index)))
       (is (some? (:store-path ((requiring-resolve 'ansatz.simp-index/index-source) (a/env))))
           "the env carries its simp-index source"))
+    (testing "persisted instance keys are the keys a session computes (the attrs are installed
+              when the importer keys: a reducible def such as DecidableEq unfolds in both)"
+      (let [kstore (:store (:store-map @state/ansatz-store))
+            persisted (storage/read-derived kstore "init" :instances)
+            session ((requiring-resolve 'ansatz.tactic.instance-index/annotate-registry) (a/env) persisted)
+            keys-of (fn [idx] (into {} (for [[cls es] idx, en es] [[(str cls) (str (:name en))] (:keys en)])))
+            diff (let [p (keys-of persisted) q (keys-of session)] (remove #(= (p %) (q %)) (keys p)))]
+        (is (pos? (count persisted)))
+        (is (empty? diff) (str (count diff) " instances keyed differently, e.g. " (pr-str (take 3 diff))))))
     (testing "the catalogue consumes the actual persisted versioned simp artifact"
       (let [kstore (:store (:store-map @state/ansatz-store))
             artifact (storage/read-derived kstore "init" :simp-keys)

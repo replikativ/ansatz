@@ -18,7 +18,10 @@
 # Usage:
 #   ./scripts/setup-mathlib.sh [STORE_DIR]
 #   MATHLIB_TAG=v4.34.0 ./scripts/setup-mathlib.sh      # build a different release
-#   IMPORT_HEAP=6g ./scripts/setup-mathlib.sh           # importer heap (default 8g)
+#   IMPORT_HEAP=10g ./scripts/setup-mathlib.sh          # importer heap (default 8g)
+#     Measured on Mathlib v4.36.0 (GC log): about 1.5 GB live through parsing and keying, but
+#     the recall/facts keying peaks near 7 GB and the Datahike catalogue holds up to 7.7 GB
+#     after GC; the process peaks at 9.4 GB resident. Below 8g the import fails late.
 #
 # Default STORE_DIR: the durable ansatz.store data-root (XDG); /var/tmp erodes (systemd-tmpfiles)
 #
