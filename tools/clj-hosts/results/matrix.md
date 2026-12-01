@@ -127,7 +127,7 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | `:dyn/with-redefs` | `[(with-redefs [probe-static 9] probe-static) probe-static]` | common | `[9 1]` | = | = | = | = |
 | `:dyn/late-binding-1` | `(probe-caller)` | common | `1` | = | = | = | = |
 | `:dyn/late-binding-2` | `(probe-caller)` | common | `2` | = | = | = | = |
-| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x6429cbaa "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
+| `:dyn/unbound-var` (pred. none) | `probe-unbound` | host-dependent (evaluator-js) | `#object[clojure.lang.Var$Unbound 0x10bb613e "Unbound: #'clj-hosts.scratch/probe-unbound"]` | = | = | `nil` | `#object[Ks Unbound: #'clj-hosts.scratch/probe-unbound]` |
 | `:dyn/bound-fn` (pred. H) | `(let [f (binding [*probe-dyn* 2] (bound-fn [] *probe-dyn*))] (f))` | host-dependent (evaluator-js) | `2` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `2` |
 | `:dyn/var-meta-dynamic` | `(boolean (:dynamic (meta (var *probe-dyn*))))` | common | `true` | = | = | = | = |
 | `:dyn/defonce` | `probe-once` | common | `1` | = | = | = | = |
@@ -191,9 +191,9 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 |---|---|---|---|---|---|---|---|
 | `:ev/fixed-preferred` | `(let [f (fn ([x] [:fixed x]) ([x & r] [:var x r]))] [(f 1) (f 1 2)])` | common | `[[:fixed 1] [:var 1 (2)]]` | = | = | = | = |
 | `:ev/variadic-zero-fixed` | `(let [f (fn ([] :none) ([& r] [:var r]))] [(f) (f 1)])` | common | `[:none [:var (1)]]` | = | = | = | = |
-| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x3a54b93f "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/fixed-above-variadic` | `(fn ([x y] 1) ([x & r] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x6fc39aac "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/two-variadic` | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | host-dependent (library) | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
-| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x55e94444 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/same-arity` | `(fn ([x] 1) ([y] 2))` | host-dependent (evaluator-jvm) | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x43926bd6 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/apply-0` | `(apply + [])` | common | `0` | = | = | = | = |
 | `:ev/apply-1` | `(apply + 1 [])` | common | `1` | = | = | = | = |
 | `:ev/apply-many` | `(apply + 1 2 [3 4])` | common | `10` | = | = | = | = |
@@ -835,6 +835,62 @@ sets). Class: `common`, `host-dependent` (with which implementations it separate
 | probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
 |---|---|---|---|---|---|---|---|
 | `:lzc/two-futures-force-once` | `#?(:clj (let [c (atom 0) s (lazy-seq (swap! c inc) (Thread/sleep 50) [1]) f1 (future (doal…` | host-dependent (library) | `[(1) (1) 1]` | = | = | `:no-threads` | = |
+
+## D26: transients — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:trn/conj-chain` | `(persistent! (conj! (conj! (conj! (transient []) 1) 2) 3))` | common | `[1 2 3]` | = | = | = | = |
+| `:trn/reduce-conj` | `(persistent! (reduce conj! (transient []) (range 40)))` | common | `[0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39…` | = | = | = | = |
+| `:trn/assoc-kvs` | `(persistent! (assoc! (transient {}) :a 1 :b 2 :c 3))` | common | `{:a 1, :b 2, :c 3}` | = | = | = | = |
+| `:trn/assoc-vector` | `(persistent! (assoc! (transient [1 2 3]) 1 :x 3 :y))` | common | `[1 :x 3 :y]` | = | = | = | = |
+| `:trn/assoc-grow` | `(let [m (persistent! (reduce (fn [t i] (assoc! t i (* i i))) (transient {}) (range 20)))] …` | common | `[20 49 361]` | = | = | = | = |
+| `:trn/dissoc` | `(persistent! (dissoc! (transient {:a 1 :b 2 :c 3}) :a :c))` | common | `{:b 2}` | = | = | = | = |
+| `:trn/disj` | `(persistent! (disj! (transient #{1 2 3}) 1 3))` | common | `#{2}` | = | = | = | = |
+| `:trn/pop` | `[(persistent! (pop! (transient [1 2 3]))) (persistent! (pop! (pop! (transient [1 2]))))]` | common | `[[1 2] []]` | = | = | = | = |
+| `:trn/pop-empty` (pred. H) | `(pop! (transient []))` | common | `throws IllegalStateException: Can't pop empty vector` | = | = | = | = |
+| `:trn/conj-arities` | `[(persistent! (conj!)) (let [t (transient [1])] (identical? t (conj! t)))]` | common | `[[] true]` | = | = | = | = |
+| `:trn/set-conj` | `(persistent! (conj! (conj! (transient #{}) 1) 1))` | common | `#{1}` | = | = | = | = |
+| `:trn/map-conj-entry` | `(persistent! (conj! (transient {}) [:a 1]))` | common | `{:a 1}` | = | = | = | = |
+| `:trn/persistent-twice` | `(let [t (transient [])] (persistent! t) (persistent! t))` | common | `throws IllegalAccessError: Transient used after persistent! call` | = | = | = | = |
+| `:trn/after-persistent-assoc` | `(let [t (transient {})] (persistent! t) (assoc! t :a 1))` | common | `throws IllegalAccessError: Transient used after persistent! call` | = | = | = | = |
+| `:trn/after-persistent-caught` | `(let [t (transient [])] (persistent! t) (try (conj! t 1) (catch #?(:clj Exception :cljs js…` | host-dependent (library) | `:error` | = | = | `:exception` | = |
+| `:trn/stale-vector` (pred. H) | `(let [t (transient [])] (conj! t 1) (count (persistent! t)))` | common | `1` | = | = | = | = |
+| `:trn/stale-map` (pred. H) | `(let [t (transient {})] (assoc! t :a 1) (persistent! t))` | common | `{:a 1}` | = | = | = | = |
+| `:trn/of-list` (pred. H) | `(transient (list 1 2))` | common | `throws ClassCastException: class clojure.lang.PersistentList cannot be cast to class cl…` | = | = | = | = |
+| `:trn/of-nil` (pred. H) | `(transient nil)` | common | `throws NullPointerException: Cannot invoke "clojure.lang.IEditableCollection.asTransient(…` | = | = | = | = |
+| `:trn/not-a-coll` | `[(vector? (transient [])) (map? (transient {})) (coll? (transient []))]` | common | `[false false false]` | = | = | = | = |
+| `:trn/persistent-of-vector` | `(persistent! [1 2])` | common | `throws ClassCastException: class clojure.lang.PersistentVector cannot be cast to class …` | = | = | = | = |
+| `:trn/into-like` | `(let [t (reduce (fn [t x] (conj! t (* 2 x))) (transient #{}) [1 2 3 2])] (persistent! t))` | common | `#{4 6 2}` | = | = | = | = |
+
+## D26: multimethods — predicted S
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:mm/dispatch-default-option` | `[(probe-mm-d {:kind :circle :r 2}) (probe-mm-d {:kind :square}) (probe-mm-d {})]` | common | `[[:circle 2] :other :other]` | = | = | = | = |
+| `:mm/dispatch-values` | `[(probe-mm-v :x :y) (probe-mm-v 1 2) (probe-mm-v 2 1) (probe-mm-v "a" "b")]` | common | `[:xy 3 :dflt :dflt]` | = | = | = | = |
+| `:mm/string-and-nil` | `[(probe-mm-s "a") (probe-mm-s nil) (probe-mm-s 1)]` | common | `[:str :nil :one]` | = | = | = | = |
+| `:mm/no-method-caught` | `(try (probe-mm-s 2) (catch #?(:clj IllegalArgumentException :cljs :default) _ :no-method))` | common | `:no-method` | = | = | = | = |
+| `:mm/no-method` | `(probe-mm-s :b)` | common | `throws IllegalArgumentException: No method in multimethod 'probe-mm-s' for dispatch value: :b` | = | = | = | = |
+| `:mm/namespaced-exact` | `(probe-mm-n :probe-mm/a)` | common | `:a` | = | = | = | = |
+| `:mm/namespaced-default` | `(probe-mm-n :probe-mm/b)` | common | `:dflt` | = | = | = | = |
+| `:mm/redefine-keeps-methods` | `[(probe-mm-r 1) (count (methods probe-mm-r))]` | common | `[:one 1]` | = | = | = | = |
+| `:mm/defmulti-value` | `[(var? (defmulti probe-mm-x identity)) (nil? (defmulti probe-mm-x identity))]` | common | `[false true]` | = | = | = | = |
+| `:mm/methods` | `[(count (methods probe-mm-v)) (contains? (methods probe-mm-v) [1 2]) ((get (methods probe-…` | common | `[4 true :str]` | = | = | = | = |
+| `:mm/get-method` | `[((get-method probe-mm-s nil) nil) (nil? (get-method probe-mm-s :zz)) ((get-method probe-m…` | common | `[:nil true :dflt]` | = | = | = | = |
+| `:mm/method-replaced` | `(probe-mm-p 1)` | common | `:second` | = | = | = | = |
+| `:mm/variadic-method` | `[(probe-mm-a) (probe-mm-a 1 2) (apply probe-mm-a [3 4 5])]` | common | `[:none [1 2] [3 4 5]]` | = | = | = | = |
+| `:mm/fn?` (pred. H) | `[(fn? probe-mm-s) (ifn? probe-mm-s)]` | common | `[false true]` | = | = | = | = |
+| `:mm/higher-order` | `(mapv probe-mm-s ["a" nil 1])` | common | `[:str :nil :one]` | = | = | = | = |
+| `:mm/defmethod-on-fn` (pred. H) | `(defmethod inc 1 [_] 2)` | common | `throws ClassCastException: class clojure.core$inc cannot be cast to class clojure.lang.…` | = | = | = | = |
+
+## D26: float? and double? — predicted H
+
+| probe | form | class | clj-1.12 | clj-1.13 | bb | cljs | nbb |
+|---|---|---|---|---|---|---|---|
+| `:flt/on-integers` | `[(float? 1) (double? 7) (float? 0) (double? -3)]` | host-dependent (library) | `[false false false false]` | = | = | `[true true true true]` | = |
+| `:flt/on-other` | `[(float? nil) (float? :k) (double? "a") (float? [1.5]) (double? nil)]` | common | `[false false false false false]` | = | = | = | = |
+| `:flt/on-doubles` | `[(float? 1.5) (double? 2.25) (float? -0.5)]` | common | `[true true true]` | = | = | = | = |
 
 ## 3.3 long arithmetic within ±2^53 — predicted S
 

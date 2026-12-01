@@ -13,10 +13,10 @@
 
 ## Counts
 
-- all probes (3982): common 3335, host-dependent 586, version-dependent 61, nondeterministic 0, runner-error 0
-- hand probes (916): common 619, host-dependent 271, version-dependent 26, nondeterministic 0, runner-error 0
+- all probes (4023): common 3374, host-dependent 588, version-dependent 61, nondeterministic 0, runner-error 0
+- hand probes (957): common 658, host-dependent 273, version-dependent 26, nondeterministic 0, runner-error 0
 - contract instances (3066): common 2716, host-dependent 315, version-dependent 35, nondeterministic 0, runner-error 0
-- non-common probes by split: evaluator-js 115, evaluator-jvm 40, jvm-version-only 39, library 463
+- non-common probes by split: evaluator-js 115, evaluator-jvm 40, jvm-version-only 39, library 465
 - non-common probes by difference: char-vs-string 4, number-repr 54, rejected-on-some 37, seq-kind 31, throw-kind 2, timeout-on-some 1, value-vs-throws 216
 
 ## Against the report's predicted tables (hand probes)
@@ -25,7 +25,7 @@ S predicted shared: `confirmed` if common, else `contradicted`. H predicted host
 `confirmed` if not common, `contradicted` if common. U predicted unspecified: `consistent` if
 not common, `not-observed` if all hosts agreed (U allows agreement).
 
-Verdicts: confirmed 464, consistent 50, contradicted 69, not-observed 121, unpredicted 212
+Verdicts: confirmed 495, consistent 50, contradicted 79, not-observed 121, unpredicted 212
 
 | section | predicted | probes | common | host-dep. | version-dep. | nondet. | verdicts |
 |---|---|---|---|---|---|---|---|
@@ -81,6 +81,9 @@ Verdicts: confirmed 464, consistent 50, contradicted 69, not-observed 121, unpre
 | S4b: infinite sources | S | 21 | 21 | 0 | 0 | 0 | confirmed 21 |
 | S4b: re-entrant forcing (bounded) | U | 1 | 0 | 1 | 0 | 0 | consistent 1 |
 | S4b: two threads force one lazy seq (JVM hosts) | U | 1 | 0 | 1 | 0 | 0 | consistent 1 |
+| D26: transients | S | 22 | 21 | 1 | 0 | 0 | confirmed 16, contradicted 6 |
+| D26: multimethods | S | 16 | 16 | 0 | 0 | 0 | confirmed 14, contradicted 2 |
+| D26: float? and double? | H | 3 | 2 | 1 | 0 | 0 | confirmed 1, contradicted 2 |
 | 3.3 long arithmetic within ±2^53 | S | 5 | 5 | 0 | 0 | 0 | confirmed 5 |
 | 3.3 beyond 2^53 | H | 4 | 0 | 4 | 0 | 0 | confirmed 4 |
 | 3.3 overflow | H | 13 | 0 | 13 | 0 | 0 | confirmed 12, consistent 1 |
@@ -130,9 +133,9 @@ Verdicts: confirmed 464, consistent 50, contradicted 69, not-observed 121, unpre
 | `:ev/def-in-fn-interned` | S | host-dependent (evaluator-js) | `[(probe-ev-definer) probe-ev-defined]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` | = | = | `[7 7]` | `[#'clj-hosts.scratch/probe-ev-defined 7]` |
 | `:ev/recur-in-if-test` | S | host-dependent (evaluator-js, evaluator-jvm) | `(loop [i 0] (if (recur 1) 1 2))` | `rejected: Can only recur from tail position` | = | `1` | `rejected: ExceptionInfo: Can't recur here` | `1` |
 | `:ev/recur-variadic-rest-as-seq` | S | host-dependent (library) | `((fn [n & xs] (if (pos? n) (recur (dec n) (cons n xs)) xs)) 3)` | `(1 2 3)` | = | = | `(1 2 3)` | = |
-| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x3a54b93f "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/fixed-above-variadic` | S | host-dependent (evaluator-jvm) | `(fn ([x y] 1) ([x & r] 2))` | `rejected: Can't have fixed arity function with more params than variadic functio…` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x6fc39aac "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/two-variadic` | S | host-dependent (library) | `#?(:clj (fn ([& a] 1) ([x & r] 2)) :cljs :not-compiled)` | `rejected: Can't have more than 1 variadic overload` | = | = | `:not-compiled` | = |
-| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x55e94444 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
+| `:ev/same-arity` | S | host-dependent (evaluator-jvm) | `(fn ([x] 1) ([y] 2))` | `rejected: Can't have 2 overloads with same arity` | = | `#object[sci.impl.analyzer$analyze_fn_STAR_$reify__4239$f__4240 0x43926bd6 "sci.impl.analyzer$analyze_fn_STAR_$…` | = | = |
 | `:ev/apply-arity-error` | S | host-dependent (library) | `(apply (fn [a] a) [1 2])` | `throws ArityException: Wrong number of args (2) passed to: clj-hosts.scratch/eval10…` | = | = | `1` | = |
 | `:ev/catch-by-kind` | S | host-dependent (library) | `#?(:clj (try (inc 9223372036854775807) (catch IllegalArgumentException…` | `:arith` | = | = | `2` | = |
 | `:ev/catch-arity-exception` | S | host-dependent (library) | `(try ((fn [x] x)) (catch #?(:clj clojure.lang.ArityException :cljs :de…` | `:arity` | = | = | `nil` | = |
@@ -169,6 +172,16 @@ Verdicts: confirmed 464, consistent 50, contradicted 69, not-observed 121, unpre
 | `:lzx/finally-runs-before-force` | H | common | `(let [l (atom []) s (try (map (fn [x] (swap! l conj [:elem x]) x) (lis…` | `[:finally [:elem 1]]` | = | = | = | = |
 | `:lzb/partial-chunked` | S | host-dependent (library) | `(let [s (map (fn [_] *probe-lz-d*) [1 2])] [(binding [*probe-lz-d* 2] …` | `[2 [2 2]]` | = | = | `[2 [2 1]]` | = |
 | `:lzb/var-redef-between` | S | host-dependent (evaluator-js) | `(let [s (map (fn [x] (probe-lz-g x)) (list 1 2))] (first s) (alter-var…` | `[10 200]` | = | = | `throws #object[TypeError]: Cannot read properties of undefined (reading 'call')` | `[10 200]` |
+| `:trn/pop-empty` | H | common | `(pop! (transient []))` | `throws IllegalStateException: Can't pop empty vector` | = | = | = | = |
+| `:trn/after-persistent-caught` | S | host-dependent (library) | `(let [t (transient [])] (persistent! t) (try (conj! t 1) (catch #?(:cl…` | `:error` | = | = | `:exception` | = |
+| `:trn/stale-vector` | H | common | `(let [t (transient [])] (conj! t 1) (count (persistent! t)))` | `1` | = | = | = | = |
+| `:trn/stale-map` | H | common | `(let [t (transient {})] (assoc! t :a 1) (persistent! t))` | `{:a 1}` | = | = | = | = |
+| `:trn/of-list` | H | common | `(transient (list 1 2))` | `throws ClassCastException: class clojure.lang.PersistentList cannot be cast to class cl…` | = | = | = | = |
+| `:trn/of-nil` | H | common | `(transient nil)` | `throws NullPointerException: Cannot invoke "clojure.lang.IEditableCollection.asTransient(…` | = | = | = | = |
+| `:mm/fn?` | H | common | `[(fn? probe-mm-s) (ifn? probe-mm-s)]` | `[false true]` | = | = | = | = |
+| `:mm/defmethod-on-fn` | H | common | `(defmethod inc 1 [_] 2)` | `throws ClassCastException: class clojure.core$inc cannot be cast to class clojure.lang.…` | = | = | = | = |
+| `:flt/on-other` | H | common | `[(float? nil) (float? :k) (double? "a") (float? [1.5]) (double? nil)]` | `[false false false false false]` | = | = | = | = |
+| `:flt/on-doubles` | H | common | `[(float? 1.5) (double? 2.25) (float? -0.5)]` | `[true true true]` | = | = | = | = |
 | `:dbl/math-interop` | S | host-dependent (library) | `[(Math/abs -1.5) (Math/floor 1.5) (Math/round 2.5) (Math/pow 2 10) (Ma…` | `[1.5 1.0 3 1024.0 2]` | = | = | `[1.5 1 3 1024 2]` | = |
 | `:bad/unary-plus-nil` | H | common | `(+ nil)` | `nil` | = | = | = | = |
 | `:bad/lt-short-circuit` | H | common | `(< 1 0 "x")` | `false` | = | = | = | = |

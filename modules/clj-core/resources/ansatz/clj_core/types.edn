@@ -52,7 +52,8 @@
 
 (a/inductive CljCore.ErrKind []
   (info) (arith) (type) (arity) (index) (illegalArg) (illegalState) (assertion) (unsupported)
-  (npe))                               ; NullPointerException: (throw nil), calling nil (S3)
+  (npe)                                ; NullPointerException: (throw nil), calling nil (S3)
+  (illegalAccess))                     ; IllegalAccessError, an Error: a transient used after persistent! (D26)
 
 ;; catch selectors: Throwable/:default, Exception (not Error kinds), ExceptionInfo, one kind
 (a/inductive CljCore.Sel [] (all) (exception) (exInfo) (kind [k CljCore.ErrKind]))
@@ -85,6 +86,12 @@
 ;; iterate, cycle, repeat (the sources), reduced and reducedQ, idropQ and drop (IDrop, which
 ;; drop/nthnext/nthrest test), asSeq (a vector's items as an unchunked seq: a KeySeq, an ArraySeq)
 ;; and lazyIn (does a value hold a lazy seq: the observation walks only those, §10.5).
+;; D26's transients: tnew (allocate a live transient over a collection), tstate (0 live, 1 stale, 2
+;; persisted), tcoll (its contents), tset (write its state and contents), editableQ
+;; (IEditableCollection: a vector, an array or hash map, a hash set) and failAccess (throw
+;; IllegalAccessError: a transient used after persistent!). iterQ: is a value an Iterate node (reduce
+;; walks one under quiet*: the hosts' IReduce calls the generator again where the model memoizes,
+;; §10.8 A5).
 (a/inductive CljCore.PrimOp []
   (add) (sub) (lt) (eq) (identical) (count) (conj) (get) (assoc)
   (mul) (inc) (dec) (neg) (le) (gt) (ge) (numEq) (zeroQ) (posQ) (negQ) (nilQ) (num) (boolean)
@@ -109,7 +116,8 @@
   (merge2) (jsQ) (lazyQ) (noMatch)
   (lazySeq) (seqU) (linkNext) (realizedQ) (chunkedSeqQ) (countedQ)
   (chunkFirst) (chunkRest) (chunkNext) (chunkCons) (chunkOf)
-  (iterate) (cycle) (repeat) (reduced) (reducedQ) (idropQ) (drop) (asSeq) (lazyIn))
+  (iterate) (cycle) (repeat) (reduced) (reducedQ) (idropQ) (drop) (asSeq) (lazyIn)
+  (tnew) (tstate) (tcoll) (tset) (editableQ) (failAccess) (iterQ))
 
 ;; ── Terms (§3.3): the mutual block {Tm, Arity, Entry, Catch} ───────────────────────────────
 ;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with
@@ -163,12 +171,51 @@
  (a/structure CljCore.Entry [] (k CljCore.Tm) (v CljCore.Tm))
  (a/structure CljCore.Catch [] (sel CljCore.Sel) (h CljCore.Tm)))
 
+;; Why a run makes no claim (§11, the cause ledger): the rule that declined. A cause is metadata
+;; on the no-claim outcome (PrimRes, Out, Result): no rule of the evaluator reads it, so the
+;; semantics is the same with every cause erased. Append only (the constructor index is the
+;; runtime tag ansatz.clj-core.causes decodes).
+(a/inductive CljCore.Why []
+  (shape)                       ; arguments of a shape the front end never builds (a total guard)
+  (domain)                      ; a primitive table: arguments outside its modelled domain (primOut adds the op)
+  (prim [op CljCore.PrimOp])    ; primitive op declines on its arguments (domain, the op known)
+  (named [k CljCore.Tm])        ; a cause the prelude names, (prim* :noClaim :cause), a keyword
+  (output)                      ; emit: printing is M2 (D8)
+  (wrong)                       ; a free variable (excluded by well-scopedness)
+  (jsArity)                     ; a call no arity matches: cljs pads or drops arguments (Host.arityCheck)
+  (jsError)                     ; a JS error the model does not model (a TypeError, a catch by JS class)
+  (sciStatic)                   ; what the SCI hosts reject statically (D11)
+  (unbound)                     ; the root of an unbound var (§1.5)
+  (coreVar)                     ; changing a var of the model's library (§1.1, D12)
+  (quiet)                       ; a throw, a state change or a read under quiet* (§1.4)
+  (swapRetry)                   ; JVM swap! whose f wrote the atom: the CAS outcome (§1.5)
+  (casIdentity)                 ; compare-and-set! on values the model has no identity for (§1.5)
+  (lzReentrant)                 ; a demand on an object from inside its own thunk (D17)
+  (lzFailed)                    ; a demand on an object whose computation threw (D17)
+  (lzUnsure)                    ; realized? at a realization time the hosts do not share (D17)
+  (lzJvmStr)                    ; str of a LazySeq on the JVM: its hash (§10.13)
+  (lzApply)                     ; apply's lazy last argument after leading ones (§10.13)
+  (lzColl)                      ; = on a map or set holding a lazy seq (§10.13)
+  (hashOrder)                   ; a hashed collection's order outside the oracle's choice points (§3.5)
+  (inexact)                     ; a double or BigInt operand: rounding is unspecified (D3, §1.3)
+  (jsNum)                       ; js tower: a result outside the safe integers, or -0 (§1.3)
+  (chunk)                       ; a chunk given to an operation other than count, nth and the chunk ops (§10.4)
+  (bound)                       ; a bound of the model's own: an object nesting or a forwarding chain (D14)
+  (seqClass)                    ; a seq whose class (ArraySeq, KeySeq, Cons, …) the model does not track (§10.2)
+  (identity)                    ; identical? where the model has no identity (§3.3)
+  (ratio)                       ; a Ratio result (§1.3)
+  (intRange)                    ; an index or count outside the int range (review)
+  (unicode)                     ; case mapping outside ASCII (the hosts' tables differ)
+  (jsDef)                       ; the value of a def without an init on cljs (§1.2 def)
+  (infinite)                    ; an operation that needs all of an unbounded sequence (§10.5)
+  (reducedBox))                 ; = or str on a Reduced box (not a value the hosts compare or print alike)
+
 ;; The result of a primitive (§1.4): a value, a failure of a kind with a message (a term, as
-;; exn's), or no claim.
+;; exn's), or no claim with its cause.
 (a/inductive CljCore.PrimRes []
   (ok [v CljCore.Tm])
   (fail [k CljCore.ErrKind] [msg CljCore.Tm])
-  (noClaim))
+  (noClaim [w CljCore.Why]))
 
 ;; ── Host record (§3.6) ─────────────────────────────────────────────────────────────────────
 
@@ -201,10 +248,10 @@
   (chunk      Nat)
   (lz         CljCore.LzProfile))
 
-;; JVM catch selection. Error kinds are AssertionError only; ArityException is an
+;; JVM catch selection. Error kinds are AssertionError and IllegalAccessError; ArityException is an
 ;; IllegalArgumentException.
 (a/defn CljCore.isError [k :- CljCore.ErrKind] Bool
-  (match k (CljCore.ErrKind.assertion) true _ false))
+  (match k (CljCore.ErrKind.assertion) true (CljCore.ErrKind.illegalAccess) true _ false))
 
 (a/defn CljCore.errKindEq [a :- CljCore.ErrKind, b :- CljCore.ErrKind] Bool
   (Nat.beq (CljCore.ErrKind.toCtorIdx a) (CljCore.ErrKind.toCtorIdx b)))
@@ -272,7 +319,10 @@
 (a/inductive CljCore.HObj []
   (lazy [st CljCore.LzSt] [sure Bool])
   (iter [f CljCore.Tm] [st CljCore.LzSt] [nxt (Option Nat)])
-  (cyc  [all CljCore.Tm] [st CljCore.LzSt] [nxt (Option Nat)]))
+  (cyc  [all CljCore.Tm] [st CljCore.LzSt] [nxt (Option Nat)])
+  ;; D26: a transient (copy on write): st 0 live, 1 stale (an operation returned its successor),
+  ;; 2 persisted (persistent! was called); coll its contents. Referenced by `cell id`.
+  (trans [st Nat] [coll CljCore.Tm]))
 
 ;; the heap is a log: a write puts the entry's new state in front. Atoms and volatiles are cells
 ;; (S3), lazy objects are obj entries (S4b); they share the id space (the allocation counter).
@@ -294,12 +344,12 @@
   (alloc [vol Bool] [v CljCore.Tm] [k CljCore.Tm])
   (emit  [s CljCore.Tm] [k CljCore.Tm])
   (thrown [x CljCore.Tm])
-  (noClaim)
+  (noClaim [w CljCore.Why])
   (wrong)
   (call  [g (List Nat)] [v CljCore.Tm] [as (List CljCore.Tm)] [F (=> CljCore.Tm CljCore.Tm)])
   ;; S4b (§10.3): allocate a lazy heap object (k binds `lzy id`); write one (k binds nothing)
   (oalloc [o CljCore.HObj] [k CljCore.Tm])
   (hw    [id Nat] [o CljCore.HObj] [k CljCore.Tm]))
 
-(a/inductive CljCore.Result [] (val [v CljCore.Tm]) (thrown [x CljCore.Tm]) (noClaim) (exhausted))
+(a/inductive CljCore.Result [] (val [v CljCore.Tm]) (thrown [x CljCore.Tm]) (noClaim [w CljCore.Why]) (exhausted))
 (a/inductive CljCore.Move [] (go [c CljCore.Config]) (halt [r CljCore.Result]))

@@ -16,9 +16,10 @@
 ;;
 ;; Each function keeps clojure.core's arities, so a call at an arity Clojure does not have
 ;; throws ArityException as on the JVM; an arity or a case the model leaves out is
-;; `(prim* :noClaim)`, never a guess. Calls of these functions at an arity where the JVM
-;; inlines them become the primitive directly (front end); these definitions serve the other
-;; arities and first-class uses ((apply + xs), (#'inc 1), (mapv inc v)).
+;; `(prim* :noClaim :cause)`, never a guess; the cause names the rule that declines (a key of
+;; ansatz.clj-core.causes/registry). Calls of these functions at an arity where the JVM inlines
+;; them become the primitive directly (front end); these definitions serve the other arities and
+;; first-class uses ((apply + xs), (#'inc 1), (mapv inc v)).
 ;; Not here, so a use is no claim: printing (M2), hashing, sorted collections, transients,
 ;; transducers (D20), regexes. The lazy functions are clojure.core's lazy-seq producers, with
 ;; their chunked branches (S4b, the section "lazy sequences"; before S4b they realized their result
@@ -77,7 +78,8 @@
 (defn some? [x] (prim* :not (prim* :nilQ x)))
 (defn true? [x] (prim* :identical x true))
 (defn false? [x] (prim* :identical x false))
-(defn fn? [x] (prim* :fnQ x))
+;; fn?: a multimethod is a MultiFn, no Fn (JVM, cljs) (D26)
+(defn fn? [x] (if (prim* :fnQ x) (if (multi-lookup x) false true) false))
 (defn var? [v] (prim* :varQ v))
 (defn seq? [x] (prim* :seqQ x))
 (defn vector? [x] (prim* :vectorQ x))
@@ -118,7 +120,7 @@
      (if kvs
        (if (prim* :next kvs)
          (recur ret (prim* :first kvs) (prim* :first (prim* :next kvs)) (prim* :next (prim* :next kvs)))
-         (prim* :noClaim))
+         (prim* :noClaim :lib/odd-kvs))
        ret))))
 (defn find [map key] (prim* :find map key))
 (defn key [e] (prim* :key e))
@@ -144,20 +146,23 @@
     (if s (let [r (f acc (prim* :first s))] (if (prim* :reducedQ r) (prim* :deref r) (recur r (prim* :next s)))) acc)))
 ;; reduce stops at a reduced value (S4b; IReduce, internal-reduce and cljs seq-reduce check it after
 ;; each call), and seq-reduce's (next s) before the first call
+(defn reduce1-of [f coll] (let [s (prim* :seq coll)] (if s (reduce2 f (prim* :first s) (prim* :next s)) (f))))
+;; an Iterate's IReduce calls its function again where the model's walk reads memoized nodes: the
+;; two agree when nothing observes the calls (§10.8 A5), so that walk runs under quiet*
 (defn reduce
-  ([f coll] (let [s (prim* :seq coll)] (if s (reduce2 f (prim* :first s) (prim* :next s)) (f))))
-  ([f val coll] (reduce2 f val coll)))
+  ([f coll] (if (prim* :iterQ coll) (quiet* (reduce1-of f coll)) (reduce1-of f coll)))
+  ([f val coll] (if (prim* :iterQ coll) (quiet* (reduce2 f val coll)) (reduce2 f val coll))))
 (defn mapv
   ([f coll] (loop [s (prim* :seq coll) acc []]
               (if s (recur (prim* :next s) (prim* :conj acc (f (prim* :first s)))) acc)))
-  ([f c1 c2] (prim* :noClaim))
-  ([f c1 c2 c3] (prim* :noClaim))
-  ([f c1 c2 c3 & colls] (prim* :noClaim)))
+  ([f c1 c2] (prim* :noClaim :lib/arity))
+  ([f c1 c2 c3] (prim* :noClaim :lib/arity))
+  ([f c1 c2 c3 & colls] (prim* :noClaim :lib/arity)))
 (defn into
   ([] [])
   ([to] to)
   ([to from] (reduce1 conj to from))
-  ([to xform from] (prim* :noClaim)))
+  ([to xform from] (prim* :noClaim :lib/transducer)))
 
 ;; ── functions ───────────────────────────────────────────────────────────────────────────────
 
@@ -174,7 +179,7 @@
   ([f x y z args] (prim* :apply f [x y z] args))
   ([f a b c d & args] (prim* :apply f (into [a b c d] (spread-init args)) (last args))))
 
-(defn deref ([ref] (prim* :deref ref)) ([ref timeout-ms timeout-val] (prim* :noClaim)))
+(defn deref ([ref] (prim* :deref ref)) ([ref timeout-ms timeout-val] (prim* :noClaim :lib/blocking-deref)))
 
 ;; ── exceptions ──────────────────────────────────────────────────────────────────────────────
 
@@ -191,14 +196,14 @@
     (if s
       (if (prim* :mapQ map)
         (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :key (prim* :first s)))) (prim* :asSeq acc)))
-        (prim* :noClaim))
+        (prim* :noClaim :lib/keys-of-non-map))
       nil)))
 (defn vals [map]
   (let [s (prim* :seq map)]
     (if s
       (if (prim* :mapQ map)
         (loop [s s acc []] (if s (recur (prim* :next s) (prim* :conj acc (prim* :val (prim* :first s)))) (prim* :asSeq acc)))
-        (prim* :noClaim))
+        (prim* :noClaim :lib/keys-of-non-map))
       nil)))
 
 ;; ── S4 stage 2: the library on the full M0 corpus ───────────────────────────────────────────
@@ -223,6 +228,10 @@
 (defn pos-int? [x] (if (prim* :intQ x) (prim* :posQ x) false))
 (defn neg-int? [x] (if (prim* :intQ x) (prim* :negQ x) false))
 (defn nat-int? [x] (if (prim* :intQ x) (prim* :not (prim* :negQ x)) false))
+;; float?/double?: (instance? Double n) on the JVM, where the model's numbers are longs, BigInts
+;; and doubles (a Ratio or BigDecimal is no value of the model); cljs.core's are number? (D26)
+(defn float? [n] (if (prim* :jsQ) (number? n) (if (number? n) (prim* :not (integer? n)) false)))
+(defn double? [n] (if (prim* :jsQ) (number? n) (if (number? n) (prim* :not (integer? n)) false)))
 
 ;; ── names, predicates ───────────────────────────────────────────────────────────────────────
 
@@ -328,8 +337,8 @@
   ([] {})
   ([& keyvals]
    (let [m (loop [m {} s keyvals]
-             (if s (if (next s) (recur (assoc m (first s) (second s)) (nnext s)) (prim* :noClaim)) m))]
-     (if (<= (count m) 8) m (prim* :noClaim)))))
+             (if s (if (next s) (recur (assoc m (first s) (second s)) (nnext s)) (prim* :noClaim :lib/odd-kvs)) m))]
+     (if (<= (count m) 8) m (prim* :noClaim :lib/array-map-size)))))
 (defn hash-set ([] #{}) ([& keys] (prim* :setOf keys)))
 (defn set [coll] (if (set? coll) coll (prim* :setOf (seq coll))))
 (defn peek [coll] (prim* :peek coll))
@@ -389,7 +398,7 @@
       (reduce1 (fn [acc e] (f acc (key e) (val e))) init coll)
       (if (vector? coll)
         (loop [i 0 acc init] (if (< i (count coll)) (recur (inc i) (f acc i (nth coll i))) acc))
-        (prim* :noClaim)))))
+        (prim* :noClaim :lib/kv-reduce)))))
 (defn update-vals [m f] (reduce-kv (fn [acc k v] (assoc acc k (f v))) (if (map? m) m {}) m))
 (defn update-keys [m f] (reduce-kv (fn [acc k v] (assoc acc (f k) v)) {} m))
 (defn frequencies [coll] (reduce1 (fn [counts x] (assoc counts x (inc (get counts x 0)))) {} coll))
@@ -420,8 +429,8 @@
     (if (boolean? r)
       (if r -1 (if (c y x) 1 0))
       (if (int? r)
-        (if (<= -2147483648 r 2147483647) (if (neg? r) -1 (if (zero? r) 0 1)) (prim* :noClaim))
-        (prim* :noClaim)))))
+        (if (<= -2147483648 r 2147483647) (if (neg? r) -1 (if (zero? r) 0 1)) (prim* :noClaim :sort/comparator))
+        (prim* :noClaim :sort/comparator)))))
 (defn sort-merge [c xs ys]
   (loop [i 0 j 0 acc []]
     (if (< i (count xs))
@@ -462,8 +471,8 @@
    (if (seq coll)
      (quiet* (let [v (vec coll)]
                (if (<= (count v) 64)
-                 (let [s (sort-vec comp v)] (if (sort-valid? comp s) (prim* :asSeq s) (prim* :noClaim)))
-                 (prim* :noClaim))))
+                 (let [s (sort-vec comp v)] (if (sort-valid? comp s) (prim* :asSeq s) (prim* :noClaim :sort/comparator)))
+                 (prim* :noClaim :sort/bound))))
      ())))
 (defn sort-by
   ([keyfn coll] (sort-by keyfn compare coll))
@@ -505,7 +514,7 @@
 (defn inc' [x]
   (if (prim* :jsQ)
     (prim* :inc x)
-    (if (prim* :lt x (prim* :add (prim* :mul 3037000499 3037000499) 5928526806)) (prim* :inc x) (prim* :noClaim))))
+    (if (prim* :lt x (prim* :add (prim* :mul 3037000499 3037000499) 5928526806)) (prim* :inc x) (prim* :noClaim :num/bigint-promotion))))
 
 (defn concat
   ([] (lazy-seq nil))
@@ -532,7 +541,7 @@
        (cat (concat x y) zs))))
 
 (defn map
-  ([f] (prim* :noClaim))
+  ([f] (prim* :noClaim :lib/transducer))
   ([f coll]
    (lazy-seq
     (when-let [s (seq coll)]
@@ -560,12 +569,12 @@
      (map #(apply f %) (step (conj colls c3 c2 c1))))))
 
 (defn mapcat
-  ([f] (prim* :noClaim))
+  ([f] (prim* :noClaim :lib/transducer))
   ([f & colls]
      (apply concat (apply map f colls))))
 
 (defn filter
-  ([pred] (prim* :noClaim))
+  ([pred] (prim* :noClaim :lib/transducer))
   ([pred coll]
    (lazy-seq
     (when-let [s (seq coll)]
@@ -577,12 +586,12 @@
             (filter pred r))))))))
 
 (defn remove
-  ([pred] (prim* :noClaim))
+  ([pred] (prim* :noClaim :lib/transducer))
   ([pred coll]
      (filter (complement pred) coll)))
 
 (defn take
-  ([n] (prim* :noClaim))
+  ([n] (prim* :noClaim :lib/transducer))
   ([n coll]
      (lazy-seq
       (when (pos? n)
@@ -590,7 +599,7 @@
           (cons (first s) (take (dec n) (rest s))))))))
 
 (defn take-while
-  ([pred] (prim* :noClaim))
+  ([pred] (prim* :noClaim :lib/transducer))
   ([pred coll]
      (lazy-seq
       (when-let [s (seq coll)]
@@ -598,7 +607,7 @@
           (cons (first s) (take-while pred (rest s))))))))
 
 (defn drop
-  ([n] (prim* :noClaim))
+  ([n] (prim* :noClaim :lib/transducer))
   ([n coll]
      (if (prim* :idropQ coll)
        (or
@@ -618,7 +627,7 @@
   ([n coll] (map (fn [x _] x) coll (drop n coll))))
 
 (defn drop-while
-  ([pred] (prim* :noClaim))
+  ([pred] (prim* :noClaim :lib/transducer))
   ([pred coll]
      (let [step (fn [pred coll]
                   (let [s (seq coll)]
@@ -717,7 +726,7 @@
              (list (take n (concat p pad))))))))))
 
 (defn partition-all
-  ([n] (prim* :noClaim))
+  ([n] (prim* :noClaim :lib/transducer))
   ([n coll]
      (partition-all n n coll))
   ([n step coll]
@@ -731,7 +740,7 @@
           (cons seg (partition-all n step (nthrest s step)))))))))
 
 (defn partition-by
-  ([f] (prim* :noClaim))
+  ([f] (prim* :noClaim :lib/transducer))
   ([f coll]
      (lazy-seq
       (when-let [s (seq coll)]
@@ -741,7 +750,7 @@
           (cons run (partition-by f (lazy-seq (drop (count run) s)))))))))
 
 (defn take-nth
-  ([n] (prim* :noClaim))
+  ([n] (prim* :noClaim :lib/transducer))
   ([n coll]
      (lazy-seq
       (when-let [s (seq coll)]
@@ -763,12 +772,12 @@
           (concat (map first ss) (apply interleave (map rest ss))))))))
 
 (defn interpose
-  ([sep] (prim* :noClaim))
+  ([sep] (prim* :noClaim :lib/transducer))
   ([sep coll]
    (drop 1 (interleave (repeat sep) coll))))
 
 (defn distinct
-  ([] (prim* :noClaim))
+  ([] (prim* :noClaim :lib/transducer))
   ([coll]
    (let [step (fn step [xs seen]
                 (lazy-seq
@@ -781,7 +790,7 @@
      (step coll #{}))))
 
 (defn keep
-  ([f] (prim* :noClaim))
+  ([f] (prim* :noClaim :lib/transducer))
   ([f coll]
    (lazy-seq
     (when-let [s (seq coll)]
@@ -793,7 +802,7 @@
             (cons x (keep f (rest s))))))))))
 
 (defn keep-indexed
-  ([f] (prim* :noClaim))
+  ([f] (prim* :noClaim :lib/transducer))
   ([f coll]
      (letfn [(keepi [idx coll]
                (lazy-seq
@@ -808,7 +817,7 @@
        (keepi 0 coll))))
 
 (defn map-indexed
-  ([f] (prim* :noClaim))
+  ([f] (prim* :noClaim :lib/transducer))
   ([f coll]
    (letfn [(mapi [idx coll]
                  (lazy-seq
@@ -869,23 +878,108 @@
 (defn bound? [& vars]
   (loop [s vars] (if s (if (prim* :boundQ (prim* :first s)) (recur (prim* :next s)) false) true)))
 
-(defn atom ([x] (prim* :atom x)) ([x & options] (prim* :noClaim)))
+(defn atom ([x] (prim* :atom x)) ([x & options] (prim* :noClaim :state/atom-options)))
 (defn reset! [atom newval] (prim* :reset atom newval))
 (defn swap! [atom f & args] (prim* :swap atom f args))
 (defn compare-and-set! [atom oldval newval] (prim* :cas atom oldval newval))
-(defn swap-vals! [& args] (prim* :noClaim))
-(defn reset-vals! [& args] (prim* :noClaim))
+(defn swap-vals! [& args] (prim* :noClaim :lib/unported))
+(defn reset-vals! [& args] (prim* :noClaim :lib/unported))
 (defn volatile! [val] (prim* :volatile val))
 (defn vreset! [vol newval] (prim* :vreset vol newval))
 (defn volatile? [x] (prim* :volatileQ x))
 
+;; ── transients (D26) ────────────────────────────────────────────────────────────────────────
+;; Copy on write, no mutation of the collection: an operation on a live transient computes the
+;; new contents with the persistent operation, writes the transient stale and returns a new live
+;; one (tnew). A stale transient (one whose result was not used) is no claim: the hosts change it
+;; in place or not, by implementation (a vector's conj! returns it, a map's assoc! past 8 entries
+;; a new one). After persistent! every operation throws IllegalAccessError. clojure.core's
+;; definitions, with these steps for the interop (.conj, .assoc, …).
+(defn transient [coll] (if (prim* :editableQ coll) (prim* :tnew coll) (prim* :noClaim :transient/not-editable)))
+(defn transient-step [t f]
+  (let [st (prim* :tstate t)]
+    (if (prim* :zeroQ st)
+      (let [c (f (prim* :tcoll t))] (prim* :tset t 1 c) (prim* :tnew c))
+      (if (prim* :numEq st 2) (prim* :failAccess) (prim* :noClaim :transient/stale)))))
+(defn persistent! [coll]
+  (let [st (prim* :tstate coll)]
+    (if (prim* :zeroQ st)
+      (let [c (prim* :tcoll coll)] (prim* :tset coll 2 c) c)
+      (if (prim* :numEq st 2) (prim* :failAccess) (prim* :noClaim :transient/stale)))))
+(defn conj!
+  ([] (transient []))
+  ([coll] coll)
+  ([coll x] (transient-step coll (fn [c] (conj c x)))))
+(defn assoc!
+  ([coll key val] (transient-step coll (fn [c] (assoc c key val))))
+  ([coll key val & kvs]
+   (let [ret (transient-step coll (fn [c] (assoc c key val)))]
+     (if kvs (recur ret (first kvs) (second kvs) (nnext kvs)) ret))))
+(defn dissoc!
+  ([map key] (transient-step map (fn [c] (dissoc c key))))
+  ([map key & ks]
+   (let [ret (transient-step map (fn [c] (dissoc c key)))]
+     (if ks (recur ret (first ks) (next ks)) ret))))
+(defn pop! [coll] (transient-step coll pop))
+(defn disj!
+  ([set] set)
+  ([set key] (transient-step set (fn [c] (disj c key))))
+  ([set key & ks]
+   (let [ret (transient-step set (fn [c] (disj c key)))]
+     (if ks (recur ret (first ks) (next ks)) ret))))
+
+;; ── multimethods (D26) ──────────────────────────────────────────────────────────────────────
+;; defmulti and defmethod are the front end's (expand-defmulti, expand-defmethod: clojure.core's
+;; expansions over these functions). A multimethod is a closure (multi-new's); multi-tables holds
+;; [f dispatch-fn default-dispatch-value methods] per multimethod f, found by identity, methods an
+;; atom of [dispatch-value fn] pairs, found by = (closures are no map keys or values the tables
+;; model in every position). MultiFn.getFn dispatches by isa?, which is = unless a hierarchy relates
+;; the two values; only a namespace-qualified keyword or symbol, or a vector holding one, can be
+;; derived (a class is interop), so such a dispatch value without a method of its own is no claim
+;; (hierarchies, derive and prefer-method are not modelled). A MultiFn is no fn? (JVM, cljs).
+(def multi-tables (atom []))
+(defn multi-related? [x]
+  (if (keyword? x)
+    (if (namespace x) true false)
+    (if (symbol? x)
+      (if (namespace x) true false)
+      (if (vector? x) (if (some multi-related? x) true false) false))))
+(defn multi-find [pairs k]
+  (loop [s (seq pairs)] (if s (if (= k (first (first s))) (first s) (recur (next s))) nil)))
+(defn multi-lookup [mf]
+  (loop [s (seq (deref multi-tables))] (if s (if (identical? mf (first (first s))) (first s) (recur (next s))) nil)))
+(defn multi-method [e dispatch-val]
+  (let [ms (deref (nth e 3)) m (multi-find ms dispatch-val)]
+    (if m
+      (second m)
+      (if (multi-related? dispatch-val)
+        (prim* :noClaim :multi/hierarchy)
+        (second (multi-find ms (nth e 2)))))))
+(defn multi-dispatch [dispatch-fn default methods args]
+  (let [m (multi-method [nil dispatch-fn default methods] (apply dispatch-fn args))]
+    (if m (apply m args) (prim* :noMatch))))
+(defn multi-new [dispatch-fn default]
+  (let [methods (atom [])
+        f (fn [& args] (multi-dispatch dispatch-fn default methods args))]
+    (swap! multi-tables conj [f dispatch-fn default methods])
+    f))
+(defn multi-of [v] (if (prim* :boundQ v) (if (multi-lookup (prim* :rawRoot v)) true false) false))
+(defn multi-entry [mf] (let [e (multi-lookup mf)] (if e e (prim* :noClaim :multi/not-a-multimethod))))
+(defn multi-add [mf dispatch-val f]
+  (swap! (nth (multi-entry mf) 3)
+         (fn [ms] (conj (filterv (fn [p] (prim* :not (= dispatch-val (first p)))) ms) [dispatch-val f])))
+  mf)
+(defn methods [multifn]
+  (reduce1 (fn [m p] (assoc m (first p) (second p))) {} (deref (nth (multi-entry multifn) 3))))
+(defn get-method [multifn dispatch-val] (multi-method (multi-entry multifn) dispatch-val))
+
 ;; ── not modelled yet: output (M2) ───────────────────────────────────────────────────────────
 
-(defn println [& args] (prim* :noClaim))
-(defn print [& args] (prim* :noClaim))
-(defn prn [& args] (prim* :noClaim))
-(defn pr [& args] (prim* :noClaim))
-(defn newline [& args] (prim* :noClaim))
+(defn println [& args] (prim* :noClaim :output))
+(defn print [& args] (prim* :noClaim :output))
+(defn prn [& args] (prim* :noClaim :output))
+(defn pr [& args] (prim* :noClaim :output))
+(defn newline [& args] (prim* :noClaim :output))
 
 ;; ── clojure.string (the prelude's second namespace) ─────────────────────────────────────────
 

@@ -27,53 +27,53 @@
 
 (a/defn CljCore.res [o :- (Option CljM.V)] CljCore.PrimRes
   (match o
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some v) (CljCore.PrimRes.ok (CljCore.iotaM v))))
 
 (a/defn CljCore.lift1 [f :- (=> CljM.V (Option CljM.V)), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
                       (List.nil) (match (CljCore.piM x)
-                                   (Option.none) CljCore.PrimRes.noClaim
+                                   (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                    (Option.some u) (CljCore.res (f u)))
-                      (List.cons y r2) CljCore.PrimRes.noClaim)))
+                      (List.cons y r2) (CljCore.PrimRes.noClaim CljCore.Why.shape))))
 
 (a/defn CljCore.lift2v [f :- (=> CljM.V CljM.V (Option CljM.V)), x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.piM x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some u) (match (CljCore.piM y)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some v) (CljCore.res (f u v)))))
 
 (a/defn CljCore.lift2 [f :- (=> CljM.V CljM.V (Option CljM.V)), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
-                      (List.nil) CljCore.PrimRes.noClaim
+                      (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
                       (List.cons y r2) (match r2
                                          (List.nil) (CljCore.lift2v f x y)
-                                         (List.cons z r3) CljCore.PrimRes.noClaim))))
+                                         (List.cons z r3) (CljCore.PrimRes.noClaim CljCore.Why.shape)))))
 
 (a/defn CljCore.lift3v [f :- (=> CljM.V CljM.V CljM.V (Option CljM.V)), x :- CljCore.Tm, y :- CljCore.Tm, z :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.piM x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some u) (match (CljCore.piM y)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some v) (match (CljCore.piM z)
-                                        (Option.none) CljCore.PrimRes.noClaim
+                                        (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                         (Option.some s) (CljCore.res (f u v s))))))
 
 (a/defn CljCore.lift3 [f :- (=> CljM.V CljM.V CljM.V (Option CljM.V)), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
-                      (List.nil) CljCore.PrimRes.noClaim
+                      (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
                       (List.cons y r2) (match r2
-                                         (List.nil) CljCore.PrimRes.noClaim
+                                         (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
                                          (List.cons z r3) (match r3
                                                             (List.nil) (CljCore.lift3v f x y z)
-                                                            (List.cons u r4) CljCore.PrimRes.noClaim)))))
+                                                            (List.cons u r4) (CljCore.PrimRes.noClaim CljCore.Why.shape))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Numbers: longs only. A double or BigInt operand is no claim; an overflowing long result
@@ -91,15 +91,15 @@
   (match xs (List.nil) false (List.cons x r) (Bool.or (CljCore.inexact x) (CljCore.anyInexact r))))
 
 (a/defn CljCore.numOp [r :- CljCore.PrimRes, xs :- (List CljCore.Tm)] CljCore.PrimRes
-  (match (CljCore.anyInexact xs) true CljCore.PrimRes.noClaim false r))
+  (match (CljCore.anyInexact xs) true (CljCore.PrimRes.noClaim CljCore.Why.inexact) false r))
 
 (a/defn CljCore.ovfRes [z :- Int] CljCore.PrimRes
-  (match (CljM.inLong z) true CljCore.PrimRes.noClaim false (CljCore.PrimRes.fail CljCore.ErrKind.arith CljCore.nilTm)))
+  (match (CljM.inLong z) true (CljCore.PrimRes.noClaim CljCore.Why.domain) false (CljCore.PrimRes.fail CljCore.ErrKind.arith CljCore.nilTm)))
 
 ;; CljM's none on two longs whose exact result leaves the long range: the JVM throws
 (a/defn CljCore.refine2 [op :- (=> Int Int Int), r :- CljCore.PrimRes, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match r
-    (CljCore.PrimRes.noClaim)
+    (CljCore.PrimRes.noClaim w)
     (match xs
       (List.nil) r
       (List.cons x t) (match t
@@ -113,7 +113,7 @@
 
 (a/defn CljCore.refine1 [op :- (=> Int Int), r :- CljCore.PrimRes, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match r
-    (CljCore.PrimRes.noClaim)
+    (CljCore.PrimRes.noClaim w)
     (match xs
       (List.nil) r
       (List.cons x t) (match (CljCore.longArg x) (Option.none) r (Option.some i) (CljCore.ovfRes (op i))))
@@ -204,17 +204,17 @@
 
 (a/defn CljCore.boolRes [o :- (Option Bool)] CljCore.PrimRes
   (match o
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some b) (CljCore.PrimRes.ok (CljCore.Tm.lit (CljCore.Atom.bool b)))))
 
 (a/defn CljCore.eqPrim [xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
-                      (List.nil) CljCore.PrimRes.noClaim
+                      (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
                       (List.cons y r2) (match r2
                                          (List.nil) (CljCore.boolRes (CljCore.eqTm x y))
-                                         (List.cons z r3) CljCore.PrimRes.noClaim))))
+                                         (List.cons z r3) (CljCore.PrimRes.noClaim CljCore.Why.shape)))))
 
 ;; scalar atoms compared structurally: nil, booleans, longs, strings, keywords, symbols, chars
 ;; (none: an atom whose equality is not structural, a double or a BigInt)
@@ -295,9 +295,9 @@
 
 (a/defn CljCore.identPrim [xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
-                      (List.nil) CljCore.PrimRes.noClaim
+                      (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
                       (List.cons y r2) (CljCore.boolRes (CljCore.identTm x y)))))
 
 ;; ---------------------------------------------------------------------------
@@ -327,7 +327,7 @@
     (CljCore.Tm.exn k m d c) (CljCore.okBool false)
     _ (match (CljCore.piMq x)
         (Option.none) (match (CljCore.piMq (CljCore.shallow x))
-                        (Option.none) CljCore.PrimRes.noClaim
+                        (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                         (Option.some u) (CljCore.res (f u)))
         (Option.some u) (CljCore.res (f u)))))
 
@@ -345,22 +345,22 @@
 
 (a/defn CljCore.on1 [f :- (=> CljCore.Tm CljCore.PrimRes), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
-    (List.cons x r) (match r (List.nil) (f x) (List.cons y r2) CljCore.PrimRes.noClaim)))
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
+    (List.cons x r) (match r (List.nil) (f x) (List.cons y r2) (CljCore.PrimRes.noClaim CljCore.Why.shape))))
 
 (a/defn CljCore.fnQ [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.isFn x)
     true (CljCore.okBool true)
     false (match (CljCore.opaque x)
             true (CljCore.okBool false)
-            false (match (CljCore.piM x) (Option.none) CljCore.PrimRes.noClaim (Option.some u) (CljCore.okBool false)))))
+            false (match (CljCore.piM x) (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain) (Option.some u) (CljCore.okBool false)))))
 
 (a/defn CljCore.varQ [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.isVar x)
     true (CljCore.okBool true)
     false (match (CljCore.opaque x)
             true (CljCore.okBool false)
-            false (match (CljCore.piM x) (Option.none) CljCore.PrimRes.noClaim (Option.some u) (CljCore.okBool false)))))
+            false (match (CljCore.piM x) (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain) (Option.some u) (CljCore.okBool false)))))
 
 (a/defn CljCore.notTm [x :- CljCore.Tm] CljCore.PrimRes (CljCore.okBool (Bool.not (CljCore.truthy x))))
 (a/defn CljCore.boolTm [x :- CljCore.Tm] CljCore.PrimRes (CljCore.okBool (CljCore.truthy x)))
@@ -383,11 +383,11 @@
     (CljCore.Tm.lit a) (match a
                          (CljCore.Atom.nil) (CljCore.okLong 0)
                          (CljCore.Atom.str u) (CljCore.okLong (List.length Nat u))
-                         _ CljCore.PrimRes.noClaim)
+                         _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
     (CljCore.Tm.coll k ys) (CljCore.okLong (List.length CljCore.Tm ys))
     (CljCore.Tm.hmap o es) (CljCore.okLong (List.length CljCore.Entry es))
     (CljCore.Tm.ent e) (CljCore.okLong 2)
-    _ CljCore.PrimRes.noClaim))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 
 (a/defn CljCore.firstTm [x :- CljCore.Tm] CljCore.PrimRes
@@ -576,7 +576,7 @@
                               (Option.none) (CljCore.lift2v CljM.nth c k)
                               (Option.some e) (CljCore.lift3v CljM.nth3 c k e))
                        false (match (CljCore.intArg k)
-                               (Option.none) CljCore.PrimRes.noClaim
+                               (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                (Option.some i) (match (CljCore.itemAt ys i)
                                                  (Option.some y) (CljCore.PrimRes.ok y)
                                                  (Option.none) (match d
@@ -692,19 +692,19 @@
 
 (a/defn CljCore.on2 [f :- (=> CljCore.Tm CljCore.Tm CljCore.PrimRes), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
-                      (List.nil) CljCore.PrimRes.noClaim
-                      (List.cons y r2) (match r2 (List.nil) (f x y) (List.cons z r3) CljCore.PrimRes.noClaim))))
+                      (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
+                      (List.cons y r2) (match r2 (List.nil) (f x y) (List.cons z r3) (CljCore.PrimRes.noClaim CljCore.Why.shape)))))
 
 (a/defn CljCore.on3 [f :- (=> CljCore.Tm CljCore.Tm CljCore.Tm CljCore.PrimRes), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match xs
-    (List.nil) CljCore.PrimRes.noClaim
+    (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (List.cons x r) (match r
-                      (List.nil) CljCore.PrimRes.noClaim
+                      (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
                       (List.cons y r2) (match r2
-                                         (List.nil) CljCore.PrimRes.noClaim
-                                         (List.cons z r3) (match r3 (List.nil) (f x y z) (List.cons u r4) CljCore.PrimRes.noClaim)))))
+                                         (List.nil) (CljCore.PrimRes.noClaim CljCore.Why.shape)
+                                         (List.cons z r3) (match r3 (List.nil) (f x y z) (List.cons u r4) (CljCore.PrimRes.noClaim CljCore.Why.shape))))))
 
 (a/defn CljCore.nth2 [c :- CljCore.Tm, k :- CljCore.Tm] CljCore.PrimRes (CljCore.nthTm c k (Option.none CljCore.Tm)))
 (a/defn CljCore.nth3 [c :- CljCore.Tm, k :- CljCore.Tm, d :- CljCore.Tm] CljCore.PrimRes (CljCore.nthTm c k (Option.some CljCore.Tm d)))
@@ -714,20 +714,20 @@
 ;; (vector & xs), (list & xs): the prelude passes the arguments as nil or a seq
 (a/defn CljCore.vecOfTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some ys) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.vec ys))))
 
 (a/defn CljCore.listOfTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some ys) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list ys))))
 
 ;; (str & xs): CljM's str of the argument chain
 (a/defn CljCore.strTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some ys) (match (CljCore.piMs ys)
-                       (Option.none) CljCore.PrimRes.noClaim
+                       (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                        (Option.some c) (CljCore.res (CljM.str c)))))
 
 ;; ---------------------------------------------------------------------------
@@ -736,10 +736,10 @@
 ;; (RT.find, cljs IFind); empty of a map entry is nil, as of anything that is not a collection.
 
 (a/defn CljCore.keyTm [x :- CljCore.Tm] CljCore.PrimRes
-  (match x (CljCore.Tm.ent e) (CljCore.PrimRes.ok (CljCore.Entry.k e)) _ CljCore.PrimRes.noClaim))
+  (match x (CljCore.Tm.ent e) (CljCore.PrimRes.ok (CljCore.Entry.k e)) _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.valTm [x :- CljCore.Tm] CljCore.PrimRes
-  (match x (CljCore.Tm.ent e) (CljCore.PrimRes.ok (CljCore.Entry.v e)) _ CljCore.PrimRes.noClaim))
+  (match x (CljCore.Tm.ent e) (CljCore.PrimRes.ok (CljCore.Entry.v e)) _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.mapEntryQTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x (CljCore.Tm.ent e) (CljCore.okBool true) _ (CljCore.predTm CljM.mapEntryQ x)))
@@ -787,7 +787,7 @@
     ;; Repeat, Iterate, Cycle): ()
     _ (match (CljCore.lazySeqVal x)
         true (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm)))
-        false CljCore.PrimRes.noClaim)))
+        false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 ;; ---------------------------------------------------------------------------
 ;; Exceptions: (ex-info msg data cause) with a string (or nil) message, a map and an exception
@@ -805,7 +805,7 @@
 (a/defn CljCore.exInfoTm [m :- CljCore.Tm, d :- CljCore.Tm, c :- CljCore.Tm] CljCore.PrimRes
   (match (Bool.and (CljCore.msgOk m) (Bool.and (CljCore.isMapTm d) (CljCore.causeOk c)))
     true (CljCore.PrimRes.ok (CljCore.Tm.exn CljCore.ErrKind.info m d c))
-    false CljCore.PrimRes.noClaim))
+    false (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.exDataTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
@@ -814,7 +814,7 @@
 
 (a/defn CljCore.exMessageTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
-    (CljCore.Tm.exn k m d c) (match k (CljCore.ErrKind.info) (CljCore.PrimRes.ok m) _ CljCore.PrimRes.noClaim)
+    (CljCore.Tm.exn k m d c) (match k (CljCore.ErrKind.info) (CljCore.PrimRes.ok m) _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
     _ (CljCore.PrimRes.ok CljCore.nilTm)))
 
 ;; ---------------------------------------------------------------------------
@@ -853,12 +853,12 @@
 
 (a/defn CljCore.checked [d :- (Option Bool), v :- CljCore.Tm] CljCore.PrimRes
   (match d
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some b) (match b true (CljCore.PrimRes.ok v) false (CljCore.PrimRes.fail CljCore.ErrKind.illegalArg CljCore.nilTm))))
 
 (a/defn CljCore.mapLitTm [xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match (CljCore.pairsOf xs)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (Option.some es) (CljCore.checked (CljCore.distinctL (CljCore.keysOf es)) (CljCore.arrayMapOf es))))
 
 (a/defn CljCore.setLitTm [xs :- (List CljCore.Tm)] CljCore.PrimRes
@@ -883,9 +883,9 @@
 ;; (Numbers.divide reduces the ratio); a Ratio is out of scope (no claim), as is Long/MIN_VALUE.
 (a/defn CljCore.onLongs [f :- (=> Int Int CljCore.PrimRes), x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.longArg x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some i) (match (CljCore.longArg y)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some j) (f i j))))
 
 (a/defn CljCore.wrapLong [z :- Int] Int
@@ -907,10 +907,10 @@
   (match (== j 0)
     true CljCore.arithFail
     false (match (Bool.or (== i -9223372036854775808) (== j -9223372036854775808))
-            true CljCore.PrimRes.noClaim
+            true (CljCore.PrimRes.noClaim CljCore.Why.domain)
             false (match (== (Int.tmod i j) 0)
                     true (CljCore.okInt (Int.tdiv i j))
-                    false CljCore.PrimRes.noClaim))))
+                    false (CljCore.PrimRes.noClaim CljCore.Why.ratio)))))
 
 (a/defn CljCore.maxL [i :- Int, j :- Int] CljCore.PrimRes (CljCore.okInt (match (< i j) true j false i)))
 (a/defn CljCore.minL [i :- Int, j :- Int] CljCore.PrimRes (CljCore.okInt (match (< j i) true j false i)))
@@ -918,7 +918,7 @@
 ;; (abs Long/MIN_VALUE) is Long/MIN_VALUE (Numbers.abs, QUIRKS)
 (a/defn CljCore.absTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.longArg x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some i) (CljCore.okInt (match (< i 0) true (CljCore.wrapLong (- 0 i)) false i))))
 
 ;; ---------------------------------------------------------------------------
@@ -968,9 +968,9 @@
   (match (CljCore.isNilTm y)
     true (CljCore.okInt 1)
     false (match (Bool.or (Nat.beq (CljCore.cmpCat x) 8) (Nat.beq (CljCore.cmpCat y) 8))
-            true CljCore.PrimRes.noClaim
+            true (CljCore.PrimRes.noClaim CljCore.Why.domain)
             false (match (Nat.beq (CljCore.cmpCat x) (CljCore.cmpCat y))
-                    true CljCore.PrimRes.noClaim
+                    true (CljCore.PrimRes.noClaim CljCore.Why.inexact)
                     false CljCore.typeFail))))
 
 (a/mutual
@@ -984,8 +984,8 @@
          (CljCore.Atom.long i) (match b
                                  (CljCore.Atom.long j) (CljCore.okInt (CljCore.signI (- i j)))
                                  (CljCore.Atom.nil) (CljCore.okInt 1)
-                                 (CljCore.Atom.dbl d) CljCore.PrimRes.noClaim
-                                 (CljCore.Atom.big k) CljCore.PrimRes.noClaim
+                                 (CljCore.Atom.dbl d) (CljCore.PrimRes.noClaim CljCore.Why.inexact)
+                                 (CljCore.Atom.big k) (CljCore.PrimRes.noClaim CljCore.Why.inexact)
                                  _ CljCore.typeFail)
          (CljCore.Atom.str u) (match b
                                 (CljCore.Atom.str v) (CljCore.okInt (CljCore.cmpS js u v))
@@ -1007,7 +1007,7 @@
                                  (CljCore.Atom.char d) (CljCore.okInt (- (Int.ofNat c) (Int.ofNat d)))
                                  (CljCore.Atom.nil) (CljCore.okInt 1)
                                  _ CljCore.typeFail)
-         _ (match b (CljCore.Atom.nil) (CljCore.okInt 1) _ CljCore.PrimRes.noClaim))
+         _ (match b (CljCore.Atom.nil) (CljCore.okInt 1) _ (CljCore.PrimRes.noClaim CljCore.Why.inexact)))
        _ (match (CljCore.isNilTm x)
            true (CljCore.okInt -1)
            false (CljCore.cmpMixed x y)))
@@ -1033,10 +1033,10 @@
                                          (CljCore.PrimRes.ok c) (match c
                                                                   (CljCore.Tm.lit a) (match a
                                                                                        (CljCore.Atom.long i) (match (== i 0) true (CljCore.cmpItems js r s) false (CljCore.okInt i))
-                                                                                       _ CljCore.PrimRes.noClaim)
-                                                                  _ CljCore.PrimRes.noClaim)
+                                                                                       _ (CljCore.PrimRes.noClaim CljCore.Why.shape))
+                                                                  _ (CljCore.PrimRes.noClaim CljCore.Why.shape))
                                          (CljCore.PrimRes.fail k m) (CljCore.PrimRes.fail k m)
-                                         (CljCore.PrimRes.noClaim) CljCore.PrimRes.noClaim)))))
+                                         (CljCore.PrimRes.noClaim w) (CljCore.PrimRes.noClaim w))))))
 
 (a/defn CljCore.compareJvm [x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes (CljCore.cmpTm false x y))
 (a/defn CljCore.compareJs [x :- CljCore.Tm, y :- CljCore.Tm] CljCore.PrimRes (CljCore.cmpTm true x y))
@@ -1073,7 +1073,7 @@
   (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.sym (Prod.fst p) (Prod.snd p)))))
 
 (a/defn CljCore.nameRes [f :- (=> (Prod (Option (List Nat)) (List Nat)) CljCore.PrimRes), u :- (List Nat)] CljCore.PrimRes
-  (match (CljCore.splitName u) (Option.none) CljCore.PrimRes.noClaim (Option.some p) (f p)))
+  (match (CljCore.splitName u) (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain) (Option.some p) (f p)))
 
 (a/defn CljCore.keywordTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
@@ -1085,7 +1085,7 @@
     (CljCore.Tm.coll k ys) (CljCore.okTm CljCore.nilTm)
     (CljCore.Tm.hmap o es) (CljCore.okTm CljCore.nilTm)
     (CljCore.Tm.ent e) (CljCore.okTm CljCore.nilTm)
-    _ (match (CljCore.opaque x) true (CljCore.okTm CljCore.nilTm) false CljCore.PrimRes.noClaim)))
+    _ (match (CljCore.opaque x) true (CljCore.okTm CljCore.nilTm) false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 (a/defn CljCore.symbolTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
@@ -1093,8 +1093,8 @@
                          (CljCore.Atom.sym n u) (CljCore.okTm x)
                          (CljCore.Atom.kw n u) (CljCore.okTm (CljCore.Tm.lit (CljCore.Atom.sym n u)))
                          (CljCore.Atom.str u) (CljCore.nameRes CljCore.symOf u)
-                         _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+                         _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 ;; (keyword ns name), (symbol ns name): a string or nil namespace and a string name, taken as they are
 (a/defn CljCore.nsPart [t :- CljCore.Tm] (Option (Option (List Nat)))
@@ -1110,9 +1110,9 @@
 
 (a/defn CljCore.qualTm [f :- (=> (Prod (Option (List Nat)) (List Nat)) CljCore.PrimRes), n :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.nsPart n)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some o) (match (CljCore.strArg x)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some u) (f (Prod.mk (Option (List Nat)) (List Nat) o u)))))
 
 (a/defn CljCore.keyword2Tm [n :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes (CljCore.qualTm CljCore.kwOf n x))
@@ -1126,16 +1126,16 @@
                          (CljCore.Atom.str u) (CljCore.okTm x)
                          (CljCore.Atom.kw n u) (CljCore.okStr u)
                          (CljCore.Atom.sym n u) (CljCore.okStr u)
-                         _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+                         _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.namespaceTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
     (CljCore.Tm.lit a) (match a
                          (CljCore.Atom.kw n u) (match n (Option.none) (CljCore.okTm CljCore.nilTm) (Option.some v) (CljCore.okStr v))
                          (CljCore.Atom.sym n u) (match n (Option.none) (CljCore.okTm CljCore.nilTm) (Option.some v) (CljCore.okStr v))
-                         _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+                         _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 ;; ---------------------------------------------------------------------------
 ;; Strings, as UTF-16 units (all hosts count them). subs out of range throws on the JVM
@@ -1149,18 +1149,18 @@
 
 (a/defn CljCore.subs3Tm [s :- CljCore.Tm, a :- CljCore.Tm, b :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.strArg s)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some u) (match (CljCore.intArg a)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some i) (match (CljCore.intArg b)
-                                        (Option.none) CljCore.PrimRes.noClaim
+                                        (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                         (Option.some j) (CljCore.subsU u i j)))))
 
 (a/defn CljCore.subsTm [s :- CljCore.Tm, a :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.strArg s)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some u) (match (CljCore.intArg a)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some i) (CljCore.subsU u i (Int.ofNat (List.length Nat u))))))
 
 (a/defn CljCore.asciiU [u :- (List Nat)] Bool
@@ -1176,8 +1176,8 @@
 
 (a/defn CljCore.caseTm [f :- (=> (List Nat) (List Nat)), s :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.strArg s)
-    (Option.none) CljCore.PrimRes.noClaim
-    (Option.some u) (match (CljCore.asciiU u) true (CljCore.okStr (f u)) false CljCore.PrimRes.noClaim)))
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
+    (Option.some u) (match (CljCore.asciiU u) true (CljCore.okStr (f u)) false (CljCore.PrimRes.noClaim CljCore.Why.unicode))))
 
 (a/defn CljCore.upperTm [s :- CljCore.Tm] CljCore.PrimRes (CljCore.caseTm CljCore.upperU s))
 (a/defn CljCore.lowerTm [s :- CljCore.Tm] CljCore.PrimRes (CljCore.caseTm CljCore.lowerU s))
@@ -1203,7 +1203,7 @@
   (match (CljCore.isNilTm s)
     true (CljCore.okBool true)
     false (match (CljCore.strArg s)
-            (Option.none) CljCore.PrimRes.noClaim
+            (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
             (Option.some u) (CljCore.boolRes (CljCore.blankU u)))))
 
 (a/defn CljCore.prefixU [p :- (List Nat), u :- (List Nat)] Bool
@@ -1218,9 +1218,9 @@
 
 (a/defn CljCore.strPred [f :- (=> (List Nat) (List Nat) Bool), s :- CljCore.Tm, t :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.strArg s)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some u) (match (CljCore.strArg t)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some v) (CljCore.okBool (f u v)))))
 
 (a/defn CljCore.startsU [u :- (List Nat), v :- (List Nat)] Bool (CljCore.prefixU v u))
@@ -1271,11 +1271,11 @@
 (a/defn CljCore.dissocTm [m :- CljCore.Tm, k :- CljCore.Tm] CljCore.PrimRes
   (match m
     (CljCore.Tm.hmap o es) (match (CljCore.removeKeyEq es k)
-                             (Option.none) CljCore.PrimRes.noClaim
+                             (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                              (Option.some r) (match r
                                                (Option.none) (CljCore.okTm m)
                                                (Option.some es2) (CljCore.okTm (CljCore.Tm.hmap o es2))))
-    _ (match (CljCore.isNilTm m) true (CljCore.okTm m) false CljCore.PrimRes.noClaim)))
+    _ (match (CljCore.isNilTm m) true (CljCore.okTm m) false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 (a/defn CljCore.removeEq [ys :- (List CljCore.Tm), x :- CljCore.Tm] (Option (List CljCore.Tm))
   (match ys
@@ -1292,10 +1292,10 @@
   (match s
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.set) (match (CljCore.removeEq ys x)
-                                                  (Option.none) CljCore.PrimRes.noClaim
+                                                  (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                                   (Option.some r) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.set r)))
-                             _ CljCore.PrimRes.noClaim)
-    _ (match (CljCore.isNilTm s) true (CljCore.okTm s) false CljCore.PrimRes.noClaim)))
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (match (CljCore.isNilTm s) true (CljCore.okTm s) false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 ;; contains?: a map's keys, a set's elements; a vector's (or map entry's) int indices, any
 ;; other scalar key false; a string's indices by a long key; nil false; anything else no claim
@@ -1303,10 +1303,10 @@
   (match (CljCore.intArg k)
     (Option.some i) (CljCore.okBool (Bool.and (<= 0 i) (< i (Int.ofNat n))))
     (Option.none) (match (CljCore.longArg k)
-                    (Option.some j) CljCore.PrimRes.noClaim
+                    (Option.some j) (CljCore.PrimRes.noClaim CljCore.Why.intRange)
                     (Option.none) (match (CljCore.scalarOf k)
                                     (Option.some a) (CljCore.okBool false)
-                                    (Option.none) CljCore.PrimRes.noClaim))))
+                                    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)))))
 
 (a/defn CljCore.containsTm [c :- CljCore.Tm, k :- CljCore.Tm] CljCore.PrimRes
   (match c
@@ -1314,24 +1314,24 @@
     (CljCore.Tm.coll l ys) (match l
                              (CljCore.Kind.set) (CljCore.boolRes (CljCore.memberEq k ys))
                              (CljCore.Kind.vec) (CljCore.idxIn (List.length CljCore.Tm ys) k)
-                             _ CljCore.PrimRes.noClaim)
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
     (CljCore.Tm.ent e) (CljCore.idxIn 2 k)
     (CljCore.Tm.lit a) (match a
                          (CljCore.Atom.nil) (CljCore.okBool false)
                          (CljCore.Atom.str u) (match (CljCore.intArg k)
                                                 (Option.some i) (CljCore.okBool (Bool.and (<= 0 i) (< i (Int.ofNat (List.length Nat u)))))
-                                                (Option.none) CljCore.PrimRes.noClaim)
-                         _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+                                                (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain))
+                         _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 ;; (hash-map k v …): the prelude passes the arguments as nil or a seq; an odd count is no claim
 (a/defn CljCore.hashMapTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some ys) (match (CljCore.pairsOf ys)
-                       (Option.none) CljCore.PrimRes.noClaim
+                       (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                        (Option.some es) (match (CljCore.assocAllEq (List.nil CljCore.Entry) es)
-                                          (Option.none) CljCore.PrimRes.noClaim
+                                          (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                           (Option.some es2) (CljCore.okTm (CljCore.Tm.hmap CljCore.Ord.hashed es2))))))
 
 ;; a set of the items of x (nil or a seq), the first of equal items kept (set, hash-set)
@@ -1346,9 +1346,9 @@
 
 (a/defn CljCore.setOfTm [x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.seqItems x)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some ys) (match (CljCore.dedupEq (List.nil CljCore.Tm) ys)
-                       (Option.none) CljCore.PrimRes.noClaim
+                       (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                        (Option.some zs) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.set zs)))))
 
 ;; The array-map rule of a profile (Host.arrayMap), applied per operation (Q13): an array map
@@ -1380,7 +1380,7 @@
 
 (a/defn CljCore.mapLitA [am :- (=> Nat Bool Bool), xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match (CljCore.pairsOf xs)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.shape)
     (Option.some es) (CljCore.checked (CljCore.distinctL (CljCore.keysOf es)) (CljCore.arrayMapA am es))))
 
 (a/defn CljCore.arrayMap113 [n :- Nat, kw :- Bool] Bool (Bool.or (Nat.ble n 8) (Bool.and kw (Nat.ble n 64))))
@@ -1391,7 +1391,7 @@
   (match m
     (CljCore.Tm.hmap o es) (match o
                              (CljCore.Ord.hashed) (match (CljCore.assocEq es k v)
-                                                    (Option.none) CljCore.PrimRes.noClaim
+                                                    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                                     (Option.some es2) (CljCore.okTm (CljCore.Tm.hmap CljCore.Ord.hashed es2)))
                              (CljCore.Ord.ins) (CljCore.assocMapA am es m k v))
     _ (CljCore.assocTm m k v)))
@@ -1404,7 +1404,7 @@
     (List.cons e r) (match (CljCore.assocFull am m (CljCore.Entry.k e) (CljCore.Entry.v e))
                       (CljCore.PrimRes.ok m2) (CljCore.assocEnts am m2 r)
                       (CljCore.PrimRes.fail k s) (CljCore.PrimRes.fail k s)
-                      (CljCore.PrimRes.noClaim) CljCore.PrimRes.noClaim)))
+                      (CljCore.PrimRes.noClaim w) (CljCore.PrimRes.noClaim w))))
 
 (a/defn CljCore.conjPair [am :- (=> Nat Bool Bool), m :- CljCore.Tm, x :- CljCore.Tm, ys :- (List CljCore.Tm)] CljCore.PrimRes
   (match ys
@@ -1417,13 +1417,13 @@
   (match x
     (CljCore.Tm.ent e) (CljCore.assocFull am m (CljCore.Entry.k e) (CljCore.Entry.v e))
     (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.conjPair am m x ys) _ (CljCore.lift2v CljM.conj1 m x))
-    (CljCore.Tm.hmap o es) (match o (CljCore.Ord.ins) (CljCore.assocEnts am m es) (CljCore.Ord.hashed) CljCore.PrimRes.noClaim)
+    (CljCore.Tm.hmap o es) (match o (CljCore.Ord.ins) (CljCore.assocEnts am m es) (CljCore.Ord.hashed) (CljCore.PrimRes.noClaim CljCore.Why.hashOrder))
     _ (match (CljCore.isNilTm x) true (CljCore.okTm m) false (CljCore.lift2v CljM.conj1 m x))))
 
 ;; conj onto a set: the element appended unless an equal one is there
 (a/defn CljCore.conjSetTm [s :- CljCore.Tm, ys :- (List CljCore.Tm), x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.memberEq x ys)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some b) (match b
                       true (CljCore.okTm s)
                       false (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.set (List.append CljCore.Tm ys (CljCore.one x)))))))
@@ -1451,8 +1451,8 @@
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.vec) (CljCore.okTm (CljCore.lastOr ys))
                              (CljCore.Kind.list) (match ys (List.nil) (CljCore.okTm CljCore.nilTm) (List.cons y r) (CljCore.okTm y))
-                             _ CljCore.PrimRes.noClaim)
-    _ (match (CljCore.isNilTm x) true (CljCore.okTm x) false CljCore.PrimRes.noClaim)))
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (match (CljCore.isNilTm x) true (CljCore.okTm x) false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 (a/defn CljCore.popTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
@@ -1463,21 +1463,21 @@
                              (CljCore.Kind.list) (match ys
                                                    (List.nil) CljCore.stateFail
                                                    (List.cons y r) (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.list r)))
-                             _ CljCore.PrimRes.noClaim)
-    _ (match (CljCore.isNilTm x) true (CljCore.okTm x) false CljCore.PrimRes.noClaim)))
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (match (CljCore.isNilTm x) true (CljCore.okTm x) false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 (a/defn CljCore.subvecTm [v :- CljCore.Tm, s :- CljCore.Tm, e :- CljCore.Tm] CljCore.PrimRes
   (match v
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.vec) (match (CljCore.intArg s)
-                                                  (Option.none) CljCore.PrimRes.noClaim
+                                                  (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                                   (Option.some i) (match (CljCore.intArg e)
-                                                                    (Option.none) CljCore.PrimRes.noClaim
+                                                                    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                                                                     (Option.some j) (match (Bool.and (<= 0 i) (Bool.and (<= i j) (<= j (Int.ofNat (List.length CljCore.Tm ys)))))
                                                                                       true (CljCore.okTm (CljCore.Tm.coll CljCore.Kind.vec (List.take CljCore.Tm (Int.toNat (- j i)) (List.drop CljCore.Tm (Int.toNat i) ys))))
                                                                                       false CljCore.indexFail)))
-                             _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 ;; ---------------------------------------------------------------------------
 ;; Type predicates. char?: a char on the JVM; on cljs a string of one unit (chars are strings
@@ -1496,7 +1496,7 @@
     (CljCore.Tm.coll k ys) (CljCore.okBool false)
     (CljCore.Tm.hmap o es) (CljCore.okBool false)
     (CljCore.Tm.ent e) (CljCore.okBool false)
-    _ (match (CljCore.opaque x) true (CljCore.okBool false) false CljCore.PrimRes.noClaim)))
+    _ (match (CljCore.opaque x) true (CljCore.okBool false) false (CljCore.PrimRes.noClaim CljCore.Why.domain))))
 
 ;; a lazy seq or a Cons cell (LazySeq, Cons: not IDrop on the JVM)
 (a/defn CljCore.lazyQTm [x :- CljCore.Tm] CljCore.PrimRes
@@ -1511,7 +1511,7 @@
 ;; not turn back into an array map, so its order after disj to at most 8 is unknown (no claim).
 
 (a/defn CljCore.noFail [r :- CljCore.PrimRes] CljCore.PrimRes
-  (match r (CljCore.PrimRes.fail k m) CljCore.PrimRes.noClaim _ r))
+  (match r (CljCore.PrimRes.fail k m) (CljCore.PrimRes.noClaim CljCore.Why.domain) _ r))
 
 (a/defn CljCore.zeroNegDiv [f :- (=> Int Int Int), xs :- (List CljCore.Tm)] Bool
   (match xs
@@ -1539,10 +1539,10 @@
 (a/defn CljCore.disjJs [s :- CljCore.Tm, x :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.disjTm s x)
     (CljCore.PrimRes.ok t) (match (Bool.and (Nat.blt 8 (CljCore.setCount s)) (Nat.ble (CljCore.setCount t) 8))
-                             true CljCore.PrimRes.noClaim
+                             true (CljCore.PrimRes.noClaim CljCore.Why.hashOrder)
                              false (CljCore.PrimRes.ok t))
     (CljCore.PrimRes.fail k m) (CljCore.PrimRes.fail k m)
-    (CljCore.PrimRes.noClaim) CljCore.PrimRes.noClaim))
+    (CljCore.PrimRes.noClaim w) (CljCore.PrimRes.noClaim w)))
 
 ;; ---------------------------------------------------------------------------
 ;; Bit-level double comparisons (§3.2): <, <=, >, >=, ==, zero?, pos?, neg? with a double operand,
@@ -1679,7 +1679,7 @@
   (match x
     (CljCore.Tm.lit a) (match a (CljCore.Atom.nil) (CljCore.okBool js) _ (CljCore.okBool false))
     (CljCore.Tm.coll k ys) (match k
-                             (CljCore.Kind.seq o) CljCore.PrimRes.noClaim
+                             (CljCore.Kind.seq o) (CljCore.PrimRes.noClaim CljCore.Why.seqClass)
                              (CljCore.Kind.cons t) (CljCore.okBool false)
                              (CljCore.Kind.lazy) (CljCore.okBool false)
                              (CljCore.Kind.realized) (CljCore.okBool false)
@@ -1698,7 +1698,7 @@
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.vec) (CljCore.okBool true)
                              (CljCore.Kind.cseq n) (CljCore.okBool true)
-                             (CljCore.Kind.seq o) CljCore.PrimRes.noClaim
+                             (CljCore.Kind.seq o) (CljCore.PrimRes.noClaim CljCore.Why.seqClass)
                              _ (CljCore.okBool false))
     (CljCore.Tm.rng s e st) (match e (Option.none) (CljCore.okBool (Bool.not js)) (Option.some en) (CljCore.okBool true))
     (CljCore.Tm.rep n v) (CljCore.okBool true)
@@ -1716,9 +1716,9 @@
 ;; seq after n entries; nil past the end
 (a/defn CljCore.dropTm [x :- CljCore.Tm, nt :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.intArg nt)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some i) (match (< i 1)
-                      true CljCore.PrimRes.noClaim
+                      true (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       false
                       (let [n (Int.toNat i)]
                         (match x
@@ -1728,7 +1728,7 @@
                               false (match k
                                       (CljCore.Kind.vec) (CljCore.PrimRes.ok CljCore.nilTm)
                                       (CljCore.Kind.cseq m) (CljCore.PrimRes.ok CljCore.nilTm)
-                                      _ CljCore.PrimRes.noClaim)
+                                      _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
                               true (match k
                                      (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.cseq (CljCore.leftInChunk cnt n)) (List.drop CljCore.Tm n ys)))
                                      ;; k items left in the current chunk: dropping n < k stays in it; else
@@ -1738,7 +1738,7 @@
                                                                                                    true (Nat.sub m n)
                                                                                                    false (CljCore.leftInChunk (Nat.sub cnt m) (Nat.sub n m))))
                                                                               (List.drop CljCore.Tm n ys)))
-                                     _ CljCore.PrimRes.noClaim)))
+                                     _ (CljCore.PrimRes.noClaim CljCore.Why.domain))))
                           (CljCore.Tm.rng s e st) (match (match e
                                                            (Option.none) true
                                                            (Option.some en) (Nat.blt n (CljCore.rngCount s en st)))
@@ -1754,8 +1754,8 @@
                                                                        true (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins)
                                                                                                                  (List.drop CljCore.Tm n (CljCore.entTms es))))
                                                                        false (CljCore.PrimRes.ok CljCore.nilTm))
-                                                   (CljCore.Ord.hashed) CljCore.PrimRes.noClaim)
-                          _ CljCore.PrimRes.noClaim)))))
+                                                   (CljCore.Ord.hashed) (CljCore.PrimRes.noClaim CljCore.Why.hashOrder))
+                          _ (CljCore.PrimRes.noClaim CljCore.Why.domain))))))
 
 ;; a vector's items as an unchunked seq (a KeySeq, an ArraySeq: keys, vals, sort); nil when empty
 (a/defn CljCore.asSeqTm [x :- CljCore.Tm] CljCore.PrimRes
@@ -1763,7 +1763,7 @@
     (CljCore.Tm.coll k ys) (match ys
                              (List.nil) (CljCore.PrimRes.ok CljCore.nilTm)
                              (List.cons y r) (CljCore.PrimRes.ok (CljCore.Tm.coll (CljCore.Kind.seq CljCore.Ord.ins) ys)))
-    _ CljCore.PrimRes.noClaim))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.emptyListRes [] CljCore.PrimRes (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.list (List.nil CljCore.Tm))))
 
@@ -1772,7 +1772,7 @@
   (match (CljCore.isNilTm n)
     true (CljCore.PrimRes.ok (CljCore.Tm.rep (Option.none Nat) x))
     false (match (CljCore.longArg n)
-            (Option.none) CljCore.PrimRes.noClaim
+            (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
             (Option.some i) (match (< 0 i)
                               true (CljCore.PrimRes.ok (CljCore.Tm.rep (Option.some Nat (Int.toNat i)) x))
                               false CljCore.emptyListRes))))
@@ -1782,17 +1782,17 @@
 ;; the int range is a Range (no claim); a non-long bound is a Range over doubles (no claim)
 (a/defn CljCore.rangeTm [js :- Bool, s :- CljCore.Tm, e :- CljCore.Tm, st :- CljCore.Tm] CljCore.PrimRes
   (match (CljCore.longArg s)
-    (Option.none) CljCore.PrimRes.noClaim
+    (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
     (Option.some a) (match (CljCore.longArg st)
-                      (Option.none) CljCore.PrimRes.noClaim
+                      (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                       (Option.some p)
                       (match (CljCore.isNilTm e)
                         true (match (< 0 p)
                                true (CljCore.PrimRes.ok (CljCore.Tm.rng a (Option.none Int) p))
-                               false CljCore.PrimRes.noClaim)
+                               false (CljCore.PrimRes.noClaim CljCore.Why.domain))
                         false
                         (match (CljCore.longArg e)
-                          (Option.none) CljCore.PrimRes.noClaim
+                          (Option.none) (CljCore.PrimRes.noClaim CljCore.Why.domain)
                           (Option.some b)
                           (match (== p 0)
                             true (match (== a b)
@@ -1802,7 +1802,7 @@
                                     true CljCore.emptyListRes
                                     false (match (Bool.or js (Nat.ble (CljCore.rngCount a b p) 2147483647))
                                             true (CljCore.PrimRes.ok (CljCore.Tm.rng a (Option.some Int b) p))
-                                            false CljCore.PrimRes.noClaim))))))))
+                                            false (CljCore.PrimRes.noClaim CljCore.Why.intRange)))))))))
 
 ;; the first min(count, 32) items of a range from its start (LongChunk, IntegerRangeChunk)
 (a/defn CljCore.rngItems32 [s :- Int, e :- (Option Int), st :- Int] (List CljCore.Tm)
@@ -1819,9 +1819,9 @@
     (CljCore.Tm.chunked xs tl) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk xs))
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.cseq n) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk (List.take CljCore.Tm n ys)))
-                             _ CljCore.PrimRes.noClaim)
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
     (CljCore.Tm.rng s e st) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk (CljCore.rngItems32 s e st)))
-    _ CljCore.PrimRes.noClaim))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.chunkRestTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
@@ -1833,11 +1833,11 @@
                                                                                                                          true 32
                                                                                                                          false (List.length CljCore.Tm (List.drop CljCore.Tm n ys))))
                                                                                                          (List.drop CljCore.Tm n ys))))
-                             _ CljCore.PrimRes.noClaim)
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
     (CljCore.Tm.rng s e st) (match (match e (Option.none) true (Option.some en) (Nat.blt 32 (CljCore.rngCount s en st)))
                               true (CljCore.PrimRes.ok (CljCore.Tm.rng (+ s (* st 32)) e st))
                               false CljCore.emptyListRes)
-    _ CljCore.PrimRes.noClaim))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.chunkConsTm [c :- CljCore.Tm, r :- CljCore.Tm] CljCore.PrimRes
   (match c
@@ -1845,13 +1845,13 @@
                              (CljCore.Kind.chunk) (match ys
                                                     (List.nil) (CljCore.PrimRes.ok r)
                                                     (List.cons y r2) (CljCore.PrimRes.ok (CljCore.Tm.chunked ys r)))
-                             _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+                             _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.chunkOfTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x
-    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk ys)) _ CljCore.PrimRes.noClaim)
-    _ CljCore.PrimRes.noClaim))
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.PrimRes.ok (CljCore.Tm.coll CljCore.Kind.chunk ys)) _ (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 (a/defn CljCore.reducedQTm [x :- CljCore.Tm] CljCore.PrimRes
   (match x (CljCore.Tm.red y) (CljCore.okBool true) _ (CljCore.okBool false)))
@@ -1869,6 +1869,14 @@
 
 ;; ---------------------------------------------------------------------------
 ;; The JVM table, under a profile's array-map rule am (Clojure 1.12: arrayMap8)
+
+;; D26: IEditableCollection (what transient takes): a vector (not a subvector or map entry), an
+;; array or hash map, a hash set
+(a/defn CljCore.editableQTm [x :- CljCore.Tm] CljCore.PrimRes
+  (match x
+    (CljCore.Tm.coll k ys) (match k (CljCore.Kind.vec) (CljCore.okBool true) (CljCore.Kind.set) (CljCore.okBool true) _ (CljCore.okBool false))
+    (CljCore.Tm.hmap o es) (CljCore.okBool true)
+    _ (CljCore.okBool false)))
 
 (a/defn CljCore.primsJvmA [am :- (=> Nat Bool Bool), op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match op
@@ -1984,7 +1992,10 @@
     (CljCore.PrimOp.chunkRest) (CljCore.on1 CljCore.chunkRestTm xs)
     (CljCore.PrimOp.chunkCons) (CljCore.on2 CljCore.chunkConsTm xs)
     (CljCore.PrimOp.chunkOf) (CljCore.on1 CljCore.chunkOfTm xs)
-    _ CljCore.PrimRes.noClaim))
+    ;; D26
+    (CljCore.PrimOp.editableQ) (CljCore.on1 CljCore.editableQTm xs)
+    (CljCore.PrimOp.failAccess) (CljCore.PrimRes.fail CljCore.ErrKind.illegalAccess CljCore.nilTm)
+    _ (CljCore.PrimRes.noClaim CljCore.Why.domain)))
 
 ;; The JVM 1.12 table
 (a/defn CljCore.primsJvm [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
@@ -2032,12 +2043,12 @@
 
 (a/defn CljCore.jsResult [r :- CljCore.PrimRes] CljCore.PrimRes
   (match r
-    (CljCore.PrimRes.ok v) (match (CljCore.jsArgOk v) true r false CljCore.PrimRes.noClaim)
+    (CljCore.PrimRes.ok v) (match (CljCore.jsArgOk v) true r false (CljCore.PrimRes.noClaim CljCore.Why.jsNum))
     (CljCore.PrimRes.fail k m) (match k
                                  (CljCore.ErrKind.index) r
                                  (CljCore.ErrKind.info) r
-                                 _ CljCore.PrimRes.noClaim)
-    (CljCore.PrimRes.noClaim) r))
+                                 _ (CljCore.PrimRes.noClaim CljCore.Why.jsError))
+    (CljCore.PrimRes.noClaim w) r))
 
 ;; list? on the js hosts: a Cons cell is an IList there (M0 :ev/recur-variadic-rest-as-seq), and
 ;; the realized cells of a lazy seq may be Cons cells or not (chunking): no claim. S4b: a Cons cell
@@ -2047,7 +2058,7 @@
     (CljCore.Tm.scons y tl) (CljCore.okBool true)
     (CljCore.Tm.coll k ys) (match k
                              (CljCore.Kind.cons t) (CljCore.okBool true)
-                             (CljCore.Kind.realized) CljCore.PrimRes.noClaim
+                             (CljCore.Kind.realized) (CljCore.PrimRes.noClaim CljCore.Why.seqClass)
                              _ (CljCore.predTm CljM.listQ x))
     _ (match (CljCore.lazyPred CljCore.PrimOp.listQ x)
         (Option.some b) (CljCore.okBool b)
@@ -2091,12 +2102,12 @@
 
 (a/defn CljCore.primsJsOn [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match op
-    (CljCore.PrimOp.identical) (match (CljCore.anyKw xs) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))
+    (CljCore.PrimOp.identical) (match (CljCore.anyKw xs) true (CljCore.PrimRes.noClaim CljCore.Why.identity) false (CljCore.primsJvm op xs))
     (CljCore.PrimOp.listQ) (CljCore.on1 CljCore.listQJs xs)
     (CljCore.PrimOp.seq) (CljCore.on1 (CljCore.seqOfTmR CljCore.Kind.realized) xs)
     (CljCore.PrimOp.next) (CljCore.on1 (CljCore.nextTmR CljCore.Kind.realized) xs)
-    (CljCore.PrimOp.nth) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false CljCore.PrimRes.noClaim)
-    (CljCore.PrimOp.nth3) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false CljCore.PrimRes.noClaim)
+    (CljCore.PrimOp.nth) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false (CljCore.PrimRes.noClaim CljCore.Why.domain))
+    (CljCore.PrimOp.nth3) (match (CljCore.jsIndexed xs) true (CljCore.primsJvm op xs) false (CljCore.PrimRes.noClaim CljCore.Why.domain))
     (CljCore.PrimOp.compare) (CljCore.on2 CljCore.compareJs xs)
     (CljCore.PrimOp.charQ) (CljCore.on1 CljCore.charQJs xs)
     (CljCore.PrimOp.jsQ) (CljCore.okBool true)
@@ -2106,17 +2117,19 @@
     (CljCore.PrimOp.countedQ) (CljCore.on1 (CljCore.countedQTm true) xs)
     (CljCore.PrimOp.idropQ) (CljCore.on1 (CljCore.idropQTm true) xs)
     (CljCore.PrimOp.range) (CljCore.on3 (CljCore.rangeTm true) xs)
-    _ (match (Bool.or (CljCore.negZero op xs) (CljCore.negZeroS4 op xs)) true CljCore.PrimRes.noClaim false (CljCore.primsJvm op xs))))
+    _ (match (Bool.or (CljCore.negZero op xs) (CljCore.negZeroS4 op xs)) true (CljCore.PrimRes.noClaim CljCore.Why.jsNum) false (CljCore.primsJvm op xs))))
 
 (a/defn CljCore.primsJsChecked [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match (Bool.and (CljCore.jsArgsOk xs) (Bool.not (CljCore.strAsColl op xs)))
     true (CljCore.jsResult (CljCore.primsJsOn op xs))
-    false CljCore.PrimRes.noClaim))
+    false (CljCore.PrimRes.noClaim (match (CljCore.jsArgsOk xs) false CljCore.Why.jsNum true CljCore.Why.domain))))
 
-;; case without a match throws a js/Error on cljs too (its kind is caught only by :default)
+;; case without a match throws a js/Error on cljs too (its kind is caught only by :default), and so
+;; does a transient used after persistent! (D26)
 (a/defn CljCore.primsJs [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
   (match op
     (CljCore.PrimOp.noMatch) (CljCore.PrimRes.fail CljCore.ErrKind.illegalArg CljCore.nilTm)
+    (CljCore.PrimOp.failAccess) (CljCore.PrimRes.fail CljCore.ErrKind.illegalAccess CljCore.nilTm)
     _ (CljCore.primsJsChecked op xs)))
 
 ;; ---------------------------------------------------------------------------
@@ -2132,9 +2145,9 @@
                               (List.cons a r) (match r
                                                 (List.cons b r2) (match (Bool.and (CljCore.mapOrNil a) (CljCore.mapOrNil b))
                                                                    true (prims op xs)
-                                                                   false CljCore.PrimRes.noClaim)
-                                                _ CljCore.PrimRes.noClaim)
-                              _ CljCore.PrimRes.noClaim)
+                                                                   false (CljCore.PrimRes.noClaim CljCore.Why.domain))
+                                                _ (CljCore.PrimRes.noClaim CljCore.Why.shape))
+                              _ (CljCore.PrimRes.noClaim CljCore.Why.shape))
     _ (prims op xs)))
 
 (a/defn CljCore.primsJvm113 [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
@@ -2144,6 +2157,24 @@
   (CljCore.merge113 CljCore.primsJs op xs))
 
 ;; ---------------------------------------------------------------------------
+;; A table's generic no claim (Why.domain) names the primitive that declined (Why.prim op): the
+;; profiles use the tables through `withOp`, which changes nothing else.
+(a/defn CljCore.opWhy [op :- CljCore.PrimOp, w :- CljCore.Why] CljCore.Why
+  (match w (CljCore.Why.domain) (CljCore.Why.prim op) _ w))
+
+(a/defn CljCore.withOp [r :- CljCore.PrimRes, op :- CljCore.PrimOp] CljCore.PrimRes
+  (match r (CljCore.PrimRes.noClaim w) (CljCore.PrimRes.noClaim (CljCore.opWhy op w)) _ r))
+
+(a/defn CljCore.primsJvmO [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.withOp (CljCore.primsJvm op xs) op))
+(a/defn CljCore.primsJvm113O [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.withOp (CljCore.primsJvm113 op xs) op))
+(a/defn CljCore.primsJsO [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.withOp (CljCore.primsJs op xs) op))
+(a/defn CljCore.primsNbbO [op :- CljCore.PrimOp, xs :- (List CljCore.Tm)] CljCore.PrimRes
+  (CljCore.withOp (CljCore.primsNbb op xs) op))
+
+;; ---------------------------------------------------------------------------
 ;; The profiles (§3.6): jvm112, jvm113, bb, js, nbb. Fields: tower charIsStr arrayMap hashOrd prims throwAny catches
 ;; defValue setRoot bindNonDyn arityCheck staticReject directLink chunk lz (S4b, §10.7: vecChunkMin
 ;; conjSeqs; JVM 1 true, js 33 false).
@@ -2151,31 +2182,31 @@
 ;; Clojure 1.12 on the JVM (M0 clj-1.12)
 (a/defn CljCore.jvm112 [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap8 CljCore.HashOrd.any
-                   CljCore.primsJvm false CljCore.catchesJvm CljCore.DefVal.var
+                   CljCore.primsJvmO false CljCore.catchesJvm CljCore.DefVal.var
                    CljCore.SetRoot.throws false true true false 32 (CljCore.LzProfile.mk 1 true)))
 
 ;; Clojure 1.13.0-alpha11 on the JVM (M0 clj-1.13): the 1.12 library with 1.13's array-map
 ;; rule (arrayMap113, Q13) and merge on non-maps as no claim (merge113, below)
 (a/defn CljCore.jvm113 [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap113 CljCore.HashOrd.any
-                   CljCore.primsJvm113 false CljCore.catchesJvm CljCore.DefVal.var
+                   CljCore.primsJvm113O false CljCore.catchesJvm CljCore.DefVal.var
                    CljCore.SetRoot.throws false true true false 32 (CljCore.LzProfile.mk 1 true)))
 
 ;; babashka: the JVM library under SCI, which does not reject statically (D11)
 (a/defn CljCore.bb [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.jvm false CljCore.arrayMap8 CljCore.HashOrd.any
-                   CljCore.primsJvm false CljCore.catchesJvm CljCore.DefVal.var
+                   CljCore.primsJvmO false CljCore.catchesJvm CljCore.DefVal.var
                    CljCore.SetRoot.throws false true false false 32 (CljCore.LzProfile.mk 1 true)))
 
 ;; ClojureScript (M0 cljs)
 (a/defn CljCore.js [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
-                   CljCore.primsJs true CljCore.catchesJs CljCore.DefVal.value
+                   CljCore.primsJsO true CljCore.catchesJs CljCore.DefVal.value
                    CljCore.SetRoot.sets true false true false 32 (CljCore.LzProfile.mk 33 false)))
 
 ;; nbb: the cljs library under SCI; def gives the var (M0 :eval/def-returns-var), and SCI
 ;; refuses to bind a non-dynamic var (M0 :dyn/binding-non-dynamic)
 (a/defn CljCore.nbb [] CljCore.Host
   (CljCore.Host.mk CljCore.Tower.js true CljCore.arrayMap8 CljCore.HashOrd.any
-                   CljCore.primsNbb true CljCore.catchesJs CljCore.DefVal.var
+                   CljCore.primsNbbO true CljCore.catchesJs CljCore.DefVal.var
                    CljCore.SetRoot.sets false false false false 32 (CljCore.LzProfile.mk 33 false)))

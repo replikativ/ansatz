@@ -27,6 +27,7 @@
   (:require [ansatz.core :as a]
             [ansatz.codegen.lean-runtime :as rt]
             [ansatz.clj-core :as cc]
+            [ansatz.clj-core.causes :as causes]
             [ansatz.clj-core.embed :as emb]
             [ansatz.clj-core.front :as front]
             [clojure.java.io :as io]))
@@ -98,14 +99,15 @@
 
 (defn run-move
   "`CljCore.runC H or fuel c` computed by iterating the compiled `CljCore.move`: [result config].
-   Under `*max-depth*`, a context deeper than the bound ends the run exhausted."
+   Under `*max-depth*`, a context deeper than the bound ends the run exhausted, marked
+   [3 :depth] (the runner's cause :resource/depth)."
   [H orc fuel c]
   (let [move (cc/core-fn "CljCore.move")
         limit *max-depth*]
     (loop [k fuel c c]
       (cond
         (zero? k) [[3] c]
-        (and limit (zero? (bit-and k 1023)) (context-depth> (nth c 6) limit)) [[3] c]
+        (and limit (zero? (bit-and k 1023)) (context-depth> (nth c 6) limit)) [[3 :depth] c]
         :else
         (let [m (move H orc c)]
           (if (= 0 (nth m 0))
@@ -199,7 +201,7 @@
 (defn eval-top
   "Load one top-level form on session s: [outcome s'], outcome {:result r :heap h} (the runtime
    Result, and the heap after it, through which a lazy sequence in it is read: `decode`) or the
-   front end's {:rejected …} / {:no-claim …}."
+   front end's {:rejected …} / {:outside … :cause k} / {:no-claim … :cause k}."
   [s form & {:keys [fuel] :or {fuel default-fuel}}]
   (reduce (fn [[o s] f]
             (if (and o (not (and (:result o) (= 0 (nth (:result o) 0)))))
@@ -209,7 +211,7 @@
                   (let [[res s2] (load-tm s (:defs r) (:dyns r) t fuel)] [{:result res :heap (nth (:config s2) 2)} s2])
                   (do
                     ;; the host may still define names in it: later references are no claim
-                    (when-let [sh (and (:no-claim r) (get-in s [:env :shadowed]))]
+                    (when-let [sh (and (or (:no-claim r) (:outside r)) (get-in s [:env :shadowed]))]
                       (swap! sh into (front/names-maybe-defined (:env s) f)))
                     [r s])))))
           [nil s] (top-forms form)))
@@ -218,7 +220,7 @@
   "A probe as the eval runner of tools/clj-hosts runs it: the :setup forms at top level, then
    (fn [] FORM) is analyzed and called, and its value observed as clj-hosts.norm realizes it
    (the prelude's `observe`, doc/clj-core-design.md §10.5: after the call, outside its try).
-   [outcome s'], outcome {:result r :heap h} | {:rejected …} | {:no-claim …} |
+   [outcome s'], outcome {:result r :heap h} | {:rejected …} | {:outside …} | {:no-claim …} |
    {:setup-failed outcome}."
   [s {:keys [setup form]} & {:keys [fuel] :or {fuel default-fuel}}]
   (let [[so s] (reduce (fn [[_ s] f]
@@ -234,6 +236,15 @@
 ;; ── Values back to Clojure ──────────────────────────────────────────────────────────────────
 
 (defn- unclaimable [what] (throw (ex-info "clj-core: no Clojure value" {::unclaimable what})))
+
+(defn- multifn?
+  "Is closure term t a multimethod of the prelude (multi-new's (fn [& args] (multi-dispatch …))):
+   a MultiFn, which the hosts print as an object, not a fn (D26)."
+  [t]
+  (let [ars (seq (nth t 3))
+        b (when (= 1 (count ars)) (:body (first ars)))]
+    (boolean (and (vector? b) (= 10 (nth b 0)) (vector? (nth b 1)) (= 14 (nth (nth b 1) 0))
+                  (= "clojure.core/multi-dispatch" (apply str (map char (nth (nth b 1) 1))))))))
 
 (defn units->str "A string from UTF-16 code units." [us] (String. (char-array (map char us))))
 
@@ -383,7 +394,9 @@
           9 xs))
     2 (let [[_ _ es] t] (into {} (map (fn [e] [(decode (:k e)) (decode (:v e))])) es))
     3 (let [e (nth t 1)] (clojure.lang.MapEntry. (decode (:k e)) (decode (:v e))))
-    4 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) 0]})
+    4 (if (multifn? t)
+        (unclaimable :multifn)
+        (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) 0]}))
     5 (with-meta (fn [& _] (unclaimable :closure-called)) {:closure [(nth t 1) (inc (nth t 3))]})
     6 (var-value (nth t 1))
     ;; S4b: a lazy sequence (a LazySeq, an Iterate or Cycle node, a Cons cell over a lazy rest, a
@@ -402,12 +415,24 @@
         (RuntimeException. (str "a built-in error of kind " (nth front/err-kinds k)))))
     (decode x)))
 
+(defn why-cause
+  "The cause (a key of ansatz.clj-core.causes/registry) of a runtime CljCore.Why value
+   ([ctor-index field…]): the Why constructor's key, `:prim/OP` for a primitive that declined,
+   the prelude's keyword for a named cause (nil when it named none)."
+  [w]
+  (let [i (long (nth w 0))
+        k (nth @front/why-names i)]
+    (case k
+      :prim (keyword "prim" (name (nth @front/prim-names (long (or (nth w 1) 0)))))
+      :named (let [x (try (decode (nth w 1)) (catch Exception _ nil))] (when (keyword? x) x))
+      (causes/why-cause k))))
+
 (defn result-value
-  "A Result as {:value v} | {:thrown obj} | {:no-claim true} | {:exhausted true}; a lazy
+  "A Result as {:value v} | {:thrown obj} | {:no-claim true :cause k} | {:exhausted true}; a lazy
    sequence in it is read through `*heap*` (with-heap)."
   [r]
   (case (long (nth r 0))
     0 {:value (decode (nth r 1))}
     1 {:thrown (thrown-object (nth r 1))}
-    2 {:no-claim true}
+    2 {:no-claim true :cause (why-cause (nth r 1))}
     3 {:exhausted true}))
