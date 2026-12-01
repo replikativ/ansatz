@@ -14,6 +14,7 @@
    Moved from ansatz.clj-model-test with the module."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.edn :as edn]
+            [clojure.string :as str]
             [ansatz.core :as a]
             [ansatz.fixtures :as fixtures]
             [ansatz.clj-model :as m]
@@ -724,7 +725,16 @@
 
 (def ^:private hosts-dir "../../tools/clj-hosts")
 
-(deftest clj-core-model-corpus-gate
+(defn- gate-profile?
+  "Is `profile` (\"model-jvm112\") selected by CLJ_CORE_GATE_PROFILES (a comma list such as
+   \"jvm112,js\"; unset or empty = all)? CI runs one profile per parallel job."
+  [profile]
+  (let [sel (some-> (System/getenv "CLJ_CORE_GATE_PROFILES") str/trim not-empty)]
+    (or (nil? sel)
+        (contains? (set (map #(str "model-" (str/replace (str/trim %) #"^model-" "")) (str/split sel #",")))
+                   profile))))
+
+(deftest ^:gate clj-core-model-corpus-gate
   ;; the harness's model corpus (tools/clj-hosts/model-corpus.edn: since S4 stage 2 the full M0
   ;; corpus but its hosts-only files) on the five profiles, each against its
   ;; host's committed claims (results/results.edn) with the runner's oracle search: no model-bug,
@@ -742,7 +752,7 @@
     ;; 4M moves per form (the report's 50M would add minutes for two probes: a million-step loop,
     ;; a 5000-deep lazy nesting); exhausted is no claim
     (with-bindings {results-dir (str hosts-dir "/results") fuel 4000000}
-      (doseq [{:keys [profile host] :as p} profiles]
+      (doseq [{:keys [profile host] :as p} (filter (comp gate-profile? :profile) profiles)]
         (let [claims (read-claims host)
               bugs (atom [])
               unattributed (atom [])

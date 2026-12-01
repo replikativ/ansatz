@@ -66,8 +66,8 @@ jobs:
           command: ./bin/check-clj-core-isolation
       - run:
           name: Test the EPL-1.0 CljCore module and build its release bytes
-          command: ./bin/run-clj-core-checks
-          # the install and the first profile of the model-corpus gate print nothing for ~10 min on medium
+          # the model-corpus gate runs per profile in the parallel test-clj-core-gate jobs
+          command: ./bin/run-clj-core-checks --no-gate
           no_output_timeout: 20m
       - run:
           name: Retain the exact checked CljCore release bytes
@@ -136,6 +136,23 @@ jobs:
           name: Deploy the exact checked optional SDK release to Clojars
           command: ./bin/deploy-lean-jvm-prepared
 
+  test-clj-core-gate:
+    executor: tools/clojurecli
+    resource_class: medium
+    parameters:
+      profile:
+        type: string
+    environment:
+      ANSATZ_STORE_DIR: /tmp/ansatz-ci-empty-stores
+    steps:
+      - attach_workspace:
+          at: /home/circleci
+      - run:
+          name: CljCore model-corpus gate on << parameters.profile >>
+          command: ./bin/run-clj-core-checks --gate << parameters.profile >>
+          # the install and one profile print nothing for ~15 min on medium
+          no_output_timeout: 25m
+
   clj-core-deploy:
     executor: tools/clojurecli
     resource_class: medium
@@ -179,6 +196,36 @@ workflows:
           context: docker-deploy
           requires:
             - tools/build
+      - test-clj-core-gate:
+          name: test-clj-core-gate-jvm112
+          profile: jvm112
+          context: docker-deploy
+          requires:
+            - tools/build
+      - test-clj-core-gate:
+          name: test-clj-core-gate-jvm113
+          profile: jvm113
+          context: docker-deploy
+          requires:
+            - tools/build
+      - test-clj-core-gate:
+          name: test-clj-core-gate-bb
+          profile: bb
+          context: docker-deploy
+          requires:
+            - tools/build
+      - test-clj-core-gate:
+          name: test-clj-core-gate-js
+          profile: js
+          context: docker-deploy
+          requires:
+            - tools/build
+      - test-clj-core-gate:
+          name: test-clj-core-gate-nbb
+          profile: nbb
+          context: docker-deploy
+          requires:
+            - tools/build
       - tools/deploy:
           context:
             - clojars-deploy
@@ -192,6 +239,11 @@ workflows:
             - test-lean-jvm-sdk
             - test-lean-jvm-native
             - test-clj-core
+            - test-clj-core-gate-jvm112
+            - test-clj-core-gate-jvm113
+            - test-clj-core-gate-bb
+            - test-clj-core-gate-js
+            - test-clj-core-gate-nbb
       - lean-jvm-deploy:
           context:
             - clojars-deploy
@@ -213,6 +265,11 @@ workflows:
           requires:
             - tools/deploy
             - test-clj-core
+            - test-clj-core-gate-jvm112
+            - test-clj-core-gate-jvm113
+            - test-clj-core-gate-bb
+            - test-clj-core-gate-js
+            - test-clj-core-gate-nbb
       - tools/release:
           context:
             - github-token
