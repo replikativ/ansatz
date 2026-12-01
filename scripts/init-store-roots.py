@@ -283,7 +283,7 @@ def simp_default_set_names():
     test/ansatz/tactic/tactic_constants_test.clj is the guard that keeps them resolving."""
     src = open(SIMP_SRC, encoding="utf-8").read()
     out = set()
-    for var in ("default-simp-lemmas", "simp-only-builtins"):
+    for var in ("legacy-default-simp-lemmas", "simp-only-builtins"):
         m = re.search(r"\(def [^\n]*" + re.escape(var) + r"\b(.*?)\n\n", src, re.S)
         if m:
             out |= set(re.findall(r'"([A-Za-z_][A-Za-z0-9_.\'₀-₉]*)"', m.group(1)))

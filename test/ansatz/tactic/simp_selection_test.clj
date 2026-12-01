@@ -307,3 +307,30 @@
         (is (= [expr] (normal-form expr [] opts)))
         (is (= [(c expected)] (normal-form expr [(str carrier ".reduce" op)] opts)))
         (is (= [(c expected)] (normal-form expr [] (assoc opts :only? false :decide? false))))))))
+
+(deftest the-default-set-is-leans-simp-extension
+  ;; test/lean/simp_selection.lean: Lean's default set is getSimpTheorems — `not_true`/`not_false`
+  ;; are not in it, `not_true_eq_false`, the Nat packing lemmas and `Nat.ble_eq` are
+  (let [env (a/env)
+        nat (c "Nat")
+        prop (e/sort' lvl/zero)
+        x (e/fvar 102) y (e/fvar 103)
+        xy {:extra-lctx {102 {:tag :local :id 102 :name (name/binder "x") :type nat}
+                         103 {:tag :local :id 103 :name (name/binder "y") :type nat}}}
+        op (fn [method cls inst a b]
+             (e/app* (e/const' (name/from-string method) [lvl/zero lvl/zero lvl/zero]) nat nat nat
+                     (e/app* (e/const' (name/from-string cls) [lvl/zero]) nat (c inst)) a b))]
+    (is (nil? (#'simp/default-core-lemmas env)) "no hand-picked additions")
+    (doseq [n ["not_true" "not_false"]]
+      (is (not (attrs/simp-registered? env n false)) n))
+    (doseq [n ["not_true_eq_false" "not_false_eq_true" "Nat.add_eq" "Nat.sub_eq" "Nat.mul_eq"
+               "Nat.le_eq" "Nat.ble_eq"]]
+      (is (attrs/simp-registered? env n false) n))
+    (is (= [(c "False")] (normal-form (e/app (c "Not") (c "True")) [] {:only? false :result-type prop})))
+    (is (= [(c "True")] (normal-form (e/app (c "Not") (c "False")) [] {:only? false :result-type prop})))
+    (is (= [(op "HAdd.hAdd" "instHAdd" "instAddNat" x (op "HMul.hMul" "instHMul" "instMulNat" y x))]
+           (normal-form (e/app* (c "Nat.add") x (e/app* (c "Nat.mul") y x)) [] (assoc xy :only? false))))
+    (is (= [(e/app* (e/const' (name/from-string "LE.le") [lvl/zero]) nat (c "instLENat") x y)]
+           (normal-form (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) (c "Bool")
+                                (e/app* (c "Nat.ble") x y) (c "Bool.true"))
+                        [] (assoc xy :only? false :result-type prop))))))

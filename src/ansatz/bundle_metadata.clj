@@ -31,6 +31,9 @@
          ("unfold" "extern" "class" "recursive" "smart-unfolding" "unification-hint")
          (keys? row #{:kind :name} #{})
          ("csimp" "impl") (and (keys? row #{:kind :name :target} #{}) (name? target))
+         ;; Lean Meta/Instances.lean DefaultInstanceEntry: instance, its class, priority
+         "default-instance" (and (keys? row #{:kind :name :target :prio} #{}) (name? target)
+                                 (priority? prio))
          "reducibility" (and (keys? row #{:kind :name :status} #{})
                              (contains? reducibility-statuses (:status row)))
          "unfold-thms" (and (keys? row #{:kind :name :theorems} #{})
@@ -195,6 +198,7 @@
                                                (contains? row :witness)
                                                (conj [:csimp-witness (:witness row)]))
                                      "impl" [[:implementation-target (:target row)]]
+                                     "default-instance" [[:default-instance-class (:target row)]]
                                      "unfold-thms" (mapv #(vector :unfold-theorem %) (:theorems row))
                                      [])
                             :instances [[:instance-class (:class row)]]
@@ -263,7 +267,7 @@
   (let [selected (filterv #(contains? names (:name %)) (checked-rows role rows))]
     (doseq [row selected
             referenced (case role
-                         :attrs (case (:kind row) ("csimp" "impl") [(:target row)]
+                         :attrs (case (:kind row) ("csimp" "impl" "default-instance") [(:target row)]
                                       "unfold-thms" (:theorems row) [])
                          :instances [(:class row)] :matchers [])]
       (when-not (contains? names referenced)

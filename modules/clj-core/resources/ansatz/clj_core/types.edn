@@ -60,6 +60,14 @@
 ;; roots (alterRoot bindRoot rawRoot boundQ), litPerm (a literal's parts in the oracle's
 ;; order) and lazyOf (a lazy library function's eager result).
 ;; S4's map entries: key val find mapEntryQ, and empty.
+;; S4 stage 2's library (prims.edn "S4 stage 2"): integer division and the other long operations
+;; (quot rem mod div max2 min2 abs), compare, names (keyword keyword2 symbol symbol2 name namespace),
+;; strings (subs subs3 upperCase lowerCase blankQ startsWithQ endsWithQ includesQ), maps and sets
+;; on terms (dissoc disj containsQ hashMap setOf), stacks and subvectors (peek pop subvec), type
+;; predicates (charQ sequentialQ integerQ evenQ oddQ), merge2 (one step of merge), jsQ (the
+;; tower, for the prelude's functions whose cljs.core definitions differ) and lazyQ (a lazy seq
+;; or a Cons cell: what clojure.core's instance? checks tell apart from a collection's seq), and
+;; noMatch (case without a matching clause: IllegalArgumentException, on cljs an Error).
 (a/inductive CljCore.PrimOp []
   (add) (sub) (lt) (eq) (identical) (count) (conj) (get) (assoc)
   (mul) (inc) (dec) (neg) (le) (gt) (ge) (numEq) (zeroQ) (posQ) (negQ) (nilQ) (num) (boolean)
@@ -74,7 +82,14 @@
   (atom) (volatile) (reset) (vreset) (swap) (swapEnd) (cas) (volatileQ)
   (alterRoot) (bindRoot) (rawRoot) (boundQ)
   (litPerm) (lazyOf)
-  (key) (val) (find) (mapEntryQ) (empty))
+  (key) (val) (find) (mapEntryQ) (empty)
+  (quot) (rem) (mod) (div) (max2) (min2) (abs) (compare)
+  (keyword) (keyword2) (symbol) (symbol2) (name) (namespace)
+  (subs) (subs3) (upperCase) (lowerCase) (blankQ) (startsWithQ) (endsWithQ) (includesQ)
+  (dissoc) (disj) (containsQ) (hashMap) (setOf)
+  (peek) (pop) (subvec)
+  (charQ) (sequentialQ) (integerQ) (evenQ) (oddQ)
+  (merge2) (jsQ) (lazyQ) (noMatch))
 
 ;; ── Terms (§3.3): the mutual block {Tm, Arity, Entry, Catch} ───────────────────────────────
 ;; De Bruijn; the last parameter is index 0. An Arity body binds the self function (fnv with
