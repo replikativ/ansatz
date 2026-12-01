@@ -51,8 +51,8 @@
     (is (= di/legacy-default-instances (env/get-extension legacy :default-instances)))
     (testing "a corpus with the rows is not legacy"
       (is (nil? (env/get-extension (:env (#'a/prepare-proof-session base nil nil
-                                                                     {:attrs (attrs/bundled-attrs) :matchers {}
-                                                                      :instances (env/get-extension env :instances)}))
+                                                                    {:attrs (attrs/bundled-attrs) :matchers {}
+                                                                     :instances (env/get-extension env :instances)}))
                                    :default-instances-legacy))))))
 
 (deftest an-env-without-the-extension-has-no-default-instances
