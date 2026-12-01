@@ -2541,17 +2541,23 @@ neither move nor consult the oracle more; `decode` reads lazy sequences through 
 (`with-heap`), at most 1001 items. The model corpus gate runs `22-laziness` too, against the
 host claims of a full `bb hosts` + `bb classify` (`results/results.edn`).
 
-**Result.** Measured in a REPL session at the gate's budget (4M moves per form), against the
-committed host claims (`results/results.edn`, M0 corpus) and the S4b.0 host claims of
-`22-laziness` (`results/laziness-hosts.md`). **jvm112, the whole model corpus: 0 model-bug, 0
-unresolved**; agreements per corpus file, before (S4 stage 2's report) → after: 10-evaluation
-86 → 88, 15-evaluator 61 → 61, 16-review 11 → 12, 20-data-equality 41 → 42, 21-entries-seqs
-108 → 108, 30-numbers 25 → 25, 40-seqs-laziness 8 → 29, 50-dispatch-state-errors 28 → 28,
-60-strings-names 26 → 26, 80-contract-model 1779 → 1794, 81-contract-dsl 982 → 982,
-90-followups 68 → 68; 22-laziness 130 of 143 (new), before the `svec` fix, which adds
-`:chs/subvec` and `:chs/seq-of-vector-chunked?`. (15-evaluator and 21-entries-seqs first lost
-four agreements, 60 and 105, to `rest` after a map seq's last entry and to type tests on a
-vector holding a lazy seq; the fixes were checked on those probes, not by a full re-run.) `22-laziness` on jvm113, bb, js and nbb:
-0 model-bug (after `svec`), 125–130 agreements. Still open when this was written: the full
-`bb hosts` run whose claims `22-laziness` needs in `results/results.edn` (and so its place in
-`model-corpus.edn` and the CI gate), and the report `results/cljcore.md` at the default budget.
+**Result.** `bb hosts` (all five hosts, twice; 3982 results per run, none incomplete) and `bb
+classify` put `22-laziness` into `results/results.edn`; no existing probe changed its claim.
+`22-laziness` is in `model-corpus.edn`, so the CI gate checks it. `bb cljcore` at the default
+budget, all five profiles, the whole corpus (`results/cljcore.md`): **0 model-bug, 0 unresolved
+on every profile.** Coverage of the whole corpus, S4 stage 2 → S4b (the denominator grows by
+`22-laziness`'s 144 probes): jvm112 84.0 % → 85.5 %, jvm113 83.6 % → 85.1 %, bb 83.6 % → 85.1 %,
+js 72.9 % → 74.7 %, nbb 72.6 % → 74.4 %. Per file on jvm112: 10-evaluation 86 → 89,
+16-review 11 → 12, 20-data-equality 41 → 45, 21-entries-seqs 108 → 109, 40-seqs-laziness
+8 → 32, 80-contract-model 1779 → 1796, the others unchanged; `22-laziness` 131 of 144 on the
+JVM profiles and bb, 129 on js and nbb. 28 hand probes outside `22-laziness` gained a claim
+(the `:lazy/*`, `:lazyex/*` and `:order/for-is-lazy` probes on every profile; the `:s4s/*`
+probes of lazy rests on js and nbb). Two lost one: `:lazy/partition` on js and nbb (cljs's
+`partition` is followed there, and the model does not reach a claim on that probe) and
+`:stack/nested-lazy` on bb (a resource limit, no claim by §S4 stage 2's rule).
+
+**Cost.** Cold JVM, -Xmx1g, same Ansatz root, main → S4b: CljCore install 86.9 s → 112.0 s
+(+29 %; the six resource files grow from 5,416 to 7,144 lines, +32 %, mostly `eval.edn`'s
+forcing machinery, so the cost per line is unchanged); Init load 5.3 s → 5.0 s; a jvm112
+session (the prelude) 254 ms → 454 ms. CI's `test-clj-core` stays silent past 10 min on a
+medium executor and has a 20 min no-output limit now.
