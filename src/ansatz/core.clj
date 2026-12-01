@@ -140,7 +140,7 @@
 (clojure.core/defn init!
   "Load an Ansatz environment and build the instance index.
 
-   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,258 Lean 4.36.0
+   0-arity `(init!)` — ZERO-SETUP: load the bundled MEDIUM Init tier (7,262 Lean 4.36.0
    `Init` declarations) straight from the jar, in TRUST mode. Enough for ordinary
    verified `defn`/`theorem` over Nat/List/Bool with no store to build. Also via
    the name \"medium\".
@@ -187,6 +187,18 @@
         loaded (cond-> loaded
                  (not-any? #(= "unification-hint" (first %)) tuples)
                  meta/with-legacy-init-hint)
+        ;; LEGACY: a corpus without any `simp` row (an export loaded without its attributes) has
+        ;; no default simp set; simp falls back to a hand-picked one, marked :simp-attrs-legacy
+        ;; (ansatz.tactic.simp/default-core-lemmas). Otherwise the default set is the corpus's.
+        loaded (cond-> loaded
+                 (not-any? #(= "simp" (first %)) tuples)
+                 (env/with-extension :simp-attrs-legacy true))
+        ;; LEGACY: a corpus without `default-instance` rows (Lean defaultInstanceExtension; a
+        ;; store imported before them) gets Lean 4.33.1 Init's table from code, marked
+        ;; :default-instances-legacy. Otherwise the rows filled :default-instances, as in Lean.
+        loaded (cond-> loaded
+                 (not-any? #(= "default-instance" (first %)) tuples)
+                 ((requiring-resolve 'ansatz.tactic.default-instance/with-legacy-table)))
         bundled (when-not derived
                   ((requiring-resolve 'ansatz.tactic.instance/load-bundled-instances) {:present? present?}))
         index (if derived
@@ -884,8 +896,7 @@
                              (sort-by key lctx))))
          known-name? (fn [a]
                        (or (env/lookup (:env ps) (name/from-string (str a)))
-                           (simp/builtin-simproc? a)
-                           (env/lookup (simp/ensure-derivable (:env ps) a) (name/from-string (str a)))))
+                           (simp/builtin-simproc? a)))
         ;; Elab/Tactic/Simp.lean:353-374: wrap a resolved entry with its phase and direction.
          with-origin (fn [x post inv]
                        (cond

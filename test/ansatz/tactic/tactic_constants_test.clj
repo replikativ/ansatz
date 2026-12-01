@@ -68,25 +68,23 @@
   @(ns-resolve (do (require ns-sym) ns-sym) sym))
 
 (deftest simp-default-lemma-set-resolves
-  (testing "every lemma simp's default set names is actually in the bundled store"
+  (testing "simp's builtins and its legacy fallback set name constants of the bundled store"
     (binding [a/*verbose* false]
       (a/load-init!)
-      (let [names (concat (private-var 'ansatz.tactic.simp 'default-simp-lemmas)
+      ;; The default @[simp] set is Lean's corpus (ansatz.attrs); the hand-picked set serves only
+      ;; a corpus without simp rows (simp/legacy-default-simp-lemmas, :simp-attrs-legacy).
+      (let [names (concat (private-var 'ansatz.tactic.simp 'legacy-default-simp-lemmas)
                           (private-var 'ansatz.tactic.simp 'simp-only-builtins))
-            ;; simp derives Init's Nat packing lemmas (Nat.add_eq …) on demand when an export
-            ;; lacks them (simp/ensure-nat-packing); resolve against that environment, not
-            ;; against whatever an earlier namespace in this JVM happened to leave behind.
-            env (simp/ensure-nat-packing (a/env) names true)
+            env (a/env)
+            ;; Lean v4.36.0 has `not_true`/`not_false` but not as @[simp] (its simp lemmas are
+            ;; `not_true_eq_false`/`not_false_eq_true`); the legacy set keeps them
             missing (into (sorted-set) (remove #(env/lookup env (name/from-string %))) names)]
         (is (< 20 (count names)) "found simp's default lemma names")
         (is (empty? missing)
-            (str "simp's default set names " (count missing) " constant(s) absent from the "
-                 "bundled store: " (str/join ", " missing)
-                 " — each one is a rewrite simp silently cannot do. scripts/init-store-roots.py "
-                 "reads this very list (see simp_default_set_names), so the fix is either "
-                 "re-running it + scripts/regen-bundled-store.sh, or correcting the spelling: "
-                 "`eq_self_iff_true` was Mathlib's name for core's `eq_self` and resolved "
-                 "against nothing at all."))))))
+            (str "simp's legacy/builtin sets name " (count missing) " constant(s) absent from the "
+                 "bundled store: " (str/join ", " missing)))
+        (is (not (env/get-extension env :simp-attrs-legacy false))
+            "the bundled corpus has simp rows: its default set is Lean's")))))
 
 (deftest boolean-simp-family-survives-the-store-intersection
   (testing "Lean's Bool / decide / ite-dite @[simp] family is carried whole"

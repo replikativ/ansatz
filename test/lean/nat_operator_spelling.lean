@@ -60,3 +60,10 @@ example (P : Prop) (xs : List Nat) (hd j v : Nat)
     (h : xs[j]? = some v)
     (ih : ∀ (k value : Nat), (hd :: xs)[k]? = some value → P) : P := by
   exact ih (j + 1) v h
+
+-- isRflTheorem (SimpTheorems.lean isRflProofCore): a rewrite by an rfl theorem carries no proof
+open Lean Meta in
+#eval show MetaM Unit from do
+  for (n, expected) in [(``Nat.add_eq, true), (``Nat.add_zero, true), (``List.length_cons, true),
+                        (``Nat.zero_add, false), (``Nat.ble_eq, false)] do
+    unless (← isRflTheorem n) == expected do throwError "isRflTheorem {n} ≠ {expected}"

@@ -154,3 +154,31 @@ example (b : Bool) (P : Nat → Prop) :
     P (match b with | false => 13 | true => 21)
   intro h
   exact h
+
+-- The default simp set is the `simp` extension's state (getSimpTheorems), nothing hand-picked:
+-- `not_true`/`not_false` are not @[simp] (Init/SimpLemmas.lean has `not_true_eq_false` and
+-- `not_false_eq_true`); the Nat packing lemmas are (Init/Data/Nat/Basic.lean).
+open Lean Meta in
+#eval show MetaM Unit from do
+  let s ← getSimpTheorems
+  unless !s.isLemma (.decl ``not_true) && !s.isLemma (.decl ``not_false) do
+    throwError "not_true/not_false are @[simp]"
+  for n in [``not_true_eq_false, ``not_false_eq_true, ``Nat.add_eq, ``Nat.sub_eq, ``Nat.mul_eq,
+            ``Nat.le_eq, ``Nat.ble_eq] do
+    unless s.isLemma (.decl n) do throwError "{n} is not @[simp]"
+example (P : Prop → Prop) (h : P False) : P (¬True) := by
+  simp
+  guard_target =ₛ P False
+  exact h
+example (P : Prop → Prop) (h : P True) : P (¬False) := by
+  simp
+  guard_target =ₛ P True
+  exact h
+example (P : Nat → Prop) (x y : Nat) (h : P (x + y * x)) : P (Nat.add x (Nat.mul y x)) := by
+  simp
+  guard_target = P (x + y * x)
+  exact h
+example (P : Prop → Prop) (x y : Nat) (h : P (x ≤ y)) : P (Nat.ble x y = true) := by
+  simp
+  guard_target = P (x ≤ y)
+  exact h

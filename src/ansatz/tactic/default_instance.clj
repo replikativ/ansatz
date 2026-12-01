@@ -1,6 +1,6 @@
 (ns ansatz.tactic.default-instance
   "Lean's default instances (Lean/Meta/Instances.lean `defaultInstanceExtension`,
-   Elab/SyntheticMVars.lean `synthesizeUsingDefault`, v4.33.1). When ordinary instance
+   Elab/SyntheticMVars.lean `synthesizeUsingDefault`, v4.36.0). When ordinary instance
    synthesis stalls on a class problem whose type still has metavariables, a
    `@[default_instance]` of that class is unified with it: `HDiv Int ?β ?γ` takes
    `instHDiv : [Div α] → HDiv α α α`, which fixes `?β ?γ := Int`. Priorities are tried from
@@ -14,12 +14,13 @@
             [ansatz.tactic.instance :as inst])
   (:import [ansatz.kernel ConstantInfo]))
 
-(def init-default-instances
-  "Lean 4.33.1 Init's `@[default_instance]` table: class → [[instance priority] …] in the
-   extension's own order (the order `getDefaultInstances` returns). Read from Lean with
-   `defaultInstanceExtension.getState` over `import Init` (see test/lean/default_instances.lean).
-   The seed for an env that carries no `:default-instances` extension; a store or bundle whose
-   attribute corpus records the attribute supersedes it."
+(def legacy-default-instances
+  "LEGACY: Lean 4.33.1 Init's `@[default_instance]` table (class → [[instance priority] …], in
+   the extension's own order), read with `defaultInstanceExtension.getState` over `import Init`.
+   Only for an attribute corpus dumped before `default-instance` rows existed (a store imported
+   before them): ansatz.core/prepare-proof-session installs it as the env's `:default-instances`
+   and marks the env `:default-instances-legacy` (with-legacy-table). Any other env takes Lean's
+   table from its corpus (ansatz.attrs, scripts/dump_attrs.lean)."
   {"HAdd" [["instHAdd" 1000]]
    "HSub" [["instHSub" 1000]]
    "HMul" [["instHMul" 1000]]
@@ -48,16 +49,24 @@
    "String.Slice.Pattern.ToBackwardSearcher"
    [["String.Slice.Pattern.CharPred.instToBackwardSearcherForallCharBoolDefaultBackwardSearcher" 1000]]})
 
+(defn with-legacy-table
+  "LEGACY: `env` with legacy-default-instances as its `:default-instances`, marked
+   `:default-instances-legacy` (an attribute corpus without `default-instance` rows)."
+  [env]
+  (-> env
+      (env/with-extension :default-instances legacy-default-instances)
+      (env/with-extension :default-instances-legacy true)))
+
 (defn default-instances
   "class name string → [[instance-name-string priority] …] for `env`: its `:default-instances`
-   extension when present, else the Init seed. Instances the env lacks are dropped."
+   extension (Lean `defaultInstanceExtension.getState`, filled from the attribute corpus).
+   Instances the env lacks are dropped. An env without the extension has no default instances."
   [env]
-  (let [table (or (env/get-extension env :default-instances nil) init-default-instances)]
-    (into {}
-          (keep (fn [[cls entries]]
-                  (let [present (filterv #(env/lookup env (name/from-string (first %))) entries)]
-                    (when (seq present) [cls present]))))
-          table)))
+  (into {}
+        (keep (fn [[cls entries]]
+                (let [present (filterv #(env/lookup env (name/from-string (first %))) entries)]
+                  (when (seq present) [cls present]))))
+        (env/get-extension env :default-instances {})))
 
 (defn priorities
   "The distinct default-instance priorities, highest first (Lean's `PrioritySet`)."
