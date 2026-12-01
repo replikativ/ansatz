@@ -25,6 +25,7 @@
   (:require [clojure.string :as str]
             [ansatz.core :as a]
             [ansatz.codegen.lean-runtime :as rt]
+            [ansatz.codegen.value :as value]
             [ansatz.config :as config]
             [ansatz.clj-model :as clj-model]
             [ansatz.clj-model.translate :as translate]
@@ -33,63 +34,21 @@
             [ansatz.kernel.name :as name]
             [ansatz.surface.ingest :as ingest]))
 
-;; ── Kernel types → descriptors ───────────────────────────────────────────────────────────
+;; ── Kernel types → descriptors (ansatz.codegen.value) ────────────────────────────────────
 
-(defn- head-name [ty]
-  (let [[h _] (e/get-app-fn-args ty)]
-    (when (e/const? h) (name/->string (e/const-name h)))))
+(def type-desc
+  "A descriptor for a closed kernel type, or [:unknown <printed type>] (see
+   ansatz.codegen.value: Nat/Int/Float/Bool/String, List/Option/Prod, registered structures,
+   non-parametric inductives, [:rec tn] for a recursive occurrence)."
+  value/type-desc)
 
-(declare type-desc)
+(def ^:private known? value/known?)
 
-(defn- struct-desc
-  "A registered, non-parametric structure: its field names and field descriptors, read from the
-   constructor's type."
-  [environment tn sinfo]
-  (when-let [ci (env/lookup environment (name/from-string (str tn ".mk")))]
-    (let [field-types (loop [t (.type ^ansatz.kernel.ConstantInfo ci) acc []]
-                        (if (e/forall? t)
-                          (recur (e/forall-body t) (conj acc (e/forall-type t)))
-                          acc))]
-      (when (= (count field-types) (count (:fields sinfo)))
-        [:struct tn (:ctor-sym sinfo)
-         (mapv (fn [f t] [(keyword f) (type-desc environment t)]) (:fields sinfo) field-types)]))))
-
-(defn type-desc
-  "A descriptor for a closed kernel type, or [:unknown <printed type>]."
-  [environment ty]
-  (if (e/has-loose-bvars? ty)
-    [:unknown (e/->string ty)]
-    (let [[_ args] (e/get-app-fn-args ty)
-          hn (head-name ty)
-          sinfo (get @ingest/structure-registry hn)]
-      (cond
-        (and (empty? args) (#{"Nat" "Int" "Float" "Bool" "String"} hn))
-        [(keyword (str/lower-case hn))]
-        (and (= "List" hn) (= 1 (count args))) [:list (type-desc environment (first args))]
-        (and (= "Option" hn) (= 1 (count args))) [:option (type-desc environment (first args))]
-        (and (= "Prod" hn) (= 2 (count args)))
-        [:prod (type-desc environment (first args)) (type-desc environment (second args))]
-        (and sinfo (empty? args)) (or (struct-desc environment hn sinfo) [:unknown hn])
-        :else [:unknown (e/->string ty)]))))
-
-(defn- known? [d]
-  (and (not= :unknown (first d))
-       (case (first d)
-         (:list :option) (known? (second d))
-         :prod (and (known? (nth d 1)) (known? (nth d 2)))
-         :struct (every? (comp known? second) (nth d 3))
-         true)))
-
-(defn signature
+(def signature
   "{:params [desc …] :ret desc} of a defined kernel constant, read from its type. Implicit and
    instance binders make a polymorphic signature, which this does not generate for: the
    descriptors then contain :unknown."
-  [environment kname]
-  (let [ci (env/lookup! environment (name/from-string (str kname)))]
-    (loop [t (.type ^ansatz.kernel.ConstantInfo ci) ps []]
-      (if (e/forall? t)
-        (recur (e/forall-body t) (conj ps (type-desc environment (e/forall-type t))))
-        {:params ps :ret (type-desc environment t)}))))
+  value/signature)
 
 ;; ── Generation: seeded, edge cases first ─────────────────────────────────────────────────
 
@@ -97,33 +56,68 @@
   [0.0 -0.0 1.0 -1.0 2.0 -2.0 2.5 -7.5 7.0 0.1 Double/NaN Double/POSITIVE_INFINITY
    Double/NEGATIVE_INFINITY])
 
-(defn edges
-  "The edge values of a descriptor, the ones a divergence usually hides behind (0 and 1 for
-   Nat, negatives for Int, ±0.0/NaN/±Infinity for Float, the empty list, nil for Option)."
-  [d]
+(defn- rec-free?
+  "Can constructor `c` be built without a recursive occurrence (at depth 0)?"
+  [c]
+  (not-any? #(= :rec (first %)) (:fields c)))
+
+(declare edges*)
+
+(defn- base-value
+  "The first edge value of `d`, building inductives from non-recursive constructors only."
+  [defs d]
+  (first (edges* defs d 0)))
+
+(defn- edges*
+  [defs d depth]
   (case (first d)
     :nat [0 1 2 3 7]
     :int [0 1 -1 2 -2 7 -7]
     :float float-edges
     :bool [false true]
     :string ["" "a" "ab" "b"]
-    :list (let [es (edges (second d))]
+    :list (let [es (edges* defs (second d) depth)]
             (into [[] [(first es)]]
                   (when (second es) [[(second es) (first es)] [(first es) (second es) (first es)]])))
-    :option (into [nil] (take 3 (edges (second d))))
-    :prod (vec (for [x (take 3 (edges (nth d 1))) y (take 3 (edges (nth d 2)))] [x y]))
-    :struct (let [ctor @(resolve (nth d 2))
+    :option (into [nil] (take 3 (edges* defs (second d) depth)))
+    :prod (vec (for [x (take 3 (edges* defs (nth d 1) depth)) y (take 3 (edges* defs (nth d 2) depth))] [x y]))
+    :struct (let [defs (assoc defs (second d) d)
                   fields (nth d 3)]
-              (->> (apply map vector (map (fn [[_ fd]] (take 3 (cycle (edges fd)))) fields))
-                   (mapv #(apply ctor %))))
+              (if (empty? fields)
+                [(value/struct-value d [])]
+                (->> (apply map vector (map (fn [[_ fd]] (take 3 (cycle (edges* defs fd depth)))) fields))
+                     (mapv #(value/struct-value d %)))))
+    :inductive (let [defs (assoc defs (second d) d)]
+                 ;; each constructor once with its fields' first edges, then once more with
+                 ;; their second; recursive fields take a value of depth one at most
+                 (vec (for [k [0 1]
+                            c (nth d 2)
+                            :when (or (zero? k) (seq (:fields c)))
+                            :when (or (rec-free? c) (< depth 1))]
+                        (value/ctor-value c (map (fn [fd]
+                                                   (let [es (edges* defs fd (inc depth))]
+                                                     (nth es (min k (dec (count es))))))
+                                                 (:fields c))))))
+    :rec (let [d' (get defs (second d))]
+           (if (< depth 1)
+             (edges* defs d' depth)
+             [(let [c (first (filter rec-free? (nth d' 2)))]
+                (if (= :inductive (first d'))
+                  (value/ctor-value c (map #(base-value defs %) (:fields c)))
+                  (throw (ex-info "clj-check: no finite value of a recursive structure" {:desc d}))))]))
     []))
+
+(defn edges
+  "The edge values of a descriptor, the ones a divergence usually hides behind (0 and 1 for
+   Nat, negatives for Int, ±0.0/NaN/±Infinity for Float, the empty list, nil for Option, every
+   constructor of an inductive)."
+  [d]
+  (edges* {} d 0))
 
 (defn- rand-nth-rng [^java.util.Random rng xs]
   (nth xs (.nextInt rng (count xs))))
 
-(defn random-value
-  "A random value of descriptor `d` drawn from `rng` (a java.util.Random)."
-  [^java.util.Random rng d]
+(defn- random-value* [^java.util.Random rng defs d depth]
   (case (first d)
     :nat (long (.nextInt rng 41))
     :int (long (- (.nextInt rng 81) 40))
@@ -132,10 +126,23 @@
              (* 100.0 (- (.nextDouble rng) 0.5)))
     :bool (.nextBoolean rng)
     :string (apply str (repeatedly (.nextInt rng 4) #(rand-nth-rng rng [\a \b \c])))
-    :list (vec (repeatedly (.nextInt rng 5) #(random-value rng (second d))))
-    :option (when (.nextBoolean rng) (random-value rng (second d)))
-    :prod [(random-value rng (nth d 1)) (random-value rng (nth d 2))]
-    :struct (apply @(resolve (nth d 2)) (map (fn [[_ fd]] (random-value rng fd)) (nth d 3)))))
+    :list (vec (repeatedly (.nextInt rng (if (< depth 3) 5 2)) #(random-value* rng defs (second d) (inc depth))))
+    :option (when (.nextBoolean rng) (random-value* rng defs (second d) depth))
+    :prod [(random-value* rng defs (nth d 1) depth) (random-value* rng defs (nth d 2) depth)]
+    :struct (value/struct-value d (map (fn [[_ fd]] (random-value* rng (assoc defs (second d) d) fd depth))
+                                       (nth d 3)))
+    :inductive (let [defs (assoc defs (second d) d)
+                     cs (nth d 2)
+                     ;; past depth 3 only constructors without recursive fields
+                     cs (or (seq (if (< depth 3) cs (filter rec-free? cs))) cs)
+                     c (rand-nth-rng rng (vec cs))]
+                 (value/ctor-value c (map #(random-value* rng defs % (inc depth)) (:fields c))))
+    :rec (random-value* rng defs (get defs (second d)) depth)))
+
+(defn random-value
+  "A random value of descriptor `d` drawn from `rng` (a java.util.Random)."
+  [^java.util.Random rng d]
+  (random-value* rng {} d 0))
 
 (defn gen-inputs
   "Argument tuples for `descs`: the cartesian product of the edge values (at most `max-edges`
@@ -435,6 +442,50 @@
                                    :error (if (:timeout r) :timeout (root-message (:ex r)))}))
                   nil)))
             (merge {:status :agree :runs (count inputs) :agree 0 :clj-throws 0} @counts)))))))
+
+(defn check-verified!
+  "Codegen faithfulness for an a/defn'd function WITHOUT a malli schema: run the compiled
+   function and the kernel evaluator on the same inputs and compare. The signature directs
+   everything: descriptors come from the definition's kernel type (`signature`), inputs from
+   `gen-inputs` (edge cases, then `runs` seeded random tuples) after the caller's `:inputs`
+   (argument vectors in the Clojure representation `gen-inputs` produces), arguments reach the
+   kernel through `ansatz.codegen.value/runtime->kernel` and its result comes back through
+   `kernel->runtime` (whnf at every descent), compared by `value/same?`.
+
+   `f` is the compiled function (or value of a nullary definition), its var or its symbol;
+   `:kernel-name` names the constant when `f` carries no kernel-name metadata. Options: :runs
+   (default 25), :seed, :inputs, :fuel (kernel steps per evaluation, default 200M).
+
+   Returns {:runs n :ok n}. Throws ex-info \"DIFFERENTIAL DIVERGENCE: …\" with {:fn :args
+   :runtime :kernel} on the first disagreement — the compiled code does not compute what the
+   kernel term computes. Like `ansatz.malli/check-verified!`, both sides come from the
+   elaborated term (`check-clojure!` compares with the Clojure reading)."
+  [f & {:keys [runs seed inputs fuel kernel-name] :or {runs 25 seed 42 fuel 200000000}}]
+  (let [v (cond (var? f) @f (symbol? f) @(resolve f) :else f)
+        kname (or (some-> kernel-name str) (:ansatz.core/kernel-name (meta v))
+                  (when (var? f) (:ansatz.core/kernel-name (meta @f))))
+        _ (when-not kname
+            (throw (ex-info "check-verified!: no kernel name (pass :kernel-name)" {:fn f})))
+        environment (a/env)
+        {:keys [params ret] :as sig} (signature environment kname)
+        _ (when-not (every? value/codec? (conj params ret))
+            (throw (ex-info "check-verified!: no kernel codec for a parameter or result type"
+                            {:fn kname :signature sig})))
+        whnf (value/whnf-normalizer environment :fuel fuel)
+        head (e/const' (name/from-string kname) [])
+        all (distinct (concat inputs (gen-inputs params :seed seed :n-random runs :max-edges 64)))]
+    (doseq [args all]
+      (let [rargs (mapv clj->runtime params args)
+            rt-val (try (if (seq params) (apply v rargs) v)
+                        (catch Throwable t
+                          (throw (ex-info "check-verified!: the compiled function failed"
+                                          {:fn kname :args args :error (root-message t)} t))))
+            k-val (value/kernel->runtime environment whnf ret
+                                         (reduce e/app head (map value/runtime->kernel params rargs)))]
+        (when-not (value/same? ret rt-val k-val)
+          (throw (ex-info "DIFFERENTIAL DIVERGENCE: compiled runtime ≠ kernel evaluation"
+                          {:fn kname :args args :runtime rt-val :kernel k-val})))))
+    {:runs (count all) :ok (count all)}))
 
 (defmacro deftest-clojure
   "A clojure.test deftest that runs `check-clojure!` on the a/defn'd function named `f`

@@ -95,6 +95,13 @@
         emitted (assoc emitted :fn (eval (:fn-form emitted)))]
     (register! cname emitted)))
 
+(defn register-value!
+  "Record the runtime value `v` of a nullary declaration planned with `plan!`, computed
+   rather than compiled (ansatz.codegen.value/closed-data-value). Returns `v`."
+  [cname v]
+  (let [{:keys [params erased value?]} (get @arity-registry cname)]
+    (register! cname {:convention (convention params (or erased 0) value?) :fn v})))
+
 (defn emit-foreign! [cname impl]
   (let [{:keys [params erased value?]} (get @arity-registry cname)
         impl-sym (gensym "impl")

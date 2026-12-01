@@ -653,6 +653,8 @@
                               entries)))
       :else (undecodable x))))
 
+(declare check-verified-schema)
+
 (defn check-verified!
   "Codegen faithfulness for an a/defn'd function with a malli schema: generate `runs` inputs
    from the (clamped) schema, run the compiled runtime and the kernel evaluator on the SAME
@@ -662,12 +664,23 @@
    the source a non-Clojure meaning; `ansatz.clj-check` compares against the Clojure reading.
    Scope: whatever `gen-schema` will clamp and the codec will carry — Nat, Bool,
    String, Option, homogeneous lists of those, named-field [:map] records, [:tuple …],
-   [:map-of K V] and homogeneous keyword [:enum …]."
+   [:map-of K V] and homogeneous keyword [:enum …].
+   Without a registered schema the signature-directed lane runs instead
+   (`ansatz.clj-check/check-verified!`: descriptors from the kernel type, structures and
+   inductives included)."
   [ns-sym fn-sym & {:keys [runs] :or {runs 25}}]
-  (let [schema (get-in (m/function-schemas) [ns-sym fn-sym :schema])
-        _ (when-not schema (throw (ex-info "check-verified!: no m/=> schema registered"
-                                           {:ns ns-sym :fn fn-sym})))
-        f (if (m/schema? schema) (m/form schema) schema)
+  (if-let [schema (get-in (m/function-schemas) [ns-sym fn-sym :schema])]
+    (check-verified-schema schema ns-sym fn-sym runs)
+    ;; no schema: the signature-directed lane (descriptors from the kernel type)
+    (let [v (or (ns-resolve ns-sym fn-sym)
+                (throw (ex-info "check-verified!: no m/=> schema registered and no such var"
+                                {:ns ns-sym :fn fn-sym})))]
+      ((requiring-resolve 'ansatz.clj-check/check-verified!) v :runs runs))))
+
+(defn- check-verified-schema
+  "The malli lane of `check-verified!`."
+  [schema ns-sym fn-sym runs]
+  (let [f (if (m/schema? schema) (m/form schema) schema)
         ;; the DECLARED argument schemas type the kernel term; the clamped ones only
         ;; bound generation. They are not interchangeable: [:int {:min 0 :max 25}]
         ;; elaborates to a Subtype, while the function's signature was built from :int.
