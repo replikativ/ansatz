@@ -87,7 +87,7 @@
 (def model-corpus
   "The corpus files the model profiles run by default: since S4 stage 2 the full M0 corpus but
    the hosts-only file 17-review-resource (a caught stack overflow: outside the claim, D14); since
-   S4b also 22-laziness. Also read by the module test (modules/clj-core,
+   S4b also 22-laziness, since D26 23-library. Also read by the module test (modules/clj-core,
    clj-core-model-corpus-gate) from model-corpus.edn."
   (edn/read-string (slurp "model-corpus.edn")))
 

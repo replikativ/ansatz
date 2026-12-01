@@ -12,11 +12,14 @@
    bounded search for an oracle that produces it (§7.2, `search`), and a budget of moves. One
    session per profile, so defs carry over between probes, as in the hosts' one-process runs.
 
-   Outcomes: the claim of a value, a throw or a rejection in clj-hosts.norm's normal form, or
-   {:no-claim true} (the front end's no claim, the model's no claim, or the budget exhausted),
-   with the reason in :detail, and the search in :detail :oracle."
+   Outcomes: the claim of a value, a throw or a rejection in clj-hosts.norm's normal form,
+   {:outside true} (the form is not a CljCore program: the fragment boundary, D24), or
+   {:no-claim true} (the front end's no claim, the model's no claim, a resource limit), with
+   the cause in :detail (:cause, a key of ansatz.clj-core.causes/registry, its :class, :ref and
+   the :reason), and the search in :detail :oracle."
   (:require [ansatz.core :as a]
             [ansatz.clj-core :as cc]
+            [ansatz.clj-core.causes :as causes]
             [ansatz.clj-core.eval :as ev]
             [ansatz.clj-core.front :as front]
             [clj-hosts.norm :as norm]
@@ -78,7 +81,21 @@
 
 (defn- unclaimable? [e] (::ev/unclaimable (ex-data e)))
 
-(defn- no-claim [reason] {:claim {:no-claim true} :detail {:reason reason}})
+(defn- no-claim
+  "The outcome of cause k (a key of ansatz.clj-core.causes/registry; nil: unattributed, which
+   the comparison and the module's gate reject), with the front end's message as the reason
+   when there is one."
+  [k & [msg]]
+  (let [e (causes/entry k)]
+    {:claim (if (= :outside (:class e)) {:outside true} {:no-claim true})
+     :detail (cond-> {:cause k :reason (or msg (:text e) "no cause recorded")}
+               e (assoc :class (:class e) :ref (:ref e) :text (:text e)))}))
+
+(def ^:private unclaimable-cause
+  {:unrealized-lazy-object :observe/unrealized :unrealized-iterate :observe/unrealized
+   :unrealized-cycle :observe/unrealized :unbounded-range :observe/unrealized
+   :unbounded-repeat :observe/unrealized :lazy-object-missing :observe/unrealized
+   :hash-ordered-seq :hash/order :closure-called :observe/closure :multifn :multi/fn-class})
 
 (defn outcome
   "A probe outcome of ev/run-probe in the harness format."
@@ -86,7 +103,8 @@
   (try
     (cond
       (:rejected o) {:claim {:rejected true} :detail {:message (:rejected o)}}
-      (:no-claim o) (no-claim (:no-claim o))
+      (:outside o) (no-claim (:cause o) (:outside o))
+      (:no-claim o) (no-claim (:cause o) (:no-claim o))
       (:setup-failed o) (let [so (outcome (:setup-failed o))]
                           (if (or (:throws (:claim so)) (:rejected (:claim so)))
                             {:claim {:rejected true} :detail (:detail so) :setup-failed true}
@@ -96,10 +114,12 @@
                     (case (long (nth r 0))
                       0 (norm/value-outcome (ev/with-heap (:heap o) (ev/decode (nth r 1))))
                       1 (norm/thrown-outcome (ev/with-heap (:heap o) (ev/thrown-object (nth r 1))) :call)
-                      2 (no-claim "the model makes no claim")
-                      3 (no-claim "the budget was exhausted"))))
+                      2 (no-claim (ev/why-cause (nth r 1)))
+                      3 (no-claim (if (= :depth (nth r 1 nil)) :resource/depth :resource/budget)))))
     (catch clojure.lang.ExceptionInfo e
-      (if-let [u (unclaimable? e)] (no-claim (str "unclaimable: " u)) (throw e)))))
+      (if-let [u (unclaimable? e)]
+        (no-claim (get unclaimable-cause u :observe/value) (str "unclaimable: " u))
+        (throw e)))))
 
 ;; ── The oracle search (§7.2) ────────────────────────────────────────────────────────────────
 ;; A host outcome conforms when some oracle produces it. Each probe runs first under the default
@@ -322,10 +342,10 @@
                     t0 (System/nanoTime)
                     [out s2 orc] (cond
                                    (contains? entry :src)
-                                   [(outcome {:no-claim "a reader probe (the reader is not modelled)"}) s]
+                                   [(outcome {:outside "a reader probe (the reader is not modelled)" :cause :outside/reader}) s]
                                    ;; syntax-quote is expanded by the reader: the model reads with 1.12's
                                    (and (not= profile "jvm112") (some-> (::text entry) (.contains "`")))
-                                   [(outcome {:no-claim "syntax-quote, expanded by the 1.12 reader, not this host's"}) s]
+                                   [(outcome {:outside "syntax-quote, expanded by the 1.12 reader, not this host's" :cause :outside/reader-host}) s]
                                    :else
                                    (search s (dissoc entry ::text)
                                            (let [h (get claims (:id entry))] (when-not (:resource-limit h) h))))]
@@ -339,7 +359,7 @@
 
 (defn run-profile! [profile files]
   (run-corpus profile files norm/emit!)
-  (norm/emit! {:done true :host (str "model-" profile) :version {:clojure (clojure-version) :cljcore "S4b"}}))
+  (norm/emit! {:done true :host (str "model-" profile) :version {:clojure (clojure-version) :cljcore "S4b+D26"}}))
 
 (defn -main [& args]
   (let [[profiles [_ & files]] (split-with #(not= "--" %) args)]

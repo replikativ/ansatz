@@ -8,8 +8,9 @@
 ;
 ;   Portions Copyright (c) 2026 Christian Weilbach
 ;   Derived from clojure/core.clj (Clojure 1.12.0):
-;   the expansion of `loop` (clojure.core/loop) and the
-;   destructuring of fn parameters (clojure.core/maybe-destructured).
+;   the expansion of `loop` (clojure.core/loop), the
+;   destructuring of fn parameters (clojure.core/maybe-destructured), and the
+;   expansions of `defmulti` and `defmethod`.
 
 (ns ansatz.clj-core.front
   "CljCore S2: the front end (doc/clj-core-design.md §1.1, §1.2). Clojure forms, read by the host
@@ -33,9 +34,13 @@
      variadic one, at most 20 parameters.
 
    Outcomes: a term, or `{:rejected msg}` where the JVM compiler (and cljs) rejects the form, or
-   `{:no-claim msg}` for what the model does not cover (interop, macros that expand into it,
-   state, laziness, unmodelled core functions). Never a guessed term."
+   `{:outside msg :cause k}` for a form outside CljCore (the fragment boundary: primitive hints,
+   Ratio/BigInt/BigDecimal constants, records, types, interop, a redefined library var; D12,
+   D24), or `{:no-claim msg :cause k}` for a CljCore program the model does not cover (an
+   unmodelled library function or macro, a js-tower number). k is a key of
+   ansatz.clj-core.causes/registry. Never a guessed term."
   (:require [ansatz.clj-core :as cc]
+            [ansatz.clj-core.causes :as causes]
             [ansatz.clj-core.embed :as emb]
             [ansatz.clj-model.translate :as tr]
             [ansatz.core :as a]
@@ -62,11 +67,25 @@
   "A static rejection of the JVM compiler; no claim on a js host (cljs may only warn)."
   [msg & [form]]
   (if *js*
-    (throw (ex-info (str "no claim: cljs: " msg) {::outcome {:no-claim (str "cljs may only warn: " msg)} :form form}))
+    (throw (ex-info (str "no claim: cljs: " msg) {::outcome {:no-claim (str "cljs may only warn: " msg) :cause :static/cljs-warns}
+                                                 :form form}))
     (reject-shared! msg form)))
 
-(defn no-claim! [msg & [form]]
-  (throw (ex-info (str "no claim: " msg) {::outcome {:no-claim msg} :form form})))
+(defn- known-cause! [cause]
+  (when-not (causes/known? cause)
+    (throw (IllegalArgumentException. (str "clj-core: unknown no-claim cause " cause)))))
+
+(defn no-claim!
+  "No claim on a CljCore program, for `cause` (a key of ansatz.clj-core.causes/registry)."
+  [cause msg & [form]]
+  (known-cause! cause)
+  (throw (ex-info (str "no claim: " msg) {::outcome {:no-claim msg :cause cause} :form form})))
+
+(defn outside!
+  "The form is outside CljCore (the fragment boundary, D24), for `cause`."
+  [cause msg & [form]]
+  (known-cause! cause)
+  (throw (ex-info (str "outside CljCore: " msg) {::outcome {:outside msg :cause cause} :form form})))
 
 (defn outcome-of
   "The front end's outcome map of an exception it threw, else nil."
@@ -132,7 +151,7 @@
 (def sel-ex-info [2])
 (defn sel-kind [k] [3 k])
 
-(def err-kinds [:info :arith :type :arity :index :illegalArg :illegalState :assertion :unsupported :npe])
+(def err-kinds [:info :arith :type :arity :index :illegalArg :illegalState :assertion :unsupported :npe :illegalAccess])
 (defn err-kind [k] (enum (.indexOf ^java.util.List err-kinds k)))
 
 (def nil-tm (lit a-nil))
@@ -145,6 +164,14 @@
 
 (def ^:private prim-index
   (delay (into {} (map-indexed (fn [i n] [(keyword n) i])) (ctor-names "CljCore.PrimOp"))))
+
+(def prim-names
+  "PrimOp's constructor names in index order (keywords)."
+  (delay (mapv keyword (ctor-names "CljCore.PrimOp"))))
+
+(def why-names
+  "CljCore.Why's constructor names in index order (keywords; ansatz.clj-core.causes/why-ctors)."
+  (delay (mapv keyword (ctor-names "CljCore.Why"))))
 
 (defn prim-op
   "The runtime value of PrimOp constructor `k` (a keyword, e.g. :add)."
@@ -181,27 +208,26 @@
     (nil? x) a-nil
     (boolean? x) (a-bool x)
     (instance? Long x) (if (and (js? env) (> (Math/abs (double x)) 9007199254740991.0))
-                         (no-claim! "a long outside the safe integers on the js tower" x)
+                         (no-claim! :tower/js-unsafe-long "a long outside the safe integers on the js tower" x)
                          (a-long x))
     (instance? Integer x) (a-long (long x))
-    (big-int x) (let [b (big-int x)]
-                  (if (<= long-min b long-max)
-                    ;; CljM folds a BigInt in long range into a long: no claim (§1.3)
-                    (no-claim! "a BigInt in long range" x)
-                    (a-big b)))
+    ;; D24: a BigInt constant is outside CljCore (CljM folds one in long range into a long; the
+    ;; model has no arithmetic on them, §1.3)
+    (big-int x) (outside! :outside/bigint (if (<= long-min (big-int x) long-max) "a BigInt in long range" "a BigInt constant") x)
     ;; on the js tower a number is a double; an integral one in the safe range is the same
     ;; number as the integer (cljs reads 1.0 as 1); -0.0 and the others are no claim there
     (double? x) (if (js? env)
                   (if (and (== x (Math/rint x)) (<= (Math/abs x) 9007199254740991.0)
                            (not (and (zero? x) (neg? (Math/copySign 1.0 x)))))
                     (a-long (long x))
-                    (no-claim! "a double on the js tower" x))
+                    (no-claim! :tower/js-double "a double on the js tower" x))
                   (a-dbl (emb/float-bits x)))
     (char? x) (if (js? env) (a-str (str x)) (a-char (int x)))
     (string? x) (a-str x)
     (keyword? x) (a-kw x)
     (symbol? x) (a-sym x)
-    :else (no-claim! (str "a constant of type " (.getName (class x))) x)))
+    :else (outside! (cond (ratio? x) :outside/ratio (decimal? x) :outside/bigdec :else :outside/constant)
+                    (str "a constant of type " (.getName (class x))) x)))
 
 (defn constant-form?
   "Is the (unevaluated) form a constant: an atom, a quoted datum, or a collection of constants?"
@@ -232,7 +258,7 @@
     (map? x) (hmap (map-ord (count x)) (map (fn [[k v]] (entry (const-tm env k) (const-tm env v))) x))
     (and (set? x) (js? env) (> (count x) 1)) (js-set-lit (map #(const-tm env %) x))
     (set? x) (coll k-set (map #(const-tm env %) x))
-    (coll? x) (no-claim! "a constant collection of an unmodelled type" x)
+    (coll? x) (outside! :outside/constant "a constant collection of an unmodelled type" x)
     :else (lit (atom-tm env x))))
 
 (defn- unquote-const
@@ -306,7 +332,7 @@
                     (lib "clojure.core"))
       (and (= ns (def-ns env)) (not (:prelude? env))) (when (contains? @(:interned env) user) {:user user})
       (contains? library-nss ns) (lib ns)
-      :else (no-claim! (str "a name outside the modelled namespaces: " sym) sym))))
+      :else (no-claim! :lib/namespace (str "a name outside the modelled namespaces: " sym) sym))))
 
 ;; A form the model makes no claim on may still define names on the host (defrecord, defprotocol,
 ;; a def inside it): a later reference to one of them is no claim, not "unable to resolve".
@@ -324,7 +350,7 @@
 
 (defn- unresolved! [env msg s form]
   (if (some-> (:shadowed env) deref (contains? (name s)))
-    (no-claim! (str "a name a form outside the model may define: " s) form)
+    (no-claim! :front/shadowed (str "a name a form outside the model may define: " s) form)
     (reject! msg form)))
 
 (defn- global-units [g]
@@ -337,6 +363,20 @@
 (def special '#{quote if do let* fn* loop* recur letfn* throw try def var
                 new . set! monitor-enter monitor-exit case* deftype* reify* import* clojure.core/import* &})
 
+(defn- macro-cause
+  "The cause of an unmodelled core macro: outside CljCore (records, types, protocols, interop,
+   namespaces, macro definitions: D24), or a no claim (concurrency, output, the rest)."
+  [vname]
+  (condp contains? vname
+    '#{defprotocol defrecord deftype reify extend-type extend-protocol definterface} :outside/record
+    '#{proxy gen-class memfn} :outside/interop
+    '#{ns in-ns import require use refer} :outside/namespace
+    '#{defmacro} :outside/macro-def
+    '#{future locking sync dosync io!} :lib/concurrency
+    '#{with-out-str time} :output
+    '#{assert} :lib/pre-post
+    :lib/unmodelled-macro))
+
 (defn- head-var [env head]
   (when (and (symbol? head) (nil? (local-index env head)) (not (special head)))
     (try (ns-resolve (the-ns-obj env) head) (catch Exception _ nil))))
@@ -345,7 +385,7 @@
   "Core macros whose expansion is state, laziness or host interop the model leaves to later
    steps: no claim."
   '#{with-redefs-fn dotimes delay future
-     defmacro defmulti defmethod defprotocol defrecord deftype reify extend-type extend-protocol
+     defmacro defprotocol defrecord deftype reify extend-type extend-protocol
      ns in-ns import require use refer locking time with-out-str with-open io! sync dosync
      defonce definterface proxy gen-class memfn assert swap-vals! with-local-vars
      with-bindings with-in-str with-precision})
@@ -353,6 +393,7 @@
 (defn- patterned? [bv] (and (vector? bv) (some #(not (symbol? %)) (take-nth 2 bv))))
 
 (def ^:private no-claim-form '(ansatz.clj-core/no-claim))
+(def ^:private no-claim-form-cause :clj-core/kwargs-destructure)
 
 ;; heads of the front end's own forms (uninterned, so a program cannot write them)
 (def ^:private binding-head (gensym "cljcore-binding__"))
@@ -361,6 +402,7 @@
 (def ^:private case-head (gensym "cljcore-case__"))
 (def ^:private prim-head (gensym "cljcore-prim__"))
 (def ^:private observe-head (gensym "cljcore-observe__"))
+(def ^:private core-call-head (gensym "cljcore-core-call__"))
 
 (defn observe-form
   "The probe value of `form` observed as the harness realizes it (the prelude's
@@ -370,12 +412,18 @@
 
 (defn- prim-form [op & args] (list* prim-head op args))
 
+(defn- core-call
+  "A call of the prelude's clojure.core/NM (a name the host's clojure.core need not have), a
+   front-end form no program can write."
+  [nm & args]
+  (list* core-call-head nm args))
+
 (defn- destructure-bv
   "A binding vector with patterns → plain bindings (CljM's port of clojure.core/destructure);
    the keyword-argument conversion of a seq (Java interop in 1.11+) is no claim."
   [form bv]
   (let [r (try (tr/destructure-bindings form bv)
-               (catch clojure.lang.ExceptionInfo e (no-claim! (str "destructuring: " (ex-message e)) form)))]
+               (catch clojure.lang.ExceptionInfo e (no-claim! :front/destructuring (str "destructuring: " (ex-message e)) form)))]
     (walk/postwalk #(if (= % '(throw nil)) no-claim-form %) r)))
 
 ;; ── The fragment (doc/clj-core-design.md §1.1, "CljCore programs") ─────────────────────────
@@ -398,9 +446,9 @@
 (defn check-fragment!
   "No claim when form x carries a primitive tag or metadata with a non-constant value."
   [x]
-  (when (primitive-tag? x) (no-claim! "a primitive type hint (outside the fragment)" x))
+  (when (primitive-tag? x) (outside! :outside/prim-hint "a primitive type hint (outside the fragment)" x))
   (when (some (fn [[k v]] (and (not (ignored-meta k)) (not (constant-form? v)))) (meta x))
-    (no-claim! "metadata with a computed value (outside the fragment)" x)))
+    (outside! :outside/computed-meta "metadata with a computed value (outside the fragment)" x)))
 
 (defn- check-params! [params]
   (check-fragment! params)
@@ -424,7 +472,7 @@
                                            (let [g (gensym "p__")] (swap! pats conj p g) g)))
                                params)
                       ;; a :pre/:post map is a condition (assert: interop)
-                      _ (when (and (map? (first body)) (next body)) (no-claim! "fn :pre/:post conditions" form))]
+                      _ (when (and (map? (first body)) (next body)) (no-claim! :lib/pre-post "fn :pre/:post conditions" form))]
                   (list ps (if (seq @pats)
                              (list 'let* (destructure-bv form @pats) (cons 'do body))
                              (cons 'do body)))))]
@@ -589,6 +637,36 @@
                                      ~subform
                                      ~@(when needrec [recform]))))))])))))]
       (nth (step nil (seq seq-exprs)) 1))))
+(defn- expand-defmulti
+  "(defmulti name docstring? attr-map? dispatch-fn & options), as clojure.core's: the name is
+   interned, then defined as a new multimethod unless it holds one already (JVM: a MultiFn root;
+   cljs's defonce: any root). The value is the var (the def's) or nil. A :hierarchy option is no
+   claim (hierarchies are not modelled, D26)."
+  [env form]
+  (let [[_ mm-name & opts] form
+        _ (when-not (symbol? mm-name) (reject! "First argument to def must be a Symbol" form))
+        opts (if (string? (first opts)) (next opts) opts)
+        [attrs opts] (if (map? (first opts)) [(first opts) (next opts)] [nil opts])
+        [dispatch-fn & options] opts]
+    (when-not opts (no-claim! :multi/options "defmulti without a dispatch function" form))
+    (when (and attrs (not (constant-form? attrs)))
+      (outside! :outside/computed-meta "defmulti attributes with a computed value" form))
+    (when (odd? (count options)) (no-claim! :multi/options "defmulti options with an odd count" form))
+    (let [options (apply hash-map options)]
+      (when (contains? options :hierarchy) (no-claim! :multi/hierarchy "defmulti with a :hierarchy" form))
+      (when (seq (dissoc options :default)) (no-claim! :multi/options "defmulti with an unknown option" form))
+      (swap! (:interned env) conj (str (def-ns env) "/" (name mm-name)))
+      (list 'if (if (js? env) (prim-form :boundQ (list 'var mm-name)) (core-call "multi-of" (list 'var mm-name)))
+            nil
+            (list 'def mm-name (core-call "multi-new" dispatch-fn (get options :default :default)))))))
+
+(defn- expand-defmethod
+  "(defmethod multifn dispatch-val & fn-tail), as clojure.core's (. multifn addMethod
+   dispatch-val (fn & fn-tail)): the multimethod value, then the dispatch value, then the fn."
+  [form]
+  (let [[_ multifn dispatch-val & fn-tail] form]
+    (core-call "multi-add" multifn dispatch-val (list* 'fn fn-tail))))
+
 (defn expand-1
   "One expansion step of a form whose head is a macro (or nil when it is not a macro call)."
   [env form]
@@ -598,8 +676,10 @@
       (let [vname (:name (meta v))
             core? (= "clojure.core" (str (:ns (meta v))))]
         (cond
-          (not core?) (no-claim! (str "a macro outside clojure.core: " head) form)
-          (unmodelled-macros vname) (no-claim! (str "the macro " vname " (state, laziness or interop)") form)
+          (not core?) (outside! :outside/foreign-macro (str "a macro outside clojure.core: " head) form)
+          (unmodelled-macros vname) (let [k (macro-cause vname)]
+                                      ((if (causes/outside? k) outside! no-claim!) k
+                                       (str "the macro " vname " (" (:text (causes/entry k)) ")") form))
           (and (= vname 'let) (patterned? (second form)))
           (list* 'let* (destructure-bv form (second form)) (nnext form))
           (and (= vname 'loop) (patterned? (second form)))
@@ -626,6 +706,9 @@
           (= vname 'lazy-seq) (prim-form :lazySeq (list* 'fn* [] (rest form)))
           (= vname 'for) (expand-for form)
           (= vname 'doseq) (expand-doseq form)
+          ;; multimethods (D26): clojure.core's expansions over the prelude's multi-new/multi-add
+          (= vname 'defmulti) (expand-defmulti env form)
+          (= vname 'defmethod) (expand-defmethod form)
           ;; an expansion to nil or false ((cond), (or), (and false)) is that constant, not
           ;; "no expansion"
           :else (let [x (binding [*ns* (the-ns-obj env)] (macroexpand-1 form))]
@@ -767,9 +850,9 @@
                       (let [f (loop [f init]
                                 (if-let [x (and (seq? f) (not= 'fn* (first f)) (expand-1 env f))] (recur x) f))]
                         (when-not (and (seq? f) (= 'fn* (first f)))
-                          (no-claim! "a letfn* binding that is not a fn" form))
+                          (no-claim! :front/letfn "a letfn* binding that is not a fn" form))
                         (let [{:keys [self arities]} (parse-fn* env f)]
-                          (when (and self (not= self s)) (no-claim! "a letfn fn with another self name" form))
+                          (when (and self (not= self s)) (no-claim! :front/letfn "a letfn fn with another self name" form))
                           arities)))
                     pairs)
           genv (apply push env names)]
@@ -784,7 +867,7 @@
       (= :default cls) sel-all
       (#{'ExceptionInfo 'cljs.core/ExceptionInfo 'cljs.core.ExceptionInfo} cls) sel-ex-info
       (= 'js/Error cls) sel-exception
-      :else (no-claim! (str "catch " cls " (js)") form))
+      :else (no-claim! :front/catch-js (str "catch " cls " (js)") form))
     (let [c (try (binding [*ns* (the-ns-obj env)] (resolve cls)) (catch Exception _ nil))]
       (when-not (class? c) (reject! (str "Unable to resolve classname: " cls) form))
       (condp = c
@@ -798,10 +881,11 @@
         IndexOutOfBoundsException (sel-kind (err-kind :index))
         IllegalArgumentException (sel-kind (err-kind :illegalArg))
         IllegalStateException (sel-kind (err-kind :illegalState))
+        IllegalAccessError (sel-kind (err-kind :illegalAccess))
         AssertionError (sel-kind (err-kind :assertion))
         UnsupportedOperationException (sel-kind (err-kind :unsupported))
         NullPointerException (sel-kind (err-kind :npe))
-        (no-claim! (str "catch " cls) form)))))
+        (no-claim! :front/catch-class (str "catch " cls) form)))))
 
 (defn- tr-try [env form]
   (let [clauses (rest form)
@@ -840,25 +924,25 @@
           ;; outside the fragment: ^:const (and any later def of the var), a primitive tag or
           ;; computed metadata on the name; the name is interned (the compiler did), so later
           ;; references resolve
-          outside (cond (:const (meta s)) "a ^:const def (outside the fragment)"
-                        (some-> (:consts env) deref (contains? g)) "a def of a var once ^:const"
+          outside (cond (:const (meta s)) {:outside "a ^:const def (outside the fragment)" :cause :outside/const}
+                        (some-> (:consts env) deref (contains? g)) {:outside "a def of a var once ^:const" :cause :outside/const}
                         :else (try (check-fragment! s) nil
-                                   (catch clojure.lang.ExceptionInfo e (if (outcome-of e) (ex-message e) (throw e)))))
+                                   (catch clojure.lang.ExceptionInfo e (or (outcome-of e) (throw e)))))
           _ (when outside
               (when (:const (meta s)) (some-> (:consts env) (swap! conj g)))
               (swap! (:interned env) conj g)
-              (no-claim! outside form))
+              (outside! (:cause outside) (:outside outside) form))
           init (case (count more)
                  0 ::none
                  1 (first more)
                  2 (if (string? (first more)) (second more) (reject! "Too many arguments to def" form))
                  (reject! "Too many arguments to def" form))]
       (when (and (not (:prelude? env)) (core-var (symbol nm)))
-        (no-claim! (str "a def that shadows clojure.core/" nm) form))
+        (outside! :outside/library-redef (str "a def that shadows clojure.core/" nm) form))
       ;; the compiler marks a ^:dynamic var when it analyzes the def; a later def without the
       ;; flag clears it when it runs (Var.setDynamic): not modelled
       (when (and (not dyn?) (some-> (:dynamic env) deref (contains? g)))
-        (no-claim! "a def that drops ^:dynamic" form))
+        (no-claim! :front/dynamic-dropped "a def that drops ^:dynamic" form))
       (swap! (:interned env) conj g)
       (swap! (:defs env) conj g)
       (when dyn?
@@ -880,18 +964,18 @@
   "The units of a var a state form changes: a namespace var; clojure.core's are fixed in the
    model (no claim); an unresolvable name is rejected."
   [env form s]
-  (when-not (symbol? s) (no-claim! "a state form on a non-symbol target" form))
+  (when-not (symbol? s) (no-claim! :front/state-target "a state form on a non-symbol target" form))
   (when (local-index env s) (reject! (str "Cannot assign to non-mutable: " s) form))
   (let [g (resolve-global env s)]
     (cond
       (nil? g) (unresolved! env (str "Unable to resolve var: " s " in this context") s form)
       (:user g) (global-units g)
-      :else (no-claim! (str "changing clojure.core/" (name s) " (the model's core vars are fixed)") form))))
+      :else (outside! :outside/library-redef (str "changing clojure.core/" (name s) " (the model's core vars are fixed)") form))))
 
 (defn- tr-set! [env form]
-  (when-not (= 3 (count form)) (no-claim! "a malformed set!" form))
+  (when-not (= 3 (count form)) (no-claim! :front/state-target "a malformed set!" form))
   (let [[_ target e] form]
-    (when-not (symbol? target) (no-claim! "set! of a field (interop)" form))
+    (when-not (symbol? target) (outside! :outside/interop "set! of a field (interop)" form))
     (setv (user-var env form target) (tr-form (non-tail env) e))))
 
 (defn- tr-binding
@@ -921,9 +1005,9 @@
     (let [pairs (partition 2 bv)
           vs (map first pairs)
           _ (doseq [v vs] (user-var env form v))
-          _ (when (> (count vs) 8) (no-claim! "with-redefs of 9+ vars (hash order)" form))
+          _ (when (> (count vs) 8) (no-claim! :hash/literal "with-redefs of 9+ vars (hash order)" form))
           ;; zipmap at expansion keeps only the last value form of a repeated var
-          _ (when (not= (count vs) (count (distinct vs))) (no-claim! "with-redefs of a var twice" form))
+          _ (when (not= (count vs) (count (distinct vs))) (no-claim! :front/with-redefs-twice "with-redefs of a var twice" form))
           news (map (fn [_] (gensym "redef-new__")) pairs)
           olds (map (fn [_] (gensym "redef-old__")) pairs)
           set-roots (fn [vals] (map (fn [v x] (prim-form :bindRoot (list 'var v) x)) vs vals))
@@ -954,7 +1038,7 @@
     (when (not= (count tests) (count (distinct (map (if (= :nbb (:profile env)) #(if (char? %) (str %) %) identity) tests))))
       (reject-shared! "Duplicate case test constant" form))
     (when (and (= :js (:profile env)) (some (fn [[t _]] (and (seq? t) (some seq? t))) pairs))
-      (no-claim! "cljs: a list in a case group is compiled as a call" form))
+      (no-claim! :front/cljs-case-list "cljs: a list in a case group is compiled as a call" form))
     (let [g (gensym "case__")
           test-of (fn [t] (if (seq? t)
                             (cons 'or (map (fn [x] (prim-form :eq g (list 'quote x))) t))
@@ -1001,7 +1085,12 @@
             (and (:fold spec) (> n 2)) (reduce (fn [acc x] (prim (prim-op (:fold spec)) [acc x]))
                                                (prim (prim-op (:fold spec)) (subvec targs 0 2))
                                                (subvec targs 2))
-            :else (no-claim! (str "the inlined clojure.core/" sym " at arity " n) args)))))))
+            :else (no-claim! :lib/inline-arity (str "the inlined clojure.core/" sym " at arity " n) args)))))))
+
+(def ^:private hash-fns
+  "The hash functions of clojure.core: their values are unspecified (D25)."
+  '#{clojure.core/hash clojure.core/hash-ordered-coll clojure.core/hash-unordered-coll
+     clojure.core/mix-collection-hash clojure.core/hash-combine})
 
 (def ^:private cljs-missing
   "Prelude functions cljs.core does not have (cljs compiles a call with a warning and fails at
@@ -1013,25 +1102,27 @@
     (tvar i)
     (do
       (when (or (str/starts-with? (name s) ".") (and (str/ends-with? (name s) ".") (not= s '.)))
-        (no-claim! "interop" s))
+        (outside! :outside/interop "interop" s))
       (when (and (namespace s) (try (class? (binding [*ns* (the-ns-obj env)] (resolve (symbol (namespace s))))) (catch Exception _ false)))
-        (no-claim! "a static member (interop)" s))
+        (outside! :outside/interop "a static member (interop)" s))
       (when (and (nil? (namespace s)) (try (class? (binding [*ns* (the-ns-obj env)] (resolve s))) (catch Exception _ false)))
-        (no-claim! "a class (interop)" s))
+        (outside! :outside/interop "a class (interop)" s))
       (let [g (resolve-global env s)]
         (cond
           (nil? g) (unresolved! env (str "Unable to resolve symbol: " s " in this context") s s)
           (:user g) (glob (global-units g))
           (:macro (meta (:var g))) (reject! (str "Can't take value of a macro: #'" (:core g)) s)
           (and (= :js (:profile env)) (cljs-missing (:core g)))
-          (no-claim! (str (:core g) " is not in cljs.core") s)
+          (no-claim! :lib/not-in-cljs (str (:core g) " is not in cljs.core") s)
           (contains? (:core env) (:core g)) (glob (global-units g))
-          :else (no-claim! (str (:core g) " is not in the prelude") s))))))
+          ;; D25: hash values are unspecified (at most laws, never values)
+          (hash-fns (:core g)) (no-claim! :hash/value (str (:core g) ": hash values are unspecified") s)
+          :else (no-claim! :lib/unmodelled (str (:core g) " is not in the prelude") s))))))
 
 ;; cljs's hash-map is a macro over PersistentHashMap.fromArrays: a direct call evaluates all the
 ;; keys, then all the values (M0 :order/hash-map-fn-args); nbb calls the function
 (defn- tr-cljs-hash-map [env f args]
-  (when (odd? (count args)) (no-claim! "cljs: hash-map with an odd number of arguments" args))
+  (when (odd? (count args)) (no-claim! :lib/odd-kvs "cljs: hash-map with an odd number of arguments" args))
   (let [ks (take-nth 2 args) vs (take-nth 2 (rest args))
         kg (map (fn [_] (gensym "hmk__")) ks) vg (map (fn [_] (gensym "hmv__")) vs)]
     (tr-form env (list 'let* (vec (concat (interleave kg ks) (interleave vg vs))) (list* f (interleave kg vg))))))
@@ -1051,6 +1142,9 @@
 
 (defn- tr-prim* [env form]
   (when-not (:prelude? env) (reject! "prim* is the prelude's" form))
+  ;; (prim* :noClaim :cause): the prelude names the cause of every no claim it makes
+  (when (and (= :noClaim (second form)) (not (and (= 3 (count form)) (causes/known? (nth form 2)))))
+    (throw (IllegalArgumentException. (str "clj-core: a prelude no claim without a known cause: " (pr-str form)))))
   (prim (prim-op (second form)) (map #(tr-form (non-tail env) %) (nnext form))))
 
 (defn- tr-quiet* [env form]
@@ -1142,17 +1236,18 @@
         (= head 'try) (tr-try env form)
         (= head 'def) (tr-def env form)
         (= head 'var) (tr-var env form)
-        (= form no-claim-form) (prim (prim-op :noClaim) [])
+        (= form no-claim-form) (prim (prim-op :noClaim) [(const-tm env no-claim-form-cause)])
         (= head 'prim*) (tr-prim* env form)
         (= head 'quiet*) (tr-quiet* env form)
         (= head prim-head) (prim (prim-op (second form)) (map #(tr-form (non-tail env) %) (nnext form)))
         (= head observe-head) (app (glob (name-units "clojure.core" "observe")) [(tr-form (non-tail env) (second form))])
+        (= head core-call-head) (app (glob (name-units "clojure.core" (second form))) (map #(tr-form (non-tail env) %) (nnext form)))
         (= head binding-head) (tr-binding env form)
         (= head with-redefs-head) (tr-with-redefs env form)
         (= head vswap-head) (tr-vswap env form)
         (= head case-head) (tr-case env (cons 'case (rest form)))
         (= head 'set!) (tr-set! env form)
-        (special head) (no-claim! (str "the special form " head) form)
+        (special head) (outside! :outside/interop (str "the special form " head) form)
         (and (symbol? head) (local-index env head)) (tr-call env form)
         :else (if-let [x (expand-1 env form)]
                 (tr-form env x)
@@ -1166,7 +1261,7 @@
 (defn translate
   "Translate one form: {:tm term :defs [\"ns/name\" …] :dyns […]} (the names its defs intern,
    and those of them marked ^:dynamic), or
-   {:rejected msg} / {:no-claim msg}."
+   {:rejected msg} / {:outside msg :cause k} / {:no-claim msg :cause k}."
   [env form]
   (let [defs (atom [])
         dyns (atom [])
@@ -1176,4 +1271,4 @@
       (catch clojure.lang.ExceptionInfo e
         (or (outcome-of e) (throw e)))
       (catch StackOverflowError _
-        {:no-claim "the form nests too deeply for the front end"}))))
+        {:no-claim "the form nests too deeply for the front end" :cause :resource/front-depth}))))

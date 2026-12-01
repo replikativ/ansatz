@@ -154,3 +154,18 @@ Host claims in `results/review-hosts.md`; treatments as built in S3 (`modules/cl
 | A var repeated in one `binding` vector: the last value wins | all | `:rev/binding-duplicate-var` | Model |
 | A `def` without `^:dynamic` clears the flag on clj and nbb, not on bb and cljs | clj, nbb vs bb, cljs | `:rev/redef-clears-dynamic` | No claim |
 | A caught `StackOverflowError` (`catch Throwable` / `:default`) | all | `:rev/catch-stack-overflow` | Out of scope: a host run that hits a resource limit, even a caught one, is outside the claim |
+
+## Library additions (corpus/23-library.cljc, D26)
+
+Treatments as built in D26 (`modules/clj-core/doc/clj-core-design.md` §11). Every no claim names
+its cause (D23, `results/cljcore.md`, "No-claim causes").
+
+| Quirk | Hosts | Probes | Treatment |
+|---|---|---|---|
+| A transient used after an operation returned its successor ("bashing in place"): a vector's `conj!` returns itself, a map's `assoc!` past 8 entries a new object; the result is the implementation's | all | `:trn/stale-*`, `:order/transient-bash-*` | No claim (`:transient/stale`): copy on write, the stale transient is not specified |
+| After `persistent!` a transient throws `IllegalAccessError` (an `Error`, not caught by `(catch Exception …)`) on the JVM hosts, a `js/Error` on cljs and nbb | JVM vs JS | `:trn/after-persistent-*`, `:trn/persistent-twice` | Model (`ErrKind.illegalAccess`; on the js profiles caught by `:default` only) |
+| `identical?` of a transient and its successor | all | `:trn/conj-arities` | No claim (`:identity/data`) |
+| A multimethod dispatches by `isa?`: through `derive` a dispatch value reaches an ancestor's method | all | `:multi/hierarchy-dispatch`, `:mm/namespaced-default` | Model by `=`; no claim (`:multi/hierarchy`) for a namespaced keyword or symbol (or a vector holding one) without a method of its own |
+| A MultiFn is no `fn?` (JVM and cljs), prints as an object | all | `:mm/fn?` | Model (`fn?` false); its printed value no claim (`:multi/fn-class`) |
+| A repeated `defmulti` keeps the multimethod and its methods (JVM: a MultiFn root; cljs: `defonce`) and gives nil | all | `:mm/redefine-keeps-methods`, `:mm/defmulti-value` | Model (the JVM's test on the JVM profiles, `defonce`'s on the js profiles) |
+| `float?`/`double?` are `number?` on cljs and nbb (`(float? 1)` true), a `Double` test on the JVM | JVM vs JS | `:flt/*`, `:dbl/predicates` | Host (the prelude asks the tower) |

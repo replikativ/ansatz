@@ -12,8 +12,8 @@ It contains material derived from Clojure:
   Licensed under the Eclipse Public License 1.0
 
   resources/ansatz/clj_core/prelude.edn is derived from clojure/core.clj
-  (Clojure 1.12.0), and the expansion of `loop` in
-  src/ansatz/clj_core/front.clj follows the clojure.core/loop macro of the
+  (Clojure 1.12.0), and the expansions of `loop`, `defmulti` and `defmethod`
+  in src/ansatz/clj_core/front.clj follow the clojure.core macros of the
   same file. Both files carry Clojure's copyright notice.
 
 This module depends on Ansatz (org.replikativ/ansatz), which is licensed

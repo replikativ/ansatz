@@ -4,7 +4,8 @@
      Public License 1.0 (see ../LICENSE and ../NOTICE). Paths in this document are relative to the
      repository root; CljCore's own files live under modules/clj-core/. -->
 
-**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note. S4 (the library and the five host profiles on the full M0 corpus) is built in two stages, "S4, stage 1 as built" and "S4, stage 2 as built" in §8. S4b (real laziness, §10) is built: §10.13.**
+**Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note. S4 (the library and the five host profiles on the full M0 corpus) is built in two stages, "S4, stage 1 as built" and "S4, stage 2 as built" in §8. S4b (real laziness, §10) is built: §10.13. No-claim causes, the fragment boundary and the
+library additions of D23–D26 are built: §11.**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
 Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
@@ -217,7 +218,7 @@ Not in scope:
 |---|---|
 | `nil`, booleans | |
 | longs | JVM tower: 64-bit, `+ - * inc dec` throw on overflow. JS tower: exact only below 2^53 |
-| BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1. A BigInt literal in long range is no claim (CljM folds it into a long), so `big` holds values outside the long range |
+| BigInts | an atom distinct from longs for printing and class. `(= 1 1N)` is true (JVM category rule). Arithmetic on them is no claim in v1. A BigInt literal in long range is no claim (CljM folds it into a long), so `big` holds values outside the long range. Since D24 every BigInt constant is outside CljCore (§11.2); `big` remains for the embedding |
 | doubles | IEEE binary64 **as bit patterns** (§3.2). `=`, `<`, `zero?`, `NaN?` and exact conversions are specified on the bits. Rounding arithmetic (`+ - * /`) and printing are no claim until an IEEE model lands, which needs no change to `Tm`. Mixed long/double operations and division by zero stay no claim: the JVM result depends on the compiler path (M0 `:div0/*`) |
 | chars | JVM. On cljs `Host.charIsStr` holds (`\a` is `"a"`) |
 | strings | UTF-16 code units. `count` and `subs` agree on all five hosts (M0 `:str/count-non-bmp`) |
@@ -231,10 +232,10 @@ Not in scope:
 Excluded from v1:
 
 - ratios and BigDecimals (no claim; JVM only);
-- sorted collections (M2);
-- records and types;
+- sorted collections (M2; still out after D26, §11.3);
+- records and types (outside CljCore, D24);
 - regexes;
-- transients;
+- transients (in since D26, copy on write: §11.3);
 - unrealized lazy seqs (§1.4);
 - metadata beyond var `:dynamic` (constant metadata is inert; computed metadata is outside the fragment, §1.1);
 - Java and JS objects, and arrays.
@@ -338,7 +339,7 @@ only when a use needs it. The register grows with each new probe.
 |---|---|---|
 | Interop beyond the primitive table | The hosts' object models are out of reach: no maintained JVM model covers `invokedynamic` (see the JVM survey). They are also the source of most host-dependent (H) rows | L6, as oracle calls with facts (klara-b2 `host.spec` shape) |
 | Concurrency: refs, agents, futures, promises | Needs scheduling oracles (§3.5). cljs has none of them (M0 `:state/ref`, `:state/future`) | M5. Klara's jobs remain Klara's (§4) |
-| Protocols, multimethods, records, `deftype`/`reify` | **Excluded until M4 (decided, D9).** See the note below the table | M4 |
+| Protocols, records, `deftype`/`reify` | **Excluded until M4 (decided, D9); outside CljCore (D24).** Multimethods are in since D26 (§11.3). See the note below the table | M4 |
 | **Laziness and infinite seqs** | v1 realizes lazy results eagerly under `quiet`, so `(range)`, `(iterate f x)`, `(repeat x)`, `(cycle c)` and every program that consumes a prefix of an infinite seq are outside v1. Programs that depend on realization timing get no claim S4b (M1b, D16): heap objects with a memo state, plus `Host.chunk` (§10) |
 | `eval`, in-model macros, `ns`, loading | | M3 |
 | Ratios, BigDecimals, sorted collections, metadata, regexes, transients | library breadth, not evaluator structure | M2–M4 |
@@ -1788,7 +1789,7 @@ Laziness is not in M2: it is **S4b**, in M1b (D16, §10.11), built (§10.13).
 | D6 | Three universes, not merged, with the proved embedding chain `Value → CljM.V → Tm` and the `a/defn` contract as a theorem schema | §3.4 |
 | D7 | Small-step is the reference. Clocked big-step first, then the denotation with adequacy (merged with M2), then the renderer and the public document | §5 |
 | D8 | Output (`emit`) is not in M1; it comes in M2 (was Q6) | §1.5, §3.5, §8 |
-| D9 | Protocols, multimethods and records stay excluded until M4 (was Q7) | §1.6 |
+| D9 | Protocols, multimethods and records stay excluded until M4 (was Q7; multimethods since D26) | §1.6 |
 | D10 | Closure identity by activation stamps. The cljs/nbb function-object reuse probe remains an M0 follow-up (Q12) (was Q8) | §3.3 |
 | D11 | Static rejection is a claim only for compiling hosts (`staticReject`); for SCI hosts it is no claim (was Q9) | §3.6, §7.2 |
 | D12 | CljCore programs are a fragment decided by the front end: primitive type hints, `^:const` and computed metadata are outside it (no claim); corners at the syntactic edge are excluded there, not guarded in the evaluator | §1.1 |
@@ -1801,6 +1802,10 @@ Laziness is not in M2: it is **S4b**, in M1b (D16, §10.11), built (§10.13).
 | D19 | Producers ported verbatim from clojure.core with attribution, into the EPL module only (Q18) | §10.4 |
 | D20 | S4b.3's producer list as proposed (Q19); transducers (`sequence`/`eduction`) are a follow-up after S4b (Q20) | §10.11 |
 | D21 | A1–A6 are the concurrency interface for Klara (Q22); jvm112 models Clojure 1.12.0 (before CLJ-2924, `74db134e`, first in 1.12.4), jvm113 1.13.0-alpha11 | §10.7, §10.8 |
+| D23 | Every no claim carries its cause, the rule that declined (`CljCore.Why` on the no-claim outcomes; the registry `ansatz.clj-core.causes`); a cause is metadata no rule reads; the gate fails on a no claim without a known cause | §11.1 |
+| D24 | The fragment boundary is a verdict of its own, `outside`, decided statically: reader probes, D12's forms, Ratio/BigInt/BigDecimal and host constants, interop, records/types/protocols, namespaces, `defmacro`, foreign macros, library redefinition | §11.2 |
+| D25 | Hash values are unspecified and not formalized: `hash` and its kin are no claim (`:hash/value`); hash order stays the oracle's (D13) | §11.3 |
+| D26 | Library additions: `float?`/`double?` per tower, transients copy on write (a stale one no claim), multimethods by `=` without hierarchies (revises D9 for multimethods); `reduce` over an Iterate under `quiet*` (A5); metadata and sorted collections deferred | §11.3 |
 | D22 | `Host.arrayMap` is read per operation (Q13, resolved in S4 stage 2): whether an assoc of a new key keeps an array map, from the entries after it and whether the key is a keyword; a literal is built as by assoc from `{}`; jvm113 is the jvm112 table under 1.13's rule | §3.6, §8 |
 
 ### 9.2 Open
@@ -2561,3 +2566,188 @@ probes of lazy rests on js and nbb). Two lost one: `:lazy/partition` on js and n
 forcing machinery, so the cost per line is unchanged); Init load 5.3 s → 5.0 s; a jvm112
 session (the prelude) 254 ms → 454 ms. CI's `test-clj-core` stays silent past 10 min on a
 medium executor and has a 20 min no-output limit now.
+
+---
+
+## 11. No-claim causes and the fragment boundary
+
+**Status: built** (D23–D26). This section makes the residual exact: every probe the model makes no
+claim on now says which rule declined, and the forms that are not CljCore programs are told apart
+from the programs the model declines on. The semantics is unchanged: a cause is metadata.
+
+### 11.1 Causes (D23)
+
+**Representation.** `CljCore.Why` (`types.edn`, append only) is the rule that declined:
+
+- `PrimRes.noClaim`, `Out.noClaim` and `Result.noClaim` carry one (`noClaim [w Why]`);
+- every rule that declines names its own: `quiet` turns a throw, state change or read into
+  `quiet`, a demand on a `realizing` or `failed` object is `lzReentrant`/`lzFailed` (`stateH`),
+  and so on through the evaluator (`eval.edn`);
+- the primitive tables name the specific rules (`inexact`, `ratio`, `jsNum`, `hashOrder`,
+  `seqClass`, `unicode`, …) and otherwise `domain`, which the profiles' wrapper `withOp`
+  (`prims.edn`) turns into `prim op`, the primitive that declined;
+- the prelude names its causes, `(prim* :noClaim :cause)`, a key the front end checks against
+  the registry at translation (`tr-prim*`); `settle` gives `emit` the cause `output` (D8) and a
+  free variable `wrong`.
+
+No rule reads a cause: `frame`, `quietOut`, `primOut` and `settle` pass it unchanged, `quiet`
+keeps an inner no claim's own cause, and erasing every cause gives the S4b evaluator. `run_mono`
+and `allowed_of_run` keep their proofs.
+
+**The front end and the runner.** `no-claim!` and `outside!` (`front.clj`) take a cause; the
+runner adds its own (the budget, the depth bound 1500, the observation's limit, a reader probe).
+The comparison (`clj-hosts.verdict/cause`) attributes the two verdict-level no claims: a host
+run that hit a resource limit (D14) and a static rejection on an SCI host (D11).
+
+**The registry.** `ansatz.clj-core.causes/registry` (EPL module, pure data) maps each cause to its
+class (`:outside` or `:no-claim`), the decision or section that states the rule, and a short text;
+`:prim/OP` entries are generated. `why-ctors` is `CljCore.Why`'s constructor order, checked against
+the env by the module test.
+
+**The gate.** `clj-core-model-corpus-gate` fails on an outside or no-claim verdict whose cause is
+not in the registry (or the comparison's two), on every profile; `bb cljcore-compare` exits 1 on
+one too and writes the cause ledger (§11.4) into `results/cljcore.md`.
+
+### 11.2 The fragment boundary (D24)
+
+A form is **outside CljCore** when the front end (or the runner) decides statically that it is
+not a CljCore program. That is a verdict of its own, `outside`, distinct from a no claim on a
+program in the fragment:
+
+| Outside | Cause |
+|---|---|
+| reader probes, and syntax-quote as the 1.12 reader expanded it for another host | `:outside/reader`, `:outside/reader-host` |
+| primitive type hints, `^:const`, computed metadata (D12) | `:outside/prim-hint`, `:outside/const`, `:outside/computed-meta` |
+| Ratio, BigInt and BigDecimal constants, and other host objects as constants | `:outside/ratio`, `:outside/bigint`, `:outside/bigdec`, `:outside/constant` |
+| interop: methods, fields, classes, static members, `new`, `.`, `set!` of a field, the special forms of §1.2's list | `:outside/interop` |
+| records, types, protocols, `reify` (D9) | `:outside/record` |
+| namespaces and loading (`ns`, `require`, `import`, …) | `:outside/namespace` |
+| `defmacro`; a macro outside clojure.core | `:outside/macro-def`, `:outside/foreign-macro` |
+| redefining a clojure.core var (`def`, `set!`, `binding`, `with-redefs`, `alter-var-root`) | `:outside/library-redef` |
+
+Everything else the front end declines stays a no claim with its cause: a library function or
+macro the prelude does not model (`:lib/*`), a number the js tower has no value for
+(`:tower/*`), a name an outside form may have defined (`:front/shadowed`), and so on. A BigInt
+constant is now outside also when it is beyond the long range (S1b's `big` atom stays for the
+embedding; the model has no BigInt arithmetic, §1.3).
+
+### 11.3 Hash and the library additions (D25, D26)
+
+**Hash (D25).** Hash values are unspecified and not formalized. `hash`, `hash-ordered-coll`,
+`hash-unordered-coll`, `mix-collection-hash` and `hash-combine` are no claim with the cause
+`:hash/value`; results that depend on hash order are the oracle's (D13) or `:hash/order`.
+Law-level claims (equal values have equal hashes) are possible later, without values.
+
+**Library additions (D26)**, in the EPL module, ported from clojure.core 1.12.0 where Clojure
+defines them in Clojure:
+
+- `float?`, `double?`: a double on the JVM profiles (a Ratio or BigDecimal is no value of the
+  model); cljs.core's `number?` on the js profiles.
+- **Transients**, copy on write: a transient is a heap object (`HObj.trans`, referenced by
+  `cell id`) holding its contents. `conj!`, `assoc!`, `dissoc!`, `disj!` and `pop!` compute the new
+  contents with the persistent operation, write the transient stale and return a new live one;
+  `persistent!` writes it persisted. After `persistent!` every operation throws
+  `IllegalAccessError` (`ErrKind.illegalAccess`, an `Error`: `(catch Exception …)` does not catch
+  it). A stale transient is no claim (`:transient/stale`): the hosts change it in place or not, by
+  implementation (a vector's `conj!` returns itself, a map's `assoc!` past 8 entries a new one), so
+  bashing a transient in place is outside the claim; so is `identical?` on one. A transient's
+  allocation or write under `quiet*` is an effect (no claim).
+- **Multimethods**: `defmulti` and `defmethod` are the front end's expansions of clojure.core's
+  macros (`expand-defmulti`, `expand-defmethod`) over the prelude's `multi-new`, `multi-add`,
+  `multi-dispatch`; `methods` and `get-method` too. A multimethod is a closure; `multi-tables`
+  (an atom of the prelude) holds, per multimethod and found by identity, its dispatch function,
+  default dispatch value and methods (an atom of `[dispatch-value fn]` pairs, found by `=`: the
+  host tables do not take closures as map keys, nor as values under a key they cannot compare on
+  terms). Dispatch is by `=`; `isa?` differs from `=` only through a hierarchy, and only a
+  namespace-qualified keyword or symbol (or a vector holding one) can be derived, so such a
+  dispatch value without a method of its own is no claim (`:multi/hierarchy`), as are
+  `:hierarchy`, `derive` and `prefer-method`. A repeated `defmulti` keeps the multimethod (the
+  JVM's `MultiFn` root test; cljs's `defonce`), and its value is nil. A MultiFn is no `fn?` on
+  any host (the prelude's `fn?` says false for one) and prints as an object: a multimethod in a
+  probe's value is no claim (`:multi/fn-class`). This revises
+  D9 for multimethods; protocols, records and types stay outside (D24).
+- **A5 as a rule.** `reduce` over an Iterate node walks it under `quiet*`: the hosts' `IReduce`
+  calls the generator again where the model reads memoized nodes, which agree only when nothing
+  observes the calls (§10.8 A5); an effect there is now no claim (`:quiet/effect`), not a claim
+  that rests on the assumption.
+
+**Not added, and why.** Two of the requested additions are not cheap in this representation:
+
+- **Metadata** (`meta`, `with-meta`, `vary-meta`) needs a value field on collections, symbols and
+  closures: a new `Tm` constructor (or a field on `coll`/`hmap`), which every primitive and both
+  host tables must see through and decide to keep or drop (conj/assoc/empty keep it, seq/map/vec
+  drop it), plus the reader's own metadata on quoted lists and literals (the front end ignores
+  constant metadata today, so `meta` of a literal would be wrong), the embedding's lemmas and the
+  syntax operations' 15 lemmas. That is a step of its own.
+- **Sorted collections** need an order that is neither insertion nor hash: an `Ord` or `Kind`
+  constructor. Most primitives match `Kind` with a default arm that treats an unknown kind as a
+  sequence (`conjKind`, `tailKind`, `seqItems`, …), so a sorted set would be misread silently
+  (wrong claims) unless every arm is audited; lookups must also compare keys with `compare` (a
+  JVM sorted map throws on an incomparable key that `=` simply misses). Both stay
+  `:lib/unmodelled`.
+
+### 11.4 Result
+
+`bb hosts` (all five hosts, twice; 4023 results per run, none incomplete; no existing probe changed
+its claim) and `bb classify` put `corpus/23-library.cljc` (41 probes: 22 transients, 16
+multimethods, 3 `float?`) into `results/results.edn`; it is in `model-corpus.edn`. The model
+profiles at the default budget on the whole model corpus (`results/cljcore.md`): **0 model-bug,
+0 unresolved, 0 unattributed no claims on every profile.**
+
+| profile | probes | agree before → after | coverage | no claim before → after | outside | coverage in the fragment |
+|---|---|---|---|---|---|---|
+| jvm112 | 3981 → 4022 | 3404 → 3439 | 85.5 % → 85.5 % | 576 → 532 | 50 | 86.6 % |
+| jvm113 | 3981 → 4022 | 3387 → 3422 | 85.1 % → 85.1 % | 593 → 540 | 59 | 86.4 % |
+| bb | 3981 → 4022 | 3387 → 3422 | 85.1 % → 85.1 % | 593 → 540 | 59 | 86.4 % |
+| js | 3981 → 4022 | 2972 → 3003 | 74.7 % → 74.7 % | 1009 → 965 | 54 | 75.7 % |
+| nbb | 3981 → 4022 | 2962 → 2993 | 74.4 % → 74.4 % | 1019 → 975 | 54 | 75.4 % |
+
+"Before" is main's `results/cljcore.md` (S4b), where every outside form was a no claim; "in the
+fragment" is agree / (probes − outside). No agreement was lost. The additions gained 5 existing
+probes (`:multi/dispatch`, `:multi/no-method`, `:multi/methods-count`, `:state/transient`,
+`:state/transient-after-persistent`) and 30 of `23-library`'s 41 on the JVM profiles (26 on js
+and nbb); the rest of `23-library` is no claim by design (stale transients, hierarchies, a
+MultiFn as a value, a double on the js tower). 98 probe×profile no claims became outside.
+
+Per corpus file, after (before) — coverage, no claim, outside:
+
+| file | probes | jvm112 | jvm113 | bb | js | nbb |
+|---|---|---|---|---|---|---|
+| 10-evaluation.cljc | 105 | 84.8% (84.8), nc 13 (16), out 3 | 83.8% (83.8), nc 13 (17), out 4 | 80.0% (80.0), nc 17 (21), out 4 | 78.1% (78.1), nc 20 (23), out 3 | 77.1% (77.1), nc 21 (24), out 3 |
+| 15-evaluator.cljc | 61 | 100.0% (100.0), nc 0 (0), out 0 | 100.0% (100.0), nc 0 (0), out 0 | 95.1% (95.1), nc 3 (3), out 0 | 78.7% (78.7), nc 13 (13), out 0 | 82.0% (82.0), nc 11 (11), out 0 |
+| 16-review.cljc | 33 | 36.4% (36.4), nc 11 (21), out 10 | 36.4% (36.4), nc 11 (21), out 10 | 36.4% (36.4), nc 11 (21), out 10 | 42.4% (42.4), nc 12 (19), out 7 | 42.4% (42.4), nc 12 (19), out 7 |
+| 20-data-equality.cljc | 110 | 40.9% (40.9), nc 57 (65), out 8 | 40.9% (40.9), nc 57 (65), out 8 | 40.9% (40.9), nc 57 (65), out 8 | 33.6% (33.6), nc 65 (73), out 8 | 33.6% (33.6), nc 65 (73), out 8 |
+| 21-entries-seqs.cljc | 112 | 97.3% (97.3), nc 3 (3), out 0 | 97.3% (97.3), nc 3 (3), out 0 | 97.3% (97.3), nc 3 (3), out 0 | 93.8% (93.8), nc 7 (7), out 0 | 93.8% (93.8), nc 7 (7), out 0 |
+| 22-laziness.cljc | 144 | 91.0% (91.0), nc 12 (12), out 0 | 91.0% (91.0), nc 12 (12), out 0 | 91.0% (91.0), nc 12 (12), out 0 | 89.6% (89.6), nc 15 (15), out 0 | 89.6% (89.6), nc 15 (15), out 0 |
+| 23-library.cljc | 41 | 73.2% (—), nc 11 (—), out 0 | 73.2% (—), nc 11 (—), out 0 | 73.2% (—), nc 11 (—), out 0 | 63.4% (—), nc 15 (—), out 0 | 63.4% (—), nc 15 (—), out 0 |
+| 30-numbers.cljc | 97 | 25.8% (25.8), nc 50 (72), out 22 | 25.8% (25.8), nc 50 (72), out 22 | 25.8% (25.8), nc 50 (72), out 22 | 8.2% (8.2), nc 67 (89), out 22 | 8.2% (8.2), nc 67 (89), out 22 |
+| 40-seqs-laziness.cljc | 41 | 78.0% (78.0), nc 9 (9), out 0 | 78.0% (78.0), nc 9 (9), out 0 | 78.0% (78.0), nc 9 (9), out 0 | 73.2% (73.2), nc 11 (11), out 0 | 73.2% (73.2), nc 11 (11), out 0 |
+| 50-dispatch-state-errors.cljc | 75 | 44.0% (37.3), nc 38 (47), out 4 | 40.0% (33.3), nc 41 (50), out 4 | 42.7% (36.0), nc 39 (48), out 4 | 33.3% (26.7), nc 46 (55), out 4 | 28.0% (21.3), nc 50 (59), out 4 |
+| 60-strings-names.cljc | 57 | 45.6% (45.6), nc 30 (31), out 1 | 45.6% (45.6), nc 30 (31), out 1 | 45.6% (45.6), nc 30 (31), out 1 | 28.1% (28.1), nc 40 (41), out 1 | 28.1% (28.1), nc 40 (41), out 1 |
+| 80-contract-model.cljc | 2033 | 88.3% (88.3), nc 237 (237), out 0 | 87.9% (87.9), nc 242 (245), out 3 | 88.2% (88.2), nc 237 (240), out 3 | 73.0% (73.0), nc 545 (548), out 3 | 72.7% (72.7), nc 552 (555), out 3 |
+| 81-contract-dsl.cljc | 1033 | 95.1% (95.1), nc 51 (51), out 0 | 94.6% (94.6), nc 51 (56), out 5 | 94.6% (94.6), nc 51 (56), out 5 | 91.1% (91.1), nc 87 (92), out 5 | 91.1% (91.1), nc 87 (92), out 5 |
+| 90-followups.cljc | 80 | 85.0% (85.0), nc 10 (12), out 2 | 85.0% (85.0), nc 10 (12), out 2 | 85.0% (85.0), nc 10 (12), out 2 | 71.3% (71.3), nc 22 (23), out 1 | 71.3% (71.3), nc 22 (23), out 1 |
+
+**The cause ledger** (counts per profile jvm112 / jvm113 / bb / js / nbb; the full list, one row
+per cause with its decision, is `results/cljcore.md`, "No-claim causes"):
+
+| class | causes | jvm112 | jvm113 | bb | js | nbb | the main rules |
+|---|---|---|---|---|---|---|---|
+| outside | `outside/*` | 50 | 59 | 59 | 54 | 54 | reader probes 12, BigInt 9, reader-host 0/10, primitive hints 7/4, Ratio 5, records 5, interop 4/1, BigDecimal 3, computed metadata 3 (D12, D24) |
+| no claim | `prim/*` | 289 | 300 | 289 | 277 | 286 | a primitive table on arguments outside its domain (mostly the hosts' errors on ill-typed operands: `seq` 34/70, `assoc` 29/20, `add` 20; §1.4) |
+| no claim | `tower/*` | 0 | 0 | 0 | 414 | 414 | a long beyond 2^53 or a double on the js tower (§1.3) |
+| no claim | `lib/*` | 119 | 119 | 119 | 116 | 111 | not in the prelude 63, inline arities 24/17, transducers 12/11 (D20), `keys` of a non-map 5, macros 5 |
+| no claim | `num/*` | 59 | 59 | 59 | 4 | 4 | a double or BigInt operand 52 (D3), a Ratio result 4, int range 3 |
+| no claim | `js/*` | 0 | 0 | 0 | 82 | 84 | JS errors 50/54, js numbers (unsafe, -0) 24, arity padding 6 |
+| no claim | `hash/*` | 22 | 19 | 22 | 22 | 22 | hash values 17 (D25), hash order 5/2 |
+| no claim | `front/*`, `clj-core/*` | 14 | 14 | 14 | 18 | 16 | names an outside form may define 7, keyword-argument destructuring 6 |
+| no claim | `lazy/*` | 8 | 8 | 8 | 6 | 6 | a failed object re-demanded 4, re-entrance 1, unsure `realized?` 1 (D17), JVM `str` of a LazySeq 2 |
+| no claim | `static/*`, `sci/*` | 0 | 0 | 8 | 4 | 9 | a static rejection on an SCI host 7/4 (D11), cljs warns 4 |
+| no claim | the rest | 21 | 21 | 21 | 22 | 23 | transients 4, `str/unicode` 4, state 4/1, output 3 (D8), multimethods 2, identity 1/4, the depth bound 2 (D14), seq classes 1/2 |
+
+**Cost.** Cold JVM, -Xmx1g, same Ansatz root, main → this step, two runs each, alternated on a
+shared machine (load about 9 on 8 cores): CljCore install 97.2 s / 94.0 s → 95.9 s / 84.9 s, so
+no cost measurable above the noise (the six resource files grow from 7,144 to 7,429 lines, +4 %,
+mostly the causes on the no-claim sites and the transient primitives); Init load 4.8 s / 4.0 s →
+3.7 s / 5.3 s; a jvm112 session (the prelude) 217 ms / 475 ms → 403 ms / 269 ms. The S4b figure
+of 112 s was taken under other load; these runs are the comparison.
