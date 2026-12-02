@@ -2601,12 +2601,15 @@ keeps an id's cell and its object apart, as the log's two kinds of entries did).
 are kernel-checked (structural recursion; `hmPath` takes the id as fuel, which bounds the path);
 `clj-core-world-and-heap-are-the-list-semantics` checks them against the old definitions,
 transcribed, on random sequences of operations. On the five profiles at the gate's budget every
-probe gives the same claim, detail (the oracle search included), verdict and cause as before.
+probe gives the same claim, detail (the oracle search included), verdict and cause as before
+(20,110 outcomes compared); the install costs the same (117 s).
 
 | gate, 4M moves | jvm112 | jvm113 | bb | js | nbb |
 |---|---|---|---|---|---|
 | CI before (main, #521's jobs) | 639 s | 617 s | 718 s | 560 s | 504 s |
-| local after (one JVM, five profiles) | 133 s | 111 s | 97 s | 89 s | 103 s |
+| local before (one JVM, five profiles) | 502 s | 547 s | 537 s | 297 s | 286 s |
+| local after (the same, started alongside) | 133 s | 111 s | 97 s | 89 s | 103 s |
+| CI after (this change's jobs) | 132 s | 142 s | 140 s | 128 s | 121 s |
 
 What remains is the model's design, not the session: every move re-traverses the term from the
 root (§3.5), collection values included (a chunk's 32 items at each move), which is about half of
