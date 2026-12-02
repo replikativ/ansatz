@@ -872,6 +872,8 @@ Four normalizations connect them:
 (a/structure CljCore.VarCell [] (root (Option CljCore.Tm)) (stamp Nat) (dynamic Bool))
 (a/inductive CljCore.World [] (empty) (bind [g (List Nat)] [c VarCell] [rest World]))
 (a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v Tm] [rest Heap]))
+;; as built since §10.14: the same finite maps, indexed (World a trie over the name's units,
+;; Heap a trie over the id with a count of cell writes)
 
 ;; The oracle: every choice Clojure leaves unspecified; every oracle is valid by construction.
 ;; A hashed collection iterates in its insertion order stably sorted by its keys' positions (a
@@ -1553,7 +1555,8 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
   `with-redefs-fn` (values, old roots, roots set, the body called as a fn, the old roots
   restored in a `finally`), in the cljs expansion's order on the js profiles; a repeated var is
   no claim. `bound?` reads roots and frames.
-- **Atoms and volatiles** live in the heap, a log (a write puts the cell's new value in front).
+- **Atoms and volatiles** live in the heap, a log (a write puts the cell's new value in front;
+  as built since §10.14 a map from ids that counts the writes to cells, the same reads).
   `atom`/`volatile!` allocate (`alloc`), `reset!`/`vreset!` write (`store`), `deref` reads,
   `vswap!` is its expansion. `swap!` applies f in the model; on the JVM a write to the atom by f
   itself (the heap length changed) would make the compare-and-set retry, which is no claim; cljs
@@ -1927,6 +1930,7 @@ atoms (allocation counter `a`):
 (a/inductive CljCore.Heap []
   (empty) (cell [id Nat] [vol Bool] [v Tm] [rest Heap])   ; atoms and volatiles (S3)
   (obj  [id Nat] [o HObj] [rest Heap]))                    ; lazy host objects (S4b)
+;; as built since §10.14: a map from ids to slots (a cell and an object), the same reads
 ```
 
 The three objects share one state machine (D17); only what a completion produces differs.

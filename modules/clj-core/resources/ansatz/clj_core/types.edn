@@ -306,7 +306,12 @@
 ;; ── Configurations and outcomes (§3.5) ─────────────────────────────────────────────────────
 
 (a/structure CljCore.VarCell [] (root (Option CljCore.Tm)) (stamp Nat) (dynamic Bool))
-(a/inductive CljCore.World [] (empty) (bind [g (List Nat)] [c CljCore.VarCell] [rest CljCore.World]))
+;; the vars by name: a trie over the name's units (a finite map, what the host's namespace map and
+;; its compile-time resolution of a symbol to its Var give). A node holds one unit k, the cell of
+;; the name that ends at it (none: no var ends there), the trie of the names that continue (down)
+;; and the node's siblings (next), which hold other units at the same position.
+(a/inductive CljCore.World [] (empty)
+  (node [k Nat] [c (Option CljCore.VarCell)] [down CljCore.World] [next CljCore.World]))
 ;; S4b (§10.2): the memo state of a heap object's pending computation (D17): pending (a closure of
 ;; no arguments, not run yet), realizing (a `forcing id` frame runs it), failed (it threw: the thunk
 ;; itself, ran false, or taking the seq of its result, ran true; terminal), done (a LazySeq's seq,
@@ -324,10 +329,14 @@
   ;; 2 persisted (persistent! was called); coll its contents. Referenced by `cell id`.
   (trans [st Nat] [coll CljCore.Tm]))
 
-;; the heap is a log: a write puts the entry's new state in front. Atoms and volatiles are cells
-;; (S3), lazy objects are obj entries (S4b); they share the id space (the allocation counter).
-(a/inductive CljCore.Heap  [] (empty) (cell [id Nat] [vol Bool] [v CljCore.Tm] [rest CljCore.Heap])
-  (obj [id Nat] [o CljCore.HObj] [rest CljCore.Heap]))
+;; the heap maps ids to slots: an id's cell (an atom or volatile, S3: vol and its value) and its
+;; object (a lazy object or a transient, S4b, D26); they share the id space (the allocation
+;; counter). The map is a binary trie over the id (HMap: id 0 at the root, an odd id n at (n-1)/2 on
+;; the left, an even one at (n-2)/2 on the right), so reaching an object costs the log of its id,
+;; as a host's reference costs nothing; `writes` counts the writes to cells (swap!'s retry test).
+(a/structure CljCore.HSlot [] (cell (Option (Prod Bool CljCore.Tm))) (obj (Option CljCore.HObj)))
+(a/inductive CljCore.HMap [] (tip) (bin [s CljCore.HSlot] [l CljCore.HMap] [r CljCore.HMap]))
+(a/structure CljCore.Heap [] (m CljCore.HMap) (writes Nat))
 
 ;; world, last stamp issued, heap, allocation counter (last closure/cell id issued), choice
 ;; counter, output trace (newest first), term

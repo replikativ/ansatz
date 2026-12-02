@@ -30,12 +30,46 @@
     (List.nil) (match y (List.nil) true (List.cons b s) false)
     (List.cons a r) (match y (List.nil) false (List.cons b s) (Bool.and (Nat.beq a b) (CljCore.nameEq r s)))))
 
-(a/defn CljCore.lookup [w :- CljCore.World, g :- (List Nat)] (Option CljCore.VarCell)
+;; World (types.edn) is a trie keyed by 0 :: g (the sentinel unit 0 gives every name a node, the
+;; empty one too): `lookup`, `intern`, `publish` and `markDyn` are a finite map's, so a var
+;; reference costs the length of its name, not the number of vars (S4b's prelude made them many).
+
+;; the cell at key g in trie w
+(a/defn CljCore.trieGet [w :- CljCore.World, g :- (List Nat)] (Option CljCore.VarCell)
   (match w
     (CljCore.World.empty) (Option.none CljCore.VarCell)
-    (CljCore.World.bind g2 c r) (match (CljCore.nameEq g g2)
-                                  true (Option.some CljCore.VarCell c)
-                                  false (CljCore.lookup r g))))
+    (CljCore.World.node k c d n) (match g
+                                   (List.nil) (Option.none CljCore.VarCell)
+                                   (List.cons x r) (match (Nat.beq x k)
+                                                     true (match r
+                                                            (List.nil) c
+                                                            (List.cons y s) (CljCore.trieGet d r))
+                                                     false (CljCore.trieGet n g)))))
+
+;; a trie holding only cell c at the non-empty key g
+(a/defn CljCore.trieOne [g :- (List Nat), c :- CljCore.VarCell] CljCore.World
+  (match g
+    (List.nil) CljCore.World.empty
+    (List.cons x r) (match r
+                      (List.nil) (CljCore.World.node x (Option.some CljCore.VarCell c) CljCore.World.empty CljCore.World.empty)
+                      (List.cons y s) (CljCore.World.node x (Option.none CljCore.VarCell) (CljCore.trieOne r c) CljCore.World.empty))))
+
+;; trie w with cell c at the non-empty key g
+(a/defn CljCore.trieSet [w :- CljCore.World, g :- (List Nat), c :- CljCore.VarCell] CljCore.World
+  (match w
+    (CljCore.World.empty) (CljCore.trieOne g c)
+    (CljCore.World.node k c0 d n) (match g
+                                    (List.nil) w
+                                    (List.cons x r) (match (Nat.beq x k)
+                                                      true (match r
+                                                             (List.nil) (CljCore.World.node k (Option.some CljCore.VarCell c) d n)
+                                                             (List.cons y s) (CljCore.World.node k c0 (CljCore.trieSet d r c) n))
+                                                      false (CljCore.World.node k c0 d (CljCore.trieSet n g c))))))
+
+(a/defn CljCore.worldKey [g :- (List Nat)] (List Nat) (List.cons Nat 0 g))
+
+(a/defn CljCore.lookup [w :- CljCore.World, g :- (List Nat)] (Option CljCore.VarCell)
+  (CljCore.trieGet w (CljCore.worldKey g)))
 
 ;; g's root: none when g is not interned or unbound
 (a/defn CljCore.rootOf [w :- CljCore.World, g :- (List Nat)] (Option CljCore.Tm)
@@ -45,17 +79,15 @@
 
 ;; publish v as g's root with stamp s (λK lk/world.clj publish); a name not yet interned is added
 (a/defn CljCore.publish [w :- CljCore.World, g :- (List Nat), s :- Nat, v :- CljCore.Tm] CljCore.World
-  (match w
-    (CljCore.World.empty) (CljCore.World.bind g (CljCore.VarCell.mk (Option.some CljCore.Tm v) s false) CljCore.World.empty)
-    (CljCore.World.bind g2 c r) (match (CljCore.nameEq g g2)
-                                  true (CljCore.World.bind g2 (CljCore.VarCell.mk (Option.some CljCore.Tm v) s (CljCore.VarCell.dynamic c)) r)
-                                  false (CljCore.World.bind g2 c (CljCore.publish r g s v)))))
+  (CljCore.trieSet w (CljCore.worldKey g)
+                   (CljCore.VarCell.mk (Option.some CljCore.Tm v) s
+                                       (match (CljCore.lookup w g) (Option.none) false (Option.some c) (CljCore.VarCell.dynamic c)))))
 
 ;; intern g (unbound) unless it is interned already: the compiler interns a def'd name when it
 ;; analyzes the form (§1.5)
 (a/defn CljCore.intern [w :- CljCore.World, g :- (List Nat)] CljCore.World
   (match (CljCore.lookup w g)
-    (Option.none) (CljCore.World.bind g (CljCore.VarCell.mk (Option.none CljCore.Tm) 0 false) w)
+    (Option.none) (CljCore.trieSet w (CljCore.worldKey g) (CljCore.VarCell.mk (Option.none CljCore.Tm) 0 false))
     (Option.some c) w))
 
 (a/defn CljCore.internAll [w :- CljCore.World, gs :- (List (List Nat))] CljCore.World
@@ -504,11 +536,9 @@
 ;; mark g dynamic (the loader, for a ^:dynamic def: the compiler sets the flag when it analyzes
 ;; the def)
 (a/defn CljCore.markDyn [w :- CljCore.World, g :- (List Nat)] CljCore.World
-  (match w
-    (CljCore.World.empty) CljCore.World.empty
-    (CljCore.World.bind g2 c r) (match (CljCore.nameEq g g2)
-                                  true (CljCore.World.bind g2 (CljCore.VarCell.mk (CljCore.VarCell.root c) (CljCore.VarCell.stamp c) true) r)
-                                  false (CljCore.World.bind g2 c (CljCore.markDyn r g)))))
+  (match (CljCore.lookup w g)
+    (Option.none) w
+    (Option.some c) (CljCore.trieSet w (CljCore.worldKey g) (CljCore.VarCell.mk (CljCore.VarCell.root c) (CljCore.VarCell.stamp c) true))))
 
 (a/defn CljCore.markDynAll [w :- CljCore.World, gs :- (List (List Nat))] CljCore.World
   (match gs
@@ -659,30 +689,70 @@
     _ (CljCore.Out.noClaim CljCore.Why.quiet)))
 
 ;; ---------------------------------------------------------------------------
-;; S3: the heap (§1.5): atoms and volatiles. A write puts the cell's new value in front (the heap
-;; is a log, the first entry of an id is current), so its cell entries count the writes to cells.
-;; S4b: lazy objects (obj entries) share the log and the id space (§10.2); a cell read skips them.
+;; S3: the heap (§1.5): atoms and volatiles. S4b: lazy objects share the id space (§10.2). The
+;; heap maps an id to its slot (types.edn: a cell and an object), and counts the writes to cells.
 
+(a/defn CljCore.slot0 [] CljCore.HSlot
+  (CljCore.HSlot.mk (Option.none (Prod Bool CljCore.Tm)) (Option.none CljCore.HObj)))
+
+;; id n's slot in trie m (an id with nothing stored: an empty slot)
+(a/defn CljCore.hmGet [m :- CljCore.HMap, n :- Nat] CljCore.HSlot
+  (match m
+    (CljCore.HMap.tip) CljCore.slot0
+    (CljCore.HMap.bin s l r) (match n
+                               zero s
+                               (succ k) (match (Nat.beq (Nat.mod k 2) 0)
+                                          true (CljCore.hmGet l (Nat.div k 2))
+                                          false (CljCore.hmGet r (Nat.div k 2))))))
+
+;; a trie holding only slot s at id n (fuel >= n bounds the path: each step at least halves n)
+(a/defn CljCore.hmPath [fuel :- Nat, n :- Nat, s :- CljCore.HSlot] CljCore.HMap
+  (match n
+    zero (CljCore.HMap.bin s CljCore.HMap.tip CljCore.HMap.tip)
+    (succ k) (match fuel
+               zero CljCore.HMap.tip
+               (succ f) (match (Nat.beq (Nat.mod k 2) 0)
+                          true (CljCore.HMap.bin CljCore.slot0 (CljCore.hmPath f (Nat.div k 2) s) CljCore.HMap.tip)
+                          false (CljCore.HMap.bin CljCore.slot0 CljCore.HMap.tip (CljCore.hmPath f (Nat.div k 2) s))))))
+
+;; trie m with slot s at id n
+(a/defn CljCore.hmSet [m :- CljCore.HMap, n :- Nat, s :- CljCore.HSlot] CljCore.HMap
+  (match m
+    (CljCore.HMap.tip) (CljCore.hmPath n n s)
+    (CljCore.HMap.bin s0 l r) (match n
+                                zero (CljCore.HMap.bin s l r)
+                                (succ k) (match (Nat.beq (Nat.mod k 2) 0)
+                                           true (CljCore.HMap.bin s0 (CljCore.hmSet l (Nat.div k 2) s) r)
+                                           false (CljCore.HMap.bin s0 l (CljCore.hmSet r (Nat.div k 2) s))))))
+
+(a/defn CljCore.heap0 [] CljCore.Heap (CljCore.Heap.mk CljCore.HMap.tip 0))
+
+;; cell id's flag (vol: a volatile) and value
 (a/defn CljCore.heapGet [h :- CljCore.Heap, id :- Nat] (Option (Prod Bool CljCore.Tm))
-  (match h
-    (CljCore.Heap.empty) (Option.none (Prod Bool CljCore.Tm))
-    (CljCore.Heap.cell i vol v r) (match (Nat.beq i id)
-                                    true (Option.some (Prod Bool CljCore.Tm) (Prod.mk Bool CljCore.Tm vol v))
-                                    false (CljCore.heapGet r id))
-    (CljCore.Heap.obj i o r) (CljCore.heapGet r id)))
+  (CljCore.HSlot.cell (CljCore.hmGet (CljCore.Heap.m h) id)))
 
 ;; the writes to atom and volatile cells so far (swap!'s retry test, §10.3: writes of lazy objects
 ;; do not count)
-(a/defn CljCore.cellWrites [h :- CljCore.Heap] Nat
-  (match h
-    (CljCore.Heap.empty) 0
-    (CljCore.Heap.cell i vol v r) (+ (CljCore.cellWrites r) 1)
-    (CljCore.Heap.obj i o r) (CljCore.cellWrites r)))
+(a/defn CljCore.cellWrites [h :- CljCore.Heap] Nat (CljCore.Heap.writes h))
+
+;; a write of cell id (an allocation or a store): one more cell write
+(a/defn CljCore.cellPut [h :- CljCore.Heap, id :- Nat, vol :- Bool, v :- CljCore.Tm] CljCore.Heap
+  (CljCore.Heap.mk (CljCore.hmSet (CljCore.Heap.m h) id
+                                  (CljCore.HSlot.mk (Option.some (Prod Bool CljCore.Tm) (Prod.mk Bool CljCore.Tm vol v))
+                                                    (CljCore.HSlot.obj (CljCore.hmGet (CljCore.Heap.m h) id))))
+                   (+ (CljCore.Heap.writes h) 1)))
+
+;; a write of object id (an allocation or a new state)
+(a/defn CljCore.objPut [h :- CljCore.Heap, id :- Nat, o :- CljCore.HObj] CljCore.Heap
+  (CljCore.Heap.mk (CljCore.hmSet (CljCore.Heap.m h) id
+                                  (CljCore.HSlot.mk (CljCore.HSlot.cell (CljCore.hmGet (CljCore.Heap.m h) id))
+                                                    (Option.some CljCore.HObj o)))
+                   (CljCore.Heap.writes h)))
 
 (a/defn CljCore.heapSet [h :- CljCore.Heap, id :- Nat, v :- CljCore.Tm] CljCore.Heap
   (match (CljCore.heapGet h id)
     (Option.none) h
-    (Option.some p) (CljCore.Heap.cell id (Prod.fst p) v h)))
+    (Option.some p) (CljCore.cellPut h id (Prod.fst p) v)))
 
 (a/defn CljCore.boolEq [x :- Bool, y :- Bool] Bool (match x true y false (Bool.not y)))
 
@@ -848,14 +918,9 @@
 ;; primitive is retried (ev re-traverses from the root, so the retry is the same redex seen again,
 ;; now with the object further along, §10.3).
 
-;; an object's current state (the first obj entry of its id; cells are skipped)
+;; an object's current state
 (a/defn CljCore.objGet [h :- CljCore.Heap, id :- Nat] (Option CljCore.HObj)
-  (match h
-    (CljCore.Heap.empty) (Option.none CljCore.HObj)
-    (CljCore.Heap.cell i vol v r) (CljCore.objGet r id)
-    (CljCore.Heap.obj i o r) (match (Nat.beq i id)
-                               true (Option.some CljCore.HObj o)
-                               false (CljCore.objGet r id))))
+  (CljCore.HSlot.obj (CljCore.hmGet (CljCore.Heap.m h) id)))
 
 ;; what a sequence operation needs: its result (res), or first a demand on object id (write o, its
 ;; realizing state, and run the closure f in a `forcing id ran` frame), or first a new Iterate or
@@ -2173,14 +2238,14 @@
                                  (CljCore.SetRoot.sets) (CljCore.Move.go (CljCore.Config.mk (CljCore.publish w g (+ s 1) v) (+ s 1) h a q out
                                                                                            (CljCore.subst 0 v k))))
       (CljCore.Out.store i v k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.heapSet h i v) a q out (CljCore.subst 0 v k)))
-      (CljCore.Out.alloc vol v k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.Heap.cell (+ a 1) vol v h) (+ a 1) q out
+      (CljCore.Out.alloc vol v k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.cellPut h (+ a 1) vol v) (+ a 1) q out
                                                                      (CljCore.subst 0 (CljCore.Tm.cell (+ a 1)) k)))
       (CljCore.Out.thrown x) (CljCore.Move.halt (CljCore.Result.thrown x))
       (CljCore.Out.call g v xs F) (CljCore.Move.go (CljCore.Config.mk w s h a q out (F (CljCore.Tm.app v xs))))
-      ;; S4b: a lazy object takes the next id; a write puts its new state in front
-      (CljCore.Out.oalloc o k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.Heap.obj (+ a 1) o h) (+ a 1) q out
+      ;; S4b: a lazy object takes the next id; a write replaces its state
+      (CljCore.Out.oalloc o k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.objPut h (+ a 1) o) (+ a 1) q out
                                                                   (CljCore.subst 0 (CljCore.objRef (+ a 1) o) k)))
-      (CljCore.Out.hw i o k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.Heap.obj i o h) a q out k))
+      (CljCore.Out.hw i o k) (CljCore.Move.go (CljCore.Config.mk w s (CljCore.objPut h i o) a q out k))
       (CljCore.Out.noClaim y) (CljCore.Move.halt (CljCore.Result.noClaim y))
       (CljCore.Out.emit x k) (CljCore.Move.halt (CljCore.Result.noClaim CljCore.Why.output))
       (CljCore.Out.wrong) (CljCore.Move.halt (CljCore.Result.noClaim CljCore.Why.wrong)))))
@@ -2264,7 +2329,7 @@
 ;; stamped, then it runs. It stops after a form that does not end in a value.
 
 (a/defn CljCore.config0 [w :- CljCore.World] CljCore.Config
-  (CljCore.Config.mk w 0 CljCore.Heap.empty 0 0 (List.nil CljCore.Tm) CljCore.nilTm))
+  (CljCore.Config.mk w 0 CljCore.heap0 0 0 (List.nil CljCore.Tm) CljCore.nilTm))
 
 (a/defn CljCore.loadForm [H :- CljCore.Host, orc :- CljCore.Oracle, fuel :- Nat, c :- CljCore.Config,
                           gs :- (List (List Nat)), ds :- (List (List Nat)), t :- CljCore.Tm] (Prod CljCore.Result CljCore.Config)

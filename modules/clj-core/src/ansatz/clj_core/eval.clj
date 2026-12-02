@@ -276,23 +276,20 @@
   :jvm112)
 
 (def ^:dynamic *heap*
-  "The lazy objects `decode` reads a lazy sequence through: {id HObj} (`heap-objects`), nil for
-   none."
+  "The runtime Heap `decode` reads a lazy sequence through (`with-heap`), nil for none."
   nil)
 
-(defn heap-objects
-  "{id HObj} of a runtime Heap (a log: an id's first obj entry is its current state)."
-  [h]
-  (loop [h h acc (transient {})]
-    (case (long (nth h 0))
-      0 (persistent! acc)
-      1 (recur (nth h 4) acc)
-      2 (let [id (nth h 1)] (recur (nth h 3) (if (contains? acc id) acc (assoc! acc id (nth h 2))))))))
+(defn heap-obj
+  "Heap object id's current state in `*heap*` (CljCore.objGet), else nil."
+  [id]
+  (when-let [h *heap*]
+    (let [o ((cc/core-fn "CljCore.objGet") h id)]
+      (when (some? o) (rt/some-val o)))))
 
 (defmacro with-heap
   "Evaluate body with `decode` reading lazy sequences through runtime heap h."
   [h & body]
-  `(binding [*heap* (some-> ~h heap-objects)] ~@body))
+  `(binding [*heap* ~h] ~@body))
 
 (defn- js-host? [] (contains? #{:js :nbb} *host*))
 
@@ -304,7 +301,7 @@
   "The done value of heap object id's state, else unclaimable (not realized: the observation
    did not reach it)."
   [id]
-  (let [o (or (get *heap* id) (unclaimable :lazy-object-missing))
+  (let [o (or (heap-obj id) (unclaimable :lazy-object-missing))
         st (case (long (nth o 0)) 0 (nth o 1) 1 (nth o 2) 2 (nth o 2))]
     (if (= 3 (long (nth st 0))) (nth st 1) (unclaimable :unrealized-lazy-object))))
 
@@ -324,7 +321,7 @@
               (if (and (sequential? (nth t 1)) (= 8 (nth (nth t 1) 0)))
                 (unclaimable :chunk)
                 (persistent! (reduce conj! acc (if limit (take (- limit n) items) items)))))
-          23 (let [id (nth t 1) o (or (get *heap* id) (unclaimable :lazy-object-missing))]
+          23 (let [id (nth t 1) o (or (heap-obj id) (unclaimable :lazy-object-missing))]
                (case (long (nth o 0))
                  0 (recur (obj-done id) acc)
                  ;; an Iterate node: its seed, then its next node
