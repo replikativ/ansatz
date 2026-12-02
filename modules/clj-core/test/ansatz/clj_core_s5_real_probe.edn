@@ -1,0 +1,69 @@
+;   Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+;; CljCore S5 cost probe on the real evaluator (doc/clj-core-design.md §12.9): the value lemma
+;; over the whole mutual block (48 minor premises, `ev` with its 30 arms) and context lifting
+;; through the `let_` and `bound` frames. Needs the evaluator installed (ansatz.clj-core.eval/install!).
+
+(a/theorem CljCore.S5spike.ev_val [t :- CljCore.Tm]
+  (=> (= Bool (CljCore.isVal t) true)
+      (forall [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+               dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat]
+        (= CljCore.Out (CljCore.ev H orc w h dyn qt a q t) CljCore.Out.val)))
+  (apply (at!CljCore.Tm.rec
+          (fn [t :- CljCore.Tm] (=> (= Bool (CljCore.isVal t) true)
+            (forall [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat]
+              (= CljCore.Out (CljCore.ev H orc w h dyn qt a q t) CljCore.Out.val))))
+          (fn [x :- CljCore.Arity] True)
+          (fn [x :- CljCore.Entry] (=> (= Bool (CljCore.isValE x) true)
+            (forall [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat, fr :- (=> CljCore.Entry CljCore.Tm)]
+              (= CljCore.Out (CljCore.evE H orc w h dyn qt a q x fr) CljCore.Out.val))))
+          (fn [x :- CljCore.Catch] True)
+          (fn [x :- (List CljCore.Tm)] (=> (= Bool (CljCore.isValL x) true)
+            (forall [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat, fr :- (=> (List CljCore.Tm) CljCore.Tm)]
+              (= CljCore.Out (CljCore.evL H orc w h dyn qt a q x fr) CljCore.Out.val))))
+          (fn [x :- (List CljCore.Entry)] (=> (= Bool (CljCore.isValEs x) true)
+            (forall [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat, fr :- (=> (List CljCore.Entry) CljCore.Tm)]
+              (= CljCore.Out (CljCore.evEs H orc w h dyn qt a q x fr) CljCore.Out.val))))
+          (fn [x :- (List CljCore.Arity)] True)
+          (fn [x :- (List (List CljCore.Arity))] True)
+          (fn [x :- (List CljCore.Catch)] True)
+          (fn [x :- (Option CljCore.Tm)] True)
+          (fn [x :- (List (Prod (List Nat) CljCore.Tm))] True)
+          (fn [x :- (Prod (List Nat) CljCore.Tm)] True)))
+  (all_goals (intros))
+  (all_goals (simp_all [CljCore.ev CljCore.evE CljCore.evL CljCore.evEs CljCore.isVal CljCore.isValE CljCore.isValL CljCore.isValEs CljCore.frame -Bool.forall_bool])))
+
+;; context lifting on the real evaluator: the let frame and the bound frame (which extends dyn)
+(a/theorem CljCore.S5spike.lift_let [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat,
+                                     t :- CljCore.Tm, b :- CljCore.Tm,
+                                     hn :- (Not (= CljCore.Out (CljCore.ev H orc w h dyn qt a q t) CljCore.Out.val))]
+  (= CljCore.Out (CljCore.ev H orc w h dyn qt a q (CljCore.Tm.let_ t b))
+     (CljCore.frame (CljCore.ev H orc w h dyn qt a q t) (fn [u :- CljCore.Tm] (CljCore.Tm.let_ u b))))
+  (cases ho (CljCore.ev H orc w h dyn qt a q t))
+  (case [val] (exact (absurd ho hn)))
+  (all_goals (simp [CljCore.ev ho])))
+
+(a/theorem CljCore.S5spike.lift_bound_next [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat,
+                                     fr :- (List (Prod (List Nat) CljCore.Tm)), t :- CljCore.Tm, a1 :- Nat, q1 :- Nat, t1 :- CljCore.Tm,
+                                     hs :- (= CljCore.Out (CljCore.ev H orc w h (List.append (Prod (List Nat) CljCore.Tm) fr dyn) qt a q t) (CljCore.Out.next a1 q1 t1))]
+  (= CljCore.Out (CljCore.ev H orc w h dyn qt a q (CljCore.Tm.bound fr t)) (CljCore.Out.next a1 q1 (CljCore.Tm.bound fr t1)))
+  (simp only [List.append_eq] at hs)
+  (simp [CljCore.ev CljCore.boundOut CljCore.frame hs]))
+
+;; the move that leaves a let: one step, as the big-step rule charges it
+(a/theorem CljCore.S5spike.ev_let_val [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, h :- CljCore.Heap,
+                                     dyn :- (List (Prod (List Nat) CljCore.Tm)), qt :- Bool, a :- Nat, q :- Nat,
+                                     v :- CljCore.Tm, b :- CljCore.Tm, hv :- (= Bool (CljCore.isVal v) true)]
+  (= CljCore.Out (CljCore.ev H orc w h dyn qt a q (CljCore.Tm.let_ v b)) (CljCore.Out.next a q (CljCore.subst 0 v b)))
+  (simp [CljCore.ev (CljCore.S5spike.ev_val v hv H orc w h dyn qt a q)]))
