@@ -1,15 +1,21 @@
 # CljCore documentation
 
-New to CljCore? Read **Why CljCore exists**, then **Getting started**.
+New to CljCore? Start with **How much do the Clojure implementations agree?**, then
+**Getting started**.
 
 ## For users
 
 - **[Overview](../README.md)**: what CljCore is, in one page.
+- **[How much do the Clojure implementations agree?](conformance.md)**: the same 4,000
+  programs on five implementations: which agree with which, where they split, how the answers
+  differ, topic by topic. Regenerated from the test results.
+- **[Getting started](getting-started.md)**: asking what a form does with
+  `ansatz.clj-core.api`, reading the answers (`:returns`, `:throws`, `:no-claim`, `:outside`),
+  and laziness across implementations.
+- **[Proving things about Clojure code](proving.md)**: a complete example, what a proof rests
+  on, what is proved today and what comes next, and the `a/defn` language for new code.
 - **[Why CljCore exists](why.md)**: Clojure has no standard; how we measured five
   implementations and wrote down what core Clojure code does.
-- **[Getting started](getting-started.md)**: running forms with `ansatz.clj-core.api`, reading
-  the answers (`:returns`, `:throws`, `:no-claim`, `:outside`), and laziness across
-  implementations.
 
 ## Reference
 

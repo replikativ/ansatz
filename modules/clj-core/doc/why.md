@@ -81,14 +81,17 @@ a lazy sequence whose computation threw).
 
 ## What it is good for
 
+- **Knowing how far the implementations agree,** and where they do not: the
+  [conformance report](conformance.md), regenerated from the test results.
 - **Knowing what your code does on each implementation** before you ship it there.
 - **Testing a Clojure implementation or tool.** The 4,000 programs and CljCore's answers form a
   test suite for anything that runs Clojure: you can see which behaviours you match and which
-  you differ on.
+  you differ on, and the report can include your implementation.
 - **Learning Clojure's precise behaviour,** including the corners: laziness, evaluation order,
   dynamic binding, what is guaranteed and what is not.
-- **Proving things about Clojure programs.** CljCore is defined in Ansatz, a proof assistant,
-  so the same definition can be used to state and prove facts about programs. This is where the
-  project is heading, and it is not needed for anything above.
+- **Proving things about Clojure code.** CljCore is defined in Ansatz, a proof assistant. Today
+  you can prove properties of plain Clojure functions through Ansatz's model of `clojure.core`;
+  connecting those proofs to CljCore's five implementations is the next step. See
+  [Proving things about Clojure code](proving.md).
 
 Next: [Getting started](getting-started.md).

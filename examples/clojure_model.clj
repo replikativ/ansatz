@@ -85,7 +85,19 @@
 (binding [a/*verbose* false] (a/conforms has-zero-of))
 (assert (= :proved (b/status 'has-zero-of)))
 
-;; ── 8. Refusals ─────────────────────────────────────────────────────────────────────────
+;; ── 8. A property of the Clojure function ───────────────────────────────────────────────
+;; clamp.ported (from a/port) says the Clojure function computes what clamp-dsl does, on every
+;; input. So a property proved through it holds of the plain Clojure function: for all integers,
+;; not for the inputs a test happened to try.
+
+(binding [a/*verbose* false]
+  (a/theorem clamp-in-range [x :- Int, lo :- Int, hi :- Int, h :- (<= lo hi)]
+    (And (<= lo (clamp x lo hi)) (<= (clamp x lo hi) hi))
+    (rw [clamp.ported]) (unfold clamp-dsl) (grind)))
+(assert (= {"clamp" :ported} (:modelled (a/trust-report clamp-in-range))))
+(assert (= [] (:other (:axioms (a/trust-report clamp-in-range)))))
+
+;; ── 9. Refusals ─────────────────────────────────────────────────────────────────────────
 ;; What the model cannot express is refused at definition time, with a reason.
 
 (let [data (try (binding [a/*verbose* false]

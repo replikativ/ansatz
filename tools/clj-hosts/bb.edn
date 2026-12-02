@@ -12,6 +12,9 @@
   cljcore-compare {:doc "Compare the model profiles with their hosts (§7.2) -> results/cljcore.md"
                    :task (apply clj-hosts.cljcore-compare/-main *command-line-args*)
                    :requires ([clj-hosts.cljcore-compare])}
+  conformance {:doc "Fill the generated blocks of modules/clj-core/doc/conformance.md from results/results.edn (--check: fail when out of date)"
+               :task (apply clj-hosts.conformance/-main *command-line-args*)
+               :requires ([clj-hosts.conformance])}
   gen-contract {:doc "Regenerate corpus/8*-contract-*.cljc from the Ansatz contract tables"
                 :task (clj-hosts.contract-corpus/-main "../..")
                 :requires ([clj-hosts.contract-corpus])}}}
