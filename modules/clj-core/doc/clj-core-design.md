@@ -2571,6 +2571,51 @@ forcing machinery, so the cost per line is unchanged); Init load 5.3 s → 5.0 s
 session (the prelude) 254 ms → 454 ms. CI's `test-clj-core` stays silent past 10 min on a
 medium executor and has a 20 min no-output limit now.
 
+### 10.14 Evaluation cost: an indexed world and heap
+
+With S4b the model corpus gate went from ~100 s per profile (S4 stage 2) to 430–780 s on CI.
+Measured on jvm112 at the gate's budget (4M moves per form), with per-probe timings and JFR
+sampling, three costs that grow with the session, none of them the laziness rules:
+
+- **Decoding a probe read the whole session heap.** The runner reads a result through the heap
+  (`with-heap`), which built a map of every object in the session's heap log for each outcome
+  and each run of the oracle search. A session's heap holds every earlier probe's objects
+  (~600k log entries after `:inf/count-take-range`), so every later probe paid ~80 ms: 280 s of a
+  634 s run. `decode` now reads an object through `CljCore.objGet` when it meets one.
+- **A var reference scanned the world.** `lookup` walked the world's list comparing names unit by
+  unit; every library name shares the 13 units `clojure.core/`, and S4b's prelude (the lazy
+  producers with their chunked branches) makes many references per item: `nameEq` was 31 % of the
+  samples over the corpus's first ~800 probes, 46 % of `(count (take 4000 (range)))` alone. The world is a trie over the
+  name's units now (`trieGet`/`trieSet`, keyed by `0 :: g` so that every name has a node), and a
+  reference costs the length of its name.
+- **The heap was a log.** `objGet`/`heapGet` scanned to an id's first entry and `cellWrites`
+  (`swap!`'s retry test) counted every cell entry of the session. The heap is a binary trie over
+  the id now (`HMap`: id 0 at the root, an odd n at (n - 1)/2 on the left, an even n at (n - 2)/2
+  on the right) of slots {cell, object}, with the count of cell writes beside it; reaching an
+  object costs the log of its id, as a host's reference costs nothing.
+
+Both are finite maps with the reads of the old definitions: `lookup`, `intern`, `publish` and
+`markDyn` answer as on the list (its names are unique: `intern` adds an absent name, `publish`
+and `markDyn` replace in place), and `heapGet`, `objGet`, `cellWrites` as on the log (a slot
+keeps an id's cell and its object apart, as the log's two kinds of entries did). The definitions
+are kernel-checked (structural recursion; `hmPath` takes the id as fuel, which bounds the path);
+`clj-core-world-and-heap-are-the-list-semantics` checks them against the old definitions,
+transcribed, on random sequences of operations. On the five profiles at the gate's budget every
+probe gives the same claim, detail (the oracle search included), verdict and cause as before.
+
+| gate, 4M moves | jvm112 | jvm113 | bb | js | nbb |
+|---|---|---|---|---|---|
+| CI before (main, #521's jobs) | 639 s | 617 s | 718 s | 560 s | 504 s |
+| local after (one JVM, five profiles) | 133 s | 111 s | 97 s | 89 s | 103 s |
+
+What remains is the model's design, not the session: every move re-traverses the term from the
+root (§3.5), collection values included (a chunk's 32 items at each move), which is about half of
+a move now; every call between compiled CljCore functions goes through the metadata wrapper that
+Ansatz attaches to a compiled function (`tag-kernel-name`'s `vary-meta`, so `RestFn.applyTo`),
+about a fifth of a move (measured by unwrapping the kernel's vars); and the probes that exhaust
+the budget (`:inf/count-take-range` needs ~5M moves, `:eval/loop-recur-million`, the deep
+recursions) cost the budget.
+
 ---
 
 ## 11. No-claim causes and the fragment boundary
