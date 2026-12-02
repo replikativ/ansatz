@@ -1,12 +1,28 @@
 #!/bin/bash
 # The EPL-1.0 CljCore module (modules/clj-core): its tests, then the exact release bytes.
+#
+#   ./bin/run-clj-core-checks            all tests, the model-corpus gate on all five profiles
+#   ./bin/run-clj-core-checks --no-gate  all tests but the gate (CI runs it per profile in parallel)
+#   ./bin/run-clj-core-checks --gate P   only the gate, on profile P (jvm112 jvm113 bb js nbb)
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo_root/modules/clj-core"
 
-echo "Running the CljCore module tests"
-clojure -J-Xmx1g -J-Xss16m -M:test
+case "${1:-}" in
+  --gate)
+    profile="${2:?usage: run-clj-core-checks --gate <profile>}"
+    echo "Running the CljCore model-corpus gate on $profile"
+    CLJ_CORE_GATE_PROFILES="$profile" clojure -J-Xmx1g -J-Xss16m -M:test -i :gate
+    exit 0 ;;
+  --no-gate)
+    echo "Running the CljCore module tests (the gate runs per profile in its own jobs)"
+    clojure -J-Xmx1g -J-Xss16m -M:test -e :gate ;;
+  "")
+    echo "Running the CljCore module tests"
+    clojure -J-Xmx1g -J-Xss16m -M:test ;;
+  *) echo "usage: run-clj-core-checks [--no-gate | --gate <profile>]" >&2; exit 2 ;;
+esac
 
 echo "Building the CljCore jar and its release receipt"
 release_version="0.2.$(git rev-list HEAD --count)"
