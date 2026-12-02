@@ -281,7 +281,10 @@
    "CljCore.Allowed" "CljCore.hashSort" "CljCore.permOf" "CljCore.boundOut" "CljCore.quietOut" "CljCore.markDynAll"
    ;; S4b
    "CljCore.lzRes" "CljCore.hdSeq" "CljCore.hdFirst" "CljCore.hdRest" "CljCore.hdNext" "CljCore.spine"
-   "CljCore.forcingOut" "CljCore.lazyStep" "CljCore.applyPrimL" "CljCore.realizedQPrim" "CljCore.cellWrites"])
+   "CljCore.forcingOut" "CljCore.lazyStep" "CljCore.applyPrimL" "CljCore.realizedQPrim" "CljCore.cellWrites"
+   ;; the indexed world and heap
+   "CljCore.trieGet" "CljCore.trieSet" "CljCore.lookup" "CljCore.publish" "CljCore.intern" "CljCore.markDyn"
+   "CljCore.hmGet" "CljCore.hmSet" "CljCore.heapGet" "CljCore.objGet" "CljCore.cellPut" "CljCore.objPut" "CljCore.heapSet"])
 
 (deftest clj-core-evaluator-is-kernel-checked
   (clj-core-eval!)
@@ -292,6 +295,64 @@
     (let [^ansatz.kernel.ConstantInfo ci (env/lookup (a/env) (name/from-string n))]
       (is (and ci (.isThm ci)) n)
       (is (empty? (get-in ((requiring-resolve 'ansatz.clj-model.proof/trust-report) (symbol n)) [:axioms :other])) n))))
+
+;; The world and the heap are finite maps (a trie over a name's units, a trie over an id): they
+;; answer as S3's list world and S4b's heap log did. The references below are those definitions
+;; transcribed: a world is a list of [name cell] (first match; intern prepends, publish replaces
+;; in place or appends, markDyn replaces), a heap a log of entries (the first entry of an id is
+;; current; a store of a cell id prepends a cell entry; cell entries count the writes).
+(deftest clj-core-world-and-heap-are-the-list-semantics
+  (clj-core-eval!)
+  (let [f #(core/core-fn (str "CljCore." %))
+        some-val (requiring-resolve 'ansatz.codegen.lean-runtime/some-val)
+        opt (fn [o] (when (some? o) (some-val o)))
+        cell (fn [c] (when c [(opt (:root c)) (:stamp c) (:dynamic c)]))
+        r (java.util.Random. 7)
+        pick (fn [xs] (nth xs (.nextInt r (count xs))))]
+    (testing "world: lookup after intern, publish, markDyn"
+      (let [names (mapv #(apply list (map long %)) ["" "a" "ab" "b" "clojure.core/map" "clojure.core/mapcat" "clojure.core/ma"
+                                                    "clojure.string/join" "clj-hosts.scratch/x" "clj-hosts.scratch/xs"])
+            ref-lookup (fn [w g] (some (fn [[g2 c]] (when (= g g2) c)) w))
+            ref-intern (fn [w g] (if (ref-lookup w g) w (cons [g [nil 0 false]] w)))
+            ref-publish (fn [w g s v] (if (ref-lookup w g)
+                                        (map (fn [[g2 c]] (if (= g g2) [g2 [v s (nth c 2)]] [g2 c])) w)
+                                        (concat w [[g [v s false]]])))
+            ref-mark (fn [w g] (map (fn [[g2 c]] (if (= g g2) [g2 [(nth c 0) (nth c 1) true]] [g2 c])) w))]
+        (loop [i 0 w (nth ((f "config0") nil) 0) rw ()]
+          (when (< i 400)
+            (let [g (pick names)
+                  [w2 rw2] (case (.nextInt r 3)
+                             0 [((f "intern") w g) (ref-intern rw g)]
+                             1 (let [v [0 [2 i]]] [((f "publish") w g i v) (ref-publish rw g i v)])
+                             2 [((f "markDyn") w g) (ref-mark rw g)])]
+              (doseq [g names]
+                (is (= (ref-lookup rw2 g) (cell (opt ((f "lookup") w2 g)))) (str "lookup " (pr-str g) " after op " i)))
+              (recur (inc i) w2 rw2))))))
+    (testing "heap: cell and object reads, the write count"
+      (let [ref-get (fn [log id] (some (fn [[k i & xs]] (when (and (= :cell k) (= i id)) (vec xs))) log))
+            ref-obj (fn [log id] (some (fn [[k i o]] (when (and (= :obj k) (= i id)) o)) log))
+            ref-writes (fn [log] (count (filter #(= :cell (first %)) log)))]
+        (loop [i 0 h (nth ((f "config0") nil) 2) log () a 0]
+          (when (< i 600)
+            (let [ids (vec (range 0 (+ a 3)))
+                  v [0 [2 i]]
+                  o [0 [3 v] (even? i)]
+                  [h2 log2 a2] (case (.nextInt r 5)
+                                 ;; an allocation (after a gap of closure stamps)
+                                 0 (let [id (+ a 1 (.nextInt r 40))] [((f "cellPut") h id (odd? i) v) (cons [:cell id (odd? i) v] log) id])
+                                 1 (let [id (+ a 1 (.nextInt r 40))] [((f "objPut") h id o) (cons [:obj id o] log) id])
+                                 ;; a new state of any id (an object, or a cell's id)
+                                 2 (let [id (pick ids)] [((f "objPut") h id o) (cons [:obj id o] log) a])
+                                 ;; a store to any id (a no-op unless it is a cell)
+                                 (let [id (pick ids)]
+                                   [((f "heapSet") h id v)
+                                    (if-let [[vol] (ref-get log id)] (cons [:cell id vol v] log) log)
+                                    a]))]
+              (doseq [id (into (set (map second log2)) (repeatedly 8 #(.nextInt r (+ a2 3))))]
+                (is (= (ref-get log2 id) (some-> (opt ((f "heapGet") h2 id)) vec)) (str "heapGet " id " after op " i))
+                (is (= (ref-obj log2 id) (opt ((f "objGet") h2 id))) (str "objGet " id " after op " i)))
+              (is (= (ref-writes log2) ((f "cellWrites") h2)) (str "cellWrites after op " i))
+              (recur (inc i) h2 log2 a2))))))))
 
 (def ^:private s2-forms
   "Forms whose jvm112 claim must equal Clojure 1.12's (or be no claim): the M0 special-form and
