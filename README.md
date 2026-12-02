@@ -5,6 +5,7 @@
 [![Clojars Project](https://img.shields.io/clojars/v/org.replikativ/ansatz.svg)](https://clojars.org/org.replikativ/ansatz)
 [![CircleCI](https://circleci.com/gh/replikativ/ansatz.svg?style=shield)](https://circleci.com/gh/replikativ/ansatz)
 [![Last Commit](https://img.shields.io/github/last-commit/replikativ/ansatz/main.svg)](https://github.com/replikativ/ansatz/commits/main)
+[![Slack](https://img.shields.io/badge/slack-join_chat-brightgreen.svg)](https://clojurians.slack.com/archives/CB7GJAN0L)
 
 Ansatz is a verified programming library for Clojure built on the [Calculus of Inductive Constructions](https://en.wikipedia.org/wiki/Calculus_of_inductive_constructions) (CIC) — the same type theory that powers [Lean 4](https://lean-lang.org/). It implements Lean 4's kernel in Java, type-checks proofs against [Mathlib](https://leanprover-community.github.io/mathlib4_docs/) (500k+ theorems, 739k declarations) and [CSLib](https://github.com/leanprover/cslib) (verified algorithms), and compiles verified functions to ordinary Clojure/JVM code.
 
