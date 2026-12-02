@@ -16,6 +16,7 @@
             [ansatz.discr-key-encoding :as key-encoding]
             [clojure.java.io]
             [clojure.string]
+            [clojure.walk :as walk]
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.env :as env]
             [ansatz.meta.rec-ext :as rec-ext]
@@ -3677,20 +3678,48 @@
    (\"Method code too large\")."
   16384)
 
+(clojure.core/defn- read-symbol-literal
+  "The data reader of `#ansatz/sym [name meta]`: the symbol `name` with metadata `meta`."
+  [[n m]]
+  (cond-> (symbol n) m (with-meta m)))
+
 (clojure.core/defn read-form-literal
   "Read the form `large-form-literal` printed (the reader never evaluates)."
   [& chunks]
-  (binding [*read-eval* false] (read-string (apply str chunks))))
+  (binding [*read-eval* false
+            *data-readers* (assoc *data-readers* 'ansatz/sym read-symbol-literal)]
+    (read-string (apply str chunks))))
+
+(def ^:private symbol-reads-back?
+  "Does the symbol named `s` print as text the reader turns back into that symbol? Lean's
+   explicit application `@T.rec` does not: the reader makes it `(clojure.core/deref T.rec)`."
+  (memoize (fn [^String s]
+             (= (symbol s) (try (binding [*read-eval* false] (read-string s))
+                                (catch Exception _ ::unreadable))))))
+
+(clojure.core/defn- protect-symbols
+  "`x` with every symbol that would not read back as itself replaced by the tagged literal
+   `#ansatz/sym [name meta]` (read-form-literal's data reader restores it, metadata included)."
+  [x]
+  (walk/postwalk (fn [v]
+                   (if (and (symbol? v) (not (symbol-reads-back? (str v))))
+                     (tagged-literal 'ansatz/sym [(str v) (meta v)])
+                     v))
+                 x))
 
 (clojure.core/defn- large-form-literal
   "Code yielding the form `x`: a quote, or for a large form its printed text (metadata
-   included) as string constants of at most 16 K characters, read once when the code runs."
+   included) as string constants of at most 16 K characters, read once when the code runs.
+   Symbols the reader would not give back unchanged travel as `#ansatz/sym` literals."
   [x]
-  (let [text (binding [*print-meta* true *print-dup* false *print-length* nil *print-level* nil]
-               (pr-str x))]
+  (let [print-form (fn [f] (binding [*print-meta* true *print-dup* false *print-length* nil
+                                     *print-level* nil]
+                             (pr-str f)))
+        text (print-form x)]
     (if (< (count text) large-form-chars)
       (list 'quote x)
-      (list* `read-form-literal (map #(apply str %) (partition-all large-form-chars text))))))
+      (list* `read-form-literal (map #(apply str %) (partition-all large-form-chars
+                                                                   (print-form (protect-symbols x))))))))
 
 (defmacro defn
   "Define a verified function. Types are METADATA on the binders and the name — the binding vector
