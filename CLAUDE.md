@@ -224,4 +224,4 @@ interpret absent tags as legacy encoding 1, and generate queries using the actua
 artifact's encoding. This applies to recall, simp, catalogue datoms and catalogue
 secondary roots. Never decode a key-entry envelope as a row sequence or strip its
 version before rebuilding an index. Instance registry keys have their separate
-`:dt-version` reader/recompute policy. See README's persisted-key inventory.
+`:dt-version` reader/recompute policy. See the persisted-key inventory in doc/development.md.
