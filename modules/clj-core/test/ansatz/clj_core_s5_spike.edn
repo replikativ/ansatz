@@ -1,0 +1,1022 @@
+;   Copyright (c) 2026 Christian Weilbach. All rights reserved.
+;   The use and distribution terms for this software are covered by the
+;   Eclipse Public License 1.0 (http://opensource.org/licenses/eclipse-1.0.php)
+;   which can be found in the file epl-v10.html at the root of this distribution.
+;   By using this software in any fashion, you are agreeing to be bound by
+;   the terms of this license.
+;   You must not remove this notice, or any other, from this software.
+;; CljCore S5 feasibility spike (doc/clj-core-design.md §12.9): the plan of §12 on a tiny
+;; language that keeps CljCore's evaluator architecture — a re-traversing one-step `ev` whose
+;; outcomes pass the frames (`frame`), `settle`/`move`/`runC` with one move per reduction and one
+;; to observe the result — so that every proof technique S5 needs is exercised on it:
+;;
+;; - the counted big-step relation, a mutual block of three inductive predicates (terms BS,
+;;   argument lists BSL, the rest after a redex's outcome BSO), with abort rules;
+;; - the clocked evaluator `eval`, structural on fuel (the fuel bounds the derivation's height);
+;; - eval => BS (`eval_sound`), BS => run with the exact move count (`bs_steps`, `bs_run`), so
+;;   eval => run (`eval_run`); context lifting through frames and list frames (`steps_lift`,
+;;   `FrameCtx`, `LCtx`); inversion of the relation (`bs_let_inv`); one expansion step
+;;   (`exp_let_val`).
+;;
+;; Not in the spike: run => BS (the expansion lemma for every redex), eval's fuel monotonicity
+;; and BS => eval. The S5 plan states their strategy and cost (§12.4).
+;; Read and evaluated in order by ansatz.clj-core-s5-spike-test with ansatz.clj-core/eval-forms!
+;; (which spells `@T.rec` as `at!T.rec`).
+
+;; S5 feasibility spike: a tiny language with CljCore's evaluator architecture (re-traversing `ev`
+;; with outcomes and frames, `settle`/`move`/`runC`), a counted big-step relation (mutual with
+;; the list relation and the redex-outcome relation), and a height-fuelled evaluator.
+
+
+(a/inductive S5.Tm []
+  (lit [n Int])
+  (var [i Nat])
+  (lam [b S5.Tm])
+  (app [f S5.Tm] [x S5.Tm])
+  (let_ [e S5.Tm] [b S5.Tm])
+  (if_ [c S5.Tm] [u S5.Tm] [e S5.Tm])
+  (prim [xs (List S5.Tm)])
+  (throw_ [e S5.Tm])
+  (try_ [b S5.Tm] [h S5.Tm]))
+
+(a/defn S5.substVar [v :- S5.Tm, i :- Nat, j :- Nat] S5.Tm
+  (match (Nat.blt i j)
+    true (S5.Tm.var i)
+    false (match (Nat.beq i j) true v false (S5.Tm.var (Nat.sub i 1)))))
+
+(a/mutual
+ (a/defn S5.subst [j :- Nat, v :- S5.Tm, t :- S5.Tm] S5.Tm
+   (match t
+     (S5.Tm.lit n) t
+     (S5.Tm.var i) (S5.substVar v i j)
+     (S5.Tm.lam b) (S5.Tm.lam (S5.subst (+ 1 j) v b))
+     (S5.Tm.app f x) (S5.Tm.app (S5.subst j v f) (S5.subst j v x))
+     (S5.Tm.let_ e b) (S5.Tm.let_ (S5.subst j v e) (S5.subst (+ 1 j) v b))
+     (S5.Tm.if_ c u e) (S5.Tm.if_ (S5.subst j v c) (S5.subst j v u) (S5.subst j v e))
+     (S5.Tm.prim xs) (S5.Tm.prim (S5.substL j v xs))
+     (S5.Tm.throw_ e) (S5.Tm.throw_ (S5.subst j v e))
+     (S5.Tm.try_ b h) (S5.Tm.try_ (S5.subst j v b) (S5.subst (+ 1 j) v h))))
+ (a/defn S5.substL [j :- Nat, v :- S5.Tm, xs :- (List S5.Tm)] (List S5.Tm)
+   (match xs
+     (List.nil) xs
+     (List.cons x r) (List.cons S5.Tm (S5.subst j v x) (S5.substL j v r)))))
+
+(a/defn S5.isVal [t :- S5.Tm] Bool
+  (match t (S5.Tm.lit n) true (S5.Tm.lam b) true _ false))
+
+(a/defn S5.truthy [t :- S5.Tm] Bool
+  (match t (S5.Tm.lit n) (Bool.not (== n 0)) _ true))
+
+(a/defn S5.pick [c :- S5.Tm, u :- S5.Tm, e :- S5.Tm] S5.Tm
+  (match (S5.truthy c) true u false e))
+
+;; one-step outcomes and frames (CljCore.Out, CljCore.frame)
+(a/inductive S5.Out [] (val) (next [a Nat] [e S5.Tm]) (thrown [x S5.Tm]) (noClaim [w Nat]))
+
+(a/defn S5.frame [o :- S5.Out, fr :- (=> S5.Tm S5.Tm)] S5.Out
+  (match o
+    (S5.Out.val) S5.Out.val
+    (S5.Out.next a e) (S5.Out.next a (fr e))
+    (S5.Out.thrown x) (S5.Out.thrown x)
+    (S5.Out.noClaim w) (S5.Out.noClaim w)))
+
+;; the primitive (one op: + over longs) and its result (CljCore.PrimRes, primOut)
+(a/inductive S5.PR [] (ok [v S5.Tm]) (fail [x S5.Tm]) (nc [w Nat]))
+
+(a/defn S5.sumLits [xs :- (List S5.Tm)] (Option Int)
+  (match xs
+    (List.nil) (Option.some Int 0)
+    (List.cons x r) (match x
+                      (S5.Tm.lit n) (match (S5.sumLits r) (Option.none) (Option.none Int) (Option.some m) (Option.some Int (+ n m)))
+                      _ (Option.none Int))))
+
+(a/defn S5.delta [xs :- (List S5.Tm)] S5.PR
+  (match xs
+    (List.nil) (S5.PR.nc 2)
+    (List.cons y r) (match (S5.sumLits xs)
+                      (Option.some n) (S5.PR.ok (S5.Tm.lit n))
+                      (Option.none) (S5.PR.fail (S5.Tm.lit -1)))))
+
+(a/defn S5.primOut [a :- Nat, r :- S5.PR] S5.Out
+  (match r
+    (S5.PR.ok v) (S5.Out.next a v)
+    (S5.PR.fail x) (S5.Out.thrown x)
+    (S5.PR.nc w) (S5.Out.noClaim w)))
+
+;; application: a closure's beta takes a fresh id (the allocation counter, as CljCore's stamping)
+(a/defn S5.applyV [a :- Nat, f :- S5.Tm, x :- S5.Tm] S5.Out
+  (match f
+    (S5.Tm.lam b) (S5.Out.next (+ a 1) (S5.subst 0 x b))
+    _ (S5.Out.thrown (S5.Tm.lit -2))))
+
+(a/defn S5.tryOut [a :- Nat, ob :- S5.Out, b :- S5.Tm, h :- S5.Tm] S5.Out
+  (match ob
+    (S5.Out.val) (S5.Out.next a b)
+    (S5.Out.thrown x) (S5.Out.next a (S5.subst 0 x h))
+    _ (S5.frame ob (fn [u :- S5.Tm] (S5.Tm.try_ u h)))))
+
+(a/mutual
+ (a/defn S5.ev [a :- Nat, t :- S5.Tm] S5.Out
+   (match t
+     (S5.Tm.lit n) S5.Out.val
+     (S5.Tm.var i) (S5.Out.noClaim 1)
+     (S5.Tm.lam b) S5.Out.val
+     (S5.Tm.app f x)
+     (let [o1 (S5.ev a f)]
+       (match o1
+         (S5.Out.val) (let [o2 (S5.ev a x)]
+                        (match o2
+                          (S5.Out.val) (S5.applyV a f x)
+                          _ (S5.frame o2 (fn [u :- S5.Tm] (S5.Tm.app f u)))))
+         _ (S5.frame o1 (fn [u :- S5.Tm] (S5.Tm.app u x)))))
+     (S5.Tm.let_ e b)
+     (let [o1 (S5.ev a e)]
+       (match o1
+         (S5.Out.val) (S5.Out.next a (S5.subst 0 e b))
+         _ (S5.frame o1 (fn [u :- S5.Tm] (S5.Tm.let_ u b)))))
+     (S5.Tm.if_ c u e)
+     (let [o1 (S5.ev a c)]
+       (match o1
+         (S5.Out.val) (S5.Out.next a (S5.pick c u e))
+         _ (S5.frame o1 (fn [v :- S5.Tm] (S5.Tm.if_ v u e)))))
+     (S5.Tm.prim xs)
+     (let [o1 (S5.evL a xs (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys)))]
+       (match o1
+         (S5.Out.val) (S5.primOut a (S5.delta xs))
+         _ o1))
+     (S5.Tm.throw_ e)
+     (let [o1 (S5.ev a e)]
+       (match o1
+         (S5.Out.val) (S5.Out.thrown e)
+         _ (S5.frame o1 (fn [u :- S5.Tm] (S5.Tm.throw_ u)))))
+     (S5.Tm.try_ b h) (S5.tryOut a (S5.ev a b) b h)))
+ (a/defn S5.evL [a :- Nat, xs :- (List S5.Tm), fr :- (=> (List S5.Tm) S5.Tm)] S5.Out
+   (match xs
+     (List.nil) S5.Out.val
+     (List.cons x r)
+     (let [o1 (S5.ev a x)]
+       (match o1
+         (S5.Out.val) (S5.evL a r (fn [ys :- (List S5.Tm)] (fr (List.cons S5.Tm x ys))))
+         _ (S5.frame o1 (fn [u :- S5.Tm] (fr (List.cons S5.Tm u r)))))))))
+
+;; configurations, moves, the budgeted run (CljCore.settle/move/runC)
+(a/inductive S5.Res [] (val [v S5.Tm]) (thrown [x S5.Tm]) (noClaim [w Nat]) (exhausted))
+(a/inductive S5.Cfg [] (mk [a Nat] [t S5.Tm]))
+(a/inductive S5.Move [] (go [c S5.Cfg]) (halt [r S5.Res]))
+
+(a/defn S5.settle [c :- S5.Cfg, o :- S5.Out] S5.Move
+  (match c
+    (S5.Cfg.mk a t)
+    (match o
+      (S5.Out.val) (S5.Move.halt (S5.Res.val t))
+      (S5.Out.next a2 e) (S5.Move.go (S5.Cfg.mk a2 e))
+      (S5.Out.thrown x) (S5.Move.halt (S5.Res.thrown x))
+      (S5.Out.noClaim w) (S5.Move.halt (S5.Res.noClaim w)))))
+
+(a/defn S5.move [c :- S5.Cfg] S5.Move
+  (match c (S5.Cfg.mk a t) (S5.settle c (S5.ev a t))))
+
+(a/defn S5.runC [fuel :- Nat, c :- S5.Cfg] (Prod S5.Res S5.Cfg)
+  (match fuel
+    zero (Prod.mk S5.Res S5.Cfg S5.Res.exhausted c)
+    (succ k) (match (S5.move c)
+               (S5.Move.go c2) (S5.runC k c2)
+               (S5.Move.halt r) (Prod.mk S5.Res S5.Cfg r c))))
+
+;; a sanity run: (let [x 1] (+ x 2)) => 3 in 2 moves + the observation
+(a/theorem S5.run_ex []
+  (= S5.Res (Prod.fst (S5.runC 3 (S5.Cfg.mk 0 (S5.Tm.let_ (S5.Tm.lit 1) (S5.Tm.prim (List.cons S5.Tm (S5.Tm.var 0) (List.cons S5.Tm (S5.Tm.lit 2) (List.nil S5.Tm))))))))
+     (S5.Res.val (S5.Tm.lit 3)))
+  (rfl))
+
+(a/defn S5.isAbort [r :- S5.Res] Bool
+  (match r (S5.Res.thrown x) true (S5.Res.noClaim w) true _ false))
+
+(a/inductive S5.ResL [] (vals [vs (List S5.Tm)]) (abortL [r S5.Res]))
+
+;; The counted big-step relation: BS a t k a2 r — t, from allocation counter a, evaluates to r
+;; in k moves of `run` (the observation move not counted), ending with counter a2.
+;; BSL: a list of terms left to right; BSO: the rest of an evaluation after a redex's outcome.
+(a/mutual
+ (a/inductive S5.BS [] :in Prop :indices [a Nat t S5.Tm k Nat a2 Nat r S5.Res]
+   (val [a Nat] [v S5.Tm] [hv (= Bool (S5.isVal v) true)]
+        :where [a v 0 a (S5.Res.val v)])
+   (var [a Nat] [i Nat]
+        :where [a (S5.Tm.var i) 0 a (S5.Res.noClaim 1)])
+   (app [a Nat] [f S5.Tm] [x S5.Tm] [vf S5.Tm] [v S5.Tm] [k Nat] [k1 Nat] [k2 Nat] [k3 Nat]
+        [a1 Nat] [a2 Nat] [a3 Nat] [r S5.Res]
+        [hf (S5.BS a f k1 a1 (S5.Res.val vf))]
+        [hx (S5.BS a1 x k2 a2 (S5.Res.val v))]
+        [hc (S5.BSO a2 (S5.applyV a2 vf v) k3 a3 r)]
+        [hk (= Nat k (+ (+ k1 k2) k3))]
+        :where [a (S5.Tm.app f x) k a3 r])
+   (appF [a Nat] [f S5.Tm] [x S5.Tm] [k Nat] [a1 Nat] [r S5.Res]
+         [hf (S5.BS a f k a1 r)] [hr (= Bool (S5.isAbort r) true)]
+         :where [a (S5.Tm.app f x) k a1 r])
+   (appX [a Nat] [f S5.Tm] [x S5.Tm] [vf S5.Tm] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat] [r S5.Res]
+         [hf (S5.BS a f k1 a1 (S5.Res.val vf))]
+         [hx (S5.BS a1 x k2 a2 r)] [hr (= Bool (S5.isAbort r) true)]
+         [hk (= Nat k (+ k1 k2))]
+         :where [a (S5.Tm.app f x) k a2 r])
+   (let_ [a Nat] [e S5.Tm] [b S5.Tm] [v S5.Tm] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat] [r S5.Res]
+         [he (S5.BS a e k1 a1 (S5.Res.val v))]
+         [hb (S5.BS a1 (S5.subst 0 v b) k2 a2 r)]
+         [hk (= Nat k (+ (+ k1 k2) 1))]
+         :where [a (S5.Tm.let_ e b) k a2 r])
+   (letA [a Nat] [e S5.Tm] [b S5.Tm] [k Nat] [a1 Nat] [r S5.Res]
+         [he (S5.BS a e k a1 r)] [hr (= Bool (S5.isAbort r) true)]
+         :where [a (S5.Tm.let_ e b) k a1 r])
+   (if_ [a Nat] [c S5.Tm] [u S5.Tm] [e S5.Tm] [v S5.Tm] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat] [r S5.Res]
+        [hc (S5.BS a c k1 a1 (S5.Res.val v))]
+        [hb (S5.BS a1 (S5.pick v u e) k2 a2 r)]
+        [hk (= Nat k (+ (+ k1 k2) 1))]
+        :where [a (S5.Tm.if_ c u e) k a2 r])
+   (ifA [a Nat] [c S5.Tm] [u S5.Tm] [e S5.Tm] [k Nat] [a1 Nat] [r S5.Res]
+        [hc (S5.BS a c k a1 r)] [hr (= Bool (S5.isAbort r) true)]
+        :where [a (S5.Tm.if_ c u e) k a1 r])
+   (prim [a Nat] [xs (List S5.Tm)] [vs (List S5.Tm)] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat] [r S5.Res]
+         [hs (S5.BSL a xs k1 a1 (S5.ResL.vals vs))]
+         [hc (S5.BSO a1 (S5.primOut a1 (S5.delta vs)) k2 a2 r)]
+         [hk (= Nat k (+ k1 k2))]
+         :where [a (S5.Tm.prim xs) k a2 r])
+   (primA [a Nat] [xs (List S5.Tm)] [k Nat] [a1 Nat] [r S5.Res]
+          [hs (S5.BSL a xs k a1 (S5.ResL.abortL r))]
+          :where [a (S5.Tm.prim xs) k a1 r])
+   (throw_ [a Nat] [e S5.Tm] [v S5.Tm] [k Nat] [a1 Nat]
+           [he (S5.BS a e k a1 (S5.Res.val v))]
+           :where [a (S5.Tm.throw_ e) k a1 (S5.Res.thrown v)])
+   (throwA [a Nat] [e S5.Tm] [k Nat] [a1 Nat] [r S5.Res]
+           [he (S5.BS a e k a1 r)] [hr (= Bool (S5.isAbort r) true)]
+           :where [a (S5.Tm.throw_ e) k a1 r])
+   (try_ [a Nat] [b S5.Tm] [h S5.Tm] [v S5.Tm] [k Nat] [k1 Nat] [a1 Nat]
+         [hb (S5.BS a b k1 a1 (S5.Res.val v))]
+         [hk (= Nat k (+ k1 1))]
+         :where [a (S5.Tm.try_ b h) k a1 (S5.Res.val v)])
+   (catch [a Nat] [b S5.Tm] [h S5.Tm] [x S5.Tm] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat] [r S5.Res]
+          [hb (S5.BS a b k1 a1 (S5.Res.thrown x))]
+          [hh (S5.BS a1 (S5.subst 0 x h) k2 a2 r)]
+          [hk (= Nat k (+ (+ k1 k2) 1))]
+          :where [a (S5.Tm.try_ b h) k a2 r])
+   (tryN [a Nat] [b S5.Tm] [h S5.Tm] [w Nat] [k Nat] [a1 Nat]
+         [hb (S5.BS a b k a1 (S5.Res.noClaim w))]
+         :where [a (S5.Tm.try_ b h) k a1 (S5.Res.noClaim w)]))
+ (a/inductive S5.BSL [] :in Prop :indices [a Nat xs (List S5.Tm) k Nat a2 Nat r S5.ResL]
+   (nil [a Nat] :where [a (List.nil S5.Tm) 0 a (S5.ResL.vals (List.nil S5.Tm))])
+   (cons [a Nat] [x S5.Tm] [xs (List S5.Tm)] [v S5.Tm] [vs (List S5.Tm)] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat]
+         [hx (S5.BS a x k1 a1 (S5.Res.val v))]
+         [hs (S5.BSL a1 xs k2 a2 (S5.ResL.vals vs))]
+         [hk (= Nat k (+ k1 k2))]
+         :where [a (List.cons S5.Tm x xs) k a2 (S5.ResL.vals (List.cons S5.Tm v vs))])
+   (consA [a Nat] [x S5.Tm] [xs (List S5.Tm)] [k Nat] [a1 Nat] [r S5.Res]
+          [hx (S5.BS a x k a1 r)] [hr (= Bool (S5.isAbort r) true)]
+          :where [a (List.cons S5.Tm x xs) k a1 (S5.ResL.abortL r)])
+   (consB [a Nat] [x S5.Tm] [xs (List S5.Tm)] [v S5.Tm] [k Nat] [k1 Nat] [k2 Nat] [a1 Nat] [a2 Nat] [r S5.Res]
+          [hx (S5.BS a x k1 a1 (S5.Res.val v))]
+          [hs (S5.BSL a1 xs k2 a2 (S5.ResL.abortL r))]
+          [hk (= Nat k (+ k1 k2))]
+          :where [a (List.cons S5.Tm x xs) k a2 (S5.ResL.abortL r)]))
+ (a/inductive S5.BSO [] :in Prop :indices [a Nat o S5.Out k Nat a2 Nat r S5.Res]
+   (next [a Nat] [a1 Nat] [e S5.Tm] [k Nat] [k1 Nat] [a2 Nat] [r S5.Res]
+         [he (S5.BS a1 e k1 a2 r)] [hk (= Nat k (+ k1 1))]
+         :where [a (S5.Out.next a1 e) k a2 r])
+   (thrown [a Nat] [x S5.Tm] :where [a (S5.Out.thrown x) 0 a (S5.Res.thrown x)])
+   (noClaim [a Nat] [w Nat] :where [a (S5.Out.noClaim w) 0 a (S5.Res.noClaim w)])))
+
+;; The clocked evaluator: fuel bounds the height of the derivation (every recursive call takes
+;; one unit), so it is structural on the fuel alone.
+(a/inductive S5.Ev [] (timeout) (done [k Nat] [a Nat] [r S5.Res]))
+(a/inductive S5.EvL [] (timeout) (done [k Nat] [a Nat] [r S5.ResL]))
+
+;; the rest of an evaluation after a redex's outcome, given the evaluator one level down
+(a/defn S5.evalO [ev :- (=> Nat S5.Tm S5.Ev), a :- Nat, o :- S5.Out, k0 :- Nat] S5.Ev
+  (match o
+    (S5.Out.next a1 e) (match (ev a1 e)
+                         (S5.Ev.timeout) S5.Ev.timeout
+                         (S5.Ev.done k a2 r) (S5.Ev.done (+ (+ k0 k) 1) a2 r))
+    (S5.Out.thrown x) (S5.Ev.done k0 a (S5.Res.thrown x))
+    (S5.Out.noClaim w) (S5.Ev.done k0 a (S5.Res.noClaim w))
+    (S5.Out.val) S5.Ev.timeout))
+
+(a/defn S5.evalL [ev :- (=> Nat S5.Tm S5.Ev), a :- Nat, xs :- (List S5.Tm)] S5.EvL
+  (match xs
+    (List.nil) (S5.EvL.done 0 a (S5.ResL.vals (List.nil S5.Tm)))
+    (List.cons x r)
+    (match (ev a x)
+      (S5.Ev.timeout) S5.EvL.timeout
+      (S5.Ev.done k1 a1 r1)
+      (match r1
+        (S5.Res.val v) (match (S5.evalL ev a1 r)
+                         (S5.EvL.timeout) S5.EvL.timeout
+                         (S5.EvL.done k2 a2 rl) (match rl
+                                                  (S5.ResL.vals vs) (S5.EvL.done (+ k1 k2) a2 (S5.ResL.vals (List.cons S5.Tm v vs)))
+                                                  (S5.ResL.abortL e) (S5.EvL.done (+ k1 k2) a2 rl)))
+        (S5.Res.thrown y) (S5.EvL.done k1 a1 (S5.ResL.abortL r1))
+        (S5.Res.noClaim w) (S5.EvL.done k1 a1 (S5.ResL.abortL r1))
+        (S5.Res.exhausted) S5.EvL.timeout))))
+
+(a/defn S5.eval [n :- Nat, a :- Nat, t :- S5.Tm] S5.Ev
+  (match n
+    zero S5.Ev.timeout
+    (succ m)
+    (match t
+      (S5.Tm.lit x) (S5.Ev.done 0 a (S5.Res.val t))
+      (S5.Tm.var i) (S5.Ev.done 0 a (S5.Res.noClaim 1))
+      (S5.Tm.lam b) (S5.Ev.done 0 a (S5.Res.val t))
+      (S5.Tm.app f x)
+      (match (S5.eval m a f)
+        (S5.Ev.timeout) S5.Ev.timeout
+        (S5.Ev.done k1 a1 r1)
+        (match r1
+          (S5.Res.val vf) (match (S5.eval m a1 x)
+                            (S5.Ev.timeout) S5.Ev.timeout
+                            (S5.Ev.done k2 a2 r2)
+                            (match r2
+                              (S5.Res.val v) (S5.evalO (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) a2 (S5.applyV a2 vf v) (+ k1 k2))
+                              (S5.Res.thrown y) (S5.Ev.done (+ k1 k2) a2 r2)
+                              (S5.Res.noClaim w) (S5.Ev.done (+ k1 k2) a2 r2)
+                              (S5.Res.exhausted) S5.Ev.timeout))
+          (S5.Res.thrown y) (S5.Ev.done k1 a1 r1)
+          (S5.Res.noClaim w) (S5.Ev.done k1 a1 r1)
+          (S5.Res.exhausted) S5.Ev.timeout))
+      (S5.Tm.let_ e b)
+      (match (S5.eval m a e)
+        (S5.Ev.timeout) S5.Ev.timeout
+        (S5.Ev.done k1 a1 r1)
+        (match r1
+          (S5.Res.val v) (match (S5.eval m a1 (S5.subst 0 v b))
+                           (S5.Ev.timeout) S5.Ev.timeout
+                           (S5.Ev.done k2 a2 r2) (S5.Ev.done (+ (+ k1 k2) 1) a2 r2))
+          (S5.Res.thrown y) (S5.Ev.done k1 a1 r1)
+          (S5.Res.noClaim w) (S5.Ev.done k1 a1 r1)
+          (S5.Res.exhausted) S5.Ev.timeout))
+      (S5.Tm.if_ c u e)
+      (match (S5.eval m a c)
+        (S5.Ev.timeout) S5.Ev.timeout
+        (S5.Ev.done k1 a1 r1)
+        (match r1
+          (S5.Res.val v) (match (S5.eval m a1 (S5.pick v u e))
+                           (S5.Ev.timeout) S5.Ev.timeout
+                           (S5.Ev.done k2 a2 r2) (S5.Ev.done (+ (+ k1 k2) 1) a2 r2))
+          (S5.Res.thrown y) (S5.Ev.done k1 a1 r1)
+          (S5.Res.noClaim w) (S5.Ev.done k1 a1 r1)
+          (S5.Res.exhausted) S5.Ev.timeout))
+      (S5.Tm.prim xs)
+      (match (S5.evalL (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) a xs)
+        (S5.EvL.timeout) S5.Ev.timeout
+        (S5.EvL.done k1 a1 rl)
+        (match rl
+          (S5.ResL.vals vs) (S5.evalO (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) a1 (S5.primOut a1 (S5.delta vs)) k1)
+          (S5.ResL.abortL r1) (S5.Ev.done k1 a1 r1)))
+      (S5.Tm.throw_ e)
+      (match (S5.eval m a e)
+        (S5.Ev.timeout) S5.Ev.timeout
+        (S5.Ev.done k1 a1 r1)
+        (match r1
+          (S5.Res.val v) (S5.Ev.done k1 a1 (S5.Res.thrown v))
+          (S5.Res.thrown y) (S5.Ev.done k1 a1 r1)
+          (S5.Res.noClaim w) (S5.Ev.done k1 a1 r1)
+          (S5.Res.exhausted) S5.Ev.timeout))
+      (S5.Tm.try_ b h)
+      (match (S5.eval m a b)
+        (S5.Ev.timeout) S5.Ev.timeout
+        (S5.Ev.done k1 a1 r1)
+        (match r1
+          (S5.Res.val v) (S5.Ev.done (+ k1 1) a1 r1)
+          (S5.Res.thrown x) (match (S5.eval m a1 (S5.subst 0 x h))
+                              (S5.Ev.timeout) S5.Ev.timeout
+                              (S5.Ev.done k2 a2 r2) (S5.Ev.done (+ (+ k1 k2) 1) a2 r2))
+          (S5.Res.noClaim w) (S5.Ev.done k1 a1 r1)
+          (S5.Res.exhausted) S5.Ev.timeout)))))
+
+;; the clocked evaluator computes: (let [x 1] (+ x 2)) => 3 in 2 moves
+(a/theorem S5.eval_ex []
+  (= S5.Ev (S5.eval 5 0 (S5.Tm.let_ (S5.Tm.lit 1) (S5.Tm.prim (List.cons S5.Tm (S5.Tm.var 0) (List.cons S5.Tm (S5.Tm.lit 2) (List.nil S5.Tm))))))
+     (S5.Ev.done 2 0 (S5.Res.val (S5.Tm.lit 3))))
+  (rfl))
+
+(a/defn S5.EvSound [ev :- (=> Nat S5.Tm S5.Ev)] Prop
+  (forall [a :- Nat] (forall [t :- S5.Tm] (forall [k :- Nat] (forall [a2 :- Nat] (forall [r :- S5.Res]
+    (=> (= S5.Ev (ev a t) (S5.Ev.done k a2 r)) (S5.BS a t k a2 r))))))))
+
+(a/theorem S5.evalO_sound [ev :- (=> Nat S5.Tm S5.Ev), hev :- (S5.EvSound ev),
+                           a :- Nat, o :- S5.Out, k0 :- Nat, k :- Nat, a2 :- Nat, r :- S5.Res,
+                           h :- (= S5.Ev (S5.evalO ev a o k0) (S5.Ev.done k a2 r))]
+  (Exists (fn [k3 :- Nat] (And (= Nat k (+ k0 k3)) (S5.BSO a o k3 a2 r))))
+  (cases o)
+  (case [val] (simp [S5.evalO] at h))
+  (case [next a1 e]
+    (simp only [S5.evalO] at h)
+    (cases h1 (ev a1 e))
+    (case [timeout] (simp [h1] at h))
+    (case [done k1 a3 r1]
+      (simp [h1] at h)
+      (obtain [hk ha hr] := h)
+      (subst ha) (subst hr)
+      (apply (Exists.intro (+ k1 1))) (constructor) (omega) (exact (S5.BSO.next a a1 e (+ k1 1) k1 a3 r1 (hev a1 e k1 a3 r1 h1) (rfl)))))
+  (case [thrown x]
+    (simp [S5.evalO] at h)
+    (obtain [hk ha hr] := h)
+    (subst ha) (subst hr) (subst hk)
+    (apply (Exists.intro 0)) (constructor) (omega) (exact (S5.BSO.thrown a x)))
+  (case [noClaim w]
+    (simp [S5.evalO] at h)
+    (obtain [hk ha hr] := h)
+    (subst ha) (subst hr) (subst hk)
+    (apply (Exists.intro 0)) (constructor) (omega) (exact (S5.BSO.noClaim a w))))
+
+(a/theorem S5.evalL_sound [ev :- (=> Nat S5.Tm S5.Ev), hev :- (S5.EvSound ev), xs :- (List S5.Tm)]
+  (forall [a :- Nat] (forall [k :- Nat] (forall [a2 :- Nat] (forall [rl :- S5.ResL]
+    (=> (= S5.EvL (S5.evalL ev a xs) (S5.EvL.done k a2 rl)) (S5.BSL a xs k a2 rl))))))
+  (induction xs)
+  (case [nil] (intro a) (intro k) (intro a2) (intro rl) (intro h)
+    (simp [S5.evalL] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr) (exact (S5.BSL.nil a)))
+  (case [cons x r ih]
+    (intro a) (intro k) (intro a2) (intro rl) (intro h)
+    (simp only [S5.evalL] at h)
+    (cases h1 (ev a x))
+    (case [timeout] (simp [h1] at h))
+    (case [done k1 a1 r1]
+      (simp only [h1] at h)
+      (cases r1)
+      (case [val v]
+        (cases h2 (S5.evalL ev a1 r))
+        (case [timeout] (simp [h2] at h))
+        (case [done k2 a3 rl2]
+          (simp only [h2] at h)
+          (cases rl2)
+          (case [vals vs] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+            (exact (S5.BSL.cons a x r v vs (+ k1 k2) k1 k2 a1 a3 (hev a x k1 a1 (S5.Res.val v) h1) (ih a1 k2 a3 (S5.ResL.vals vs) h2) (rfl))))
+          (case [abortL e] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+            (exact (S5.BSL.consB a x r v (+ k1 k2) k1 k2 a1 a3 e (hev a x k1 a1 (S5.Res.val v) h1) (ih a1 k2 a3 (S5.ResL.abortL e) h2) (rfl))))))
+      (case [thrown y] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+        (exact (S5.BSL.consA a x r k1 a1 (S5.Res.thrown y) (hev a x k1 a1 (S5.Res.thrown y) h1) (rfl))))
+      (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+        (exact (S5.BSL.consA a x r k1 a1 (S5.Res.noClaim w) (hev a x k1 a1 (S5.Res.noClaim w) h1) (rfl))))
+      (case [exhausted] (simp at h)))))
+
+(a/theorem S5.eval_sound [n :- Nat] (S5.EvSound (S5.eval n))
+  (induction n)
+  (case [zero] (unfold S5.EvSound) (intro a) (intro t) (intro k) (intro a2) (intro r) (intro h) (simp [S5.eval] at h))
+  (case [succ m ih]
+    (unfold S5.EvSound) (intro a) (intro t) (intro k) (intro a2) (intro r) (intro h)
+    (have ihf (S5.EvSound (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)))) (exact ih)
+    (cases t)
+    (case [lit x] (simp [S5.eval] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr) (exact (S5.BS.val a (S5.Tm.lit x) (rfl))))
+    (case [var i] (simp [S5.eval] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr) (exact (S5.BS.var a i)))
+    (case [lam b] (simp [S5.eval] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr) (exact (S5.BS.val a (S5.Tm.lam b) (rfl))))
+    (case [app f x]
+      (simp only [S5.eval] at h)
+      (cases h1 (S5.eval m a f))
+      (case [timeout] (simp [h1] at h))
+      (case [done k1 a1 r1]
+        (simp only [h1] at h)
+        (cases r1)
+        (case [val vf]
+          (cases h2 (S5.eval m a1 x))
+          (case [timeout] (simp [h2] at h))
+          (case [done k2 a3 r2]
+            (simp only [h2] at h)
+            (cases r2)
+            (case [val v]
+              (obtain [k3 hk3] := (S5.evalO_sound (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) ihf a3 (S5.applyV a3 vf v) (+ k1 k2) k a2 r h))
+              (obtain [hk hc] := hk3)
+              (exact (S5.BS.app a f x vf v k k1 k2 k3 a1 a3 a2 r (ih a f k1 a1 (S5.Res.val vf) h1) (ih a1 x k2 a3 (S5.Res.val v) h2) hc hk)))
+            (case [thrown y] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+              (exact (S5.BS.appX a f x vf (+ k1 k2) k1 k2 a1 a3 (S5.Res.thrown y) (ih a f k1 a1 (S5.Res.val vf) h1) (ih a1 x k2 a3 (S5.Res.thrown y) h2) (rfl) (rfl))))
+            (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+              (exact (S5.BS.appX a f x vf (+ k1 k2) k1 k2 a1 a3 (S5.Res.noClaim w) (ih a f k1 a1 (S5.Res.val vf) h1) (ih a1 x k2 a3 (S5.Res.noClaim w) h2) (rfl) (rfl))))
+            (case [exhausted] (simp at h))))
+        (case [thrown y] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.appF a f x k1 a1 (S5.Res.thrown y) (ih a f k1 a1 (S5.Res.thrown y) h1) (rfl))))
+        (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.appF a f x k1 a1 (S5.Res.noClaim w) (ih a f k1 a1 (S5.Res.noClaim w) h1) (rfl))))
+        (case [exhausted] (simp at h))))
+    (case [let_ e b]
+      (simp only [S5.eval] at h)
+      (cases h1 (S5.eval m a e))
+      (case [timeout] (simp [h1] at h))
+      (case [done k1 a1 r1]
+        (simp only [h1] at h)
+        (cases r1)
+        (case [val v]
+          (cases h2 (S5.eval m a1 (S5.subst 0 v b)))
+          (case [timeout] (simp [h2] at h))
+          (case [done k2 a3 r2] (simp [h2] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+            (exact (S5.BS.let_ a e b v (+ (+ k1 k2) 1) k1 k2 a1 a3 r2 (ih a e k1 a1 (S5.Res.val v) h1) (ih a1 (S5.subst 0 v b) k2 a3 r2 h2) (rfl)))))
+        (case [thrown y] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.letA a e b k1 a1 (S5.Res.thrown y) (ih a e k1 a1 (S5.Res.thrown y) h1) (rfl))))
+        (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.letA a e b k1 a1 (S5.Res.noClaim w) (ih a e k1 a1 (S5.Res.noClaim w) h1) (rfl))))
+        (case [exhausted] (simp at h))))
+    (case [if_ c u e]
+      (simp only [S5.eval] at h)
+      (cases h1 (S5.eval m a c))
+      (case [timeout] (simp [h1] at h))
+      (case [done k1 a1 r1]
+        (simp only [h1] at h)
+        (cases r1)
+        (case [val v]
+          (cases h2 (S5.eval m a1 (S5.pick v u e)))
+          (case [timeout] (simp [h2] at h))
+          (case [done k2 a3 r2] (simp [h2] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+            (exact (S5.BS.if_ a c u e v (+ (+ k1 k2) 1) k1 k2 a1 a3 r2 (ih a c k1 a1 (S5.Res.val v) h1) (ih a1 (S5.pick v u e) k2 a3 r2 h2) (rfl)))))
+        (case [thrown y] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.ifA a c u e k1 a1 (S5.Res.thrown y) (ih a c k1 a1 (S5.Res.thrown y) h1) (rfl))))
+        (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.ifA a c u e k1 a1 (S5.Res.noClaim w) (ih a c k1 a1 (S5.Res.noClaim w) h1) (rfl))))
+        (case [exhausted] (simp at h))))
+    (case [prim xs]
+      (simp only [S5.eval] at h)
+      (cases h1 (S5.evalL (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) a xs))
+      (case [timeout] (simp [h1] at h))
+      (case [done k1 a1 rl]
+        (simp only [h1] at h)
+        (have hl (S5.BSL a xs k1 a1 rl)) (exact (S5.evalL_sound (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) ihf xs a k1 a1 rl h1))
+        (cases rl)
+        (case [vals vs]
+          (obtain [k2 hk2] := (S5.evalO_sound (fn [a9 :- Nat, t9 :- S5.Tm] (S5.eval m a9 t9)) ihf a1 (S5.primOut a1 (S5.delta vs)) k1 k a2 r h))
+          (obtain [hk hc] := hk2)
+          (exact (S5.BS.prim a xs vs k k1 k2 a1 a2 r hl hc hk)))
+        (case [abortL r1] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.primA a xs k1 a1 r1 hl)))))
+    (case [throw_ e]
+      (simp only [S5.eval] at h)
+      (cases h1 (S5.eval m a e))
+      (case [timeout] (simp [h1] at h))
+      (case [done k1 a1 r1]
+        (simp only [h1] at h)
+        (cases r1)
+        (case [val v] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.throw_ a e v k1 a1 (ih a e k1 a1 (S5.Res.val v) h1))))
+        (case [thrown y] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.throwA a e k1 a1 (S5.Res.thrown y) (ih a e k1 a1 (S5.Res.thrown y) h1) (rfl))))
+        (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.throwA a e k1 a1 (S5.Res.noClaim w) (ih a e k1 a1 (S5.Res.noClaim w) h1) (rfl))))
+        (case [exhausted] (simp at h))))
+    (case [try_ b hh]
+      (simp only [S5.eval] at h)
+      (cases h1 (S5.eval m a b))
+      (case [timeout] (simp [h1] at h))
+      (case [done k1 a1 r1]
+        (simp only [h1] at h)
+        (cases r1)
+        (case [val v] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.try_ a b hh v (+ k1 1) k1 a1 (ih a b k1 a1 (S5.Res.val v) h1) (rfl))))
+        (case [thrown x]
+          (cases h2 (S5.eval m a1 (S5.subst 0 x hh)))
+          (case [timeout] (simp [h2] at h))
+          (case [done k2 a3 r2] (simp [h2] at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+            (exact (S5.BS.catch a b hh x (+ (+ k1 k2) 1) k1 k2 a1 a3 r2 (ih a b k1 a1 (S5.Res.thrown x) h1) (ih a1 (S5.subst 0 x hh) k2 a3 r2 h2) (rfl)))))
+        (case [noClaim w] (simp at h) (obtain [hk ha hr] := h) (subst hk) (subst ha) (subst hr)
+          (exact (S5.BS.tryN a b hh w k1 a1 (ih a b k1 a1 (S5.Res.noClaim w) h1))))
+        (case [exhausted] (simp at h))))))
+
+(a/inductive S5.Steps [] :in Prop :indices [k Nat c S5.Cfg d S5.Cfg]
+  (refl [c S5.Cfg] :where [0 c c])
+  (step [k Nat] [c S5.Cfg] [c1 S5.Cfg] [d S5.Cfg]
+        [h (= S5.Move (S5.move c) (S5.Move.go c1))] [hs (S5.Steps k c1 d)] :where [(+ k 1) c d]))
+
+(a/theorem S5.steps_trans [k1 :- Nat, c :- S5.Cfg, d :- S5.Cfg, h1 :- (S5.Steps k1 c d)]
+  (forall [k2 :- Nat] (forall [e :- S5.Cfg] (=> (S5.Steps k2 d e) (S5.Steps (+ k1 k2) c e))))
+  (induction h1)
+  (case [refl c] (intro k2) (intro e) (intro h) (rw [Nat.zero_add]) (exact h))
+  (case [step k c c1 d hm hs ih]
+    (intro k2) (intro e) (intro h)
+    (have eq (= Nat (+ (+ k 1) k2) (+ (+ k k2) 1))) (omega)
+    (rw [eq])
+    (exact (S5.Steps.step (+ k k2) c c1 e hm (ih k2 e h)))))
+
+(a/theorem S5.ev_val [a :- Nat, v :- S5.Tm, h :- (= Bool (S5.isVal v) true)]
+  (= S5.Out (S5.ev a v) S5.Out.val)
+  (cases v)
+  (all_goals (simp_all [S5.isVal S5.ev])))
+
+;; a frame through which a step of its hole is a step of the whole (CljCore's frame function)
+(a/defn S5.NextCtx [F :- (=> S5.Tm S5.Tm)] Prop
+  (forall [a :- Nat] (forall [t :- S5.Tm] (forall [a1 :- Nat] (forall [t1 :- S5.Tm]
+    (=> (= S5.Out (S5.ev a t) (S5.Out.next a1 t1)) (= S5.Out (S5.ev a (F t)) (S5.Out.next a1 (F t1)))))))))
+
+(a/theorem S5.move_next [a :- Nat, t :- S5.Tm, a1 :- Nat, t1 :- S5.Tm, h :- (= S5.Out (S5.ev a t) (S5.Out.next a1 t1))]
+  (= S5.Move (S5.move (S5.Cfg.mk a t)) (S5.Move.go (S5.Cfg.mk a1 t1)))
+  (simp [S5.move S5.settle h]))
+
+(a/theorem S5.move_go [a :- Nat, t :- S5.Tm, c1 :- S5.Cfg, h :- (= S5.Move (S5.move (S5.Cfg.mk a t)) (S5.Move.go c1))]
+  (Exists (fn [a1 :- Nat] (Exists (fn [t1 :- S5.Tm] (And (= S5.Cfg c1 (S5.Cfg.mk a1 t1)) (= S5.Out (S5.ev a t) (S5.Out.next a1 t1)))))))
+  (simp only [S5.move S5.settle] at h)
+  (cases ho (S5.ev a t))
+  (case [val] (simp [ho] at h))
+  (case [next a1 t1] (simp [ho] at h) (subst h)
+    (apply (Exists.intro a1)) (apply (Exists.intro t1)) (constructor) (rfl) (rfl))
+  (case [thrown x] (simp [ho] at h))
+  (case [noClaim w] (simp [ho] at h)))
+
+(a/theorem S5.steps_lift [F :- (=> S5.Tm S5.Tm), hF :- (S5.NextCtx F), k :- Nat, c :- S5.Cfg, d :- S5.Cfg, h :- (S5.Steps k c d)]
+  (forall [a :- Nat] (forall [t :- S5.Tm] (forall [a2 :- Nat] (forall [t2 :- S5.Tm]
+    (=> (= S5.Cfg c (S5.Cfg.mk a t)) (=> (= S5.Cfg d (S5.Cfg.mk a2 t2))
+        (S5.Steps k (S5.Cfg.mk a (F t)) (S5.Cfg.mk a2 (F t2)))))))))
+  (induction h)
+  (case [refl c] (intro a) (intro t) (intro a2) (intro t2) (intro h1) (intro h2)
+    (rw [h1] at h2) (simp at h2) (obtain [ha ht] := h2) (subst ha) (subst ht) (exact (S5.Steps.refl (S5.Cfg.mk a (F t)))))
+  (case [step k c c1 d hm hs ih]
+    (intro a) (intro t) (intro a2) (intro t2) (intro h1) (intro h2)
+    (subst h1)
+    (obtain [a1 ht1] := (S5.move_go a t c1 hm))
+    (obtain [t1 hc] := ht1)
+    (obtain [hc1 he] := hc)
+    (exact (S5.Steps.step k (S5.Cfg.mk a (F t)) (S5.Cfg.mk a1 (F t1)) (S5.Cfg.mk a2 (F t2))
+                          (S5.move_next a (F t) a1 (F t1) (hF a t a1 t1 he))
+                          (ih a1 t1 a2 t2 hc1 h2)))))
+
+(a/theorem S5.nc_app_l [x :- S5.Tm] (S5.NextCtx (fn [u :- S5.Tm] (S5.Tm.app u x)))
+  (unfold S5.NextCtx) (intro a) (intro t) (intro a1) (intro t1) (intro h)
+  (simp [S5.ev h S5.frame]))
+
+(a/theorem S5.nc_app_r [vf :- S5.Tm, hv :- (= Bool (S5.isVal vf) true)] (S5.NextCtx (fn [u :- S5.Tm] (S5.Tm.app vf u)))
+  (unfold S5.NextCtx) (intro a) (intro t) (intro a1) (intro t1) (intro h)
+  (simp [S5.ev h S5.frame (S5.ev_val a vf hv)]))
+
+(a/theorem S5.nc_let [b :- S5.Tm] (S5.NextCtx (fn [u :- S5.Tm] (S5.Tm.let_ u b)))
+  (unfold S5.NextCtx) (intro a) (intro t) (intro a1) (intro t1) (intro h)
+  (simp [S5.ev h S5.frame]))
+
+(a/theorem S5.nc_try [hh :- S5.Tm] (S5.NextCtx (fn [u :- S5.Tm] (S5.Tm.try_ u hh)))
+  (unfold S5.NextCtx) (intro a) (intro t) (intro a1) (intro t1) (intro h)
+  (simp [S5.ev h S5.frame S5.tryOut]))
+
+(a/defn S5.Fin [r :- S5.Res, a :- Nat, t :- S5.Tm] Prop
+  (match r
+    (S5.Res.val v) (And (= S5.Tm t v) (= Bool (S5.isVal v) true))
+    (S5.Res.thrown x) (= S5.Out (S5.ev a t) (S5.Out.thrown x))
+    (S5.Res.noClaim w) (= S5.Out (S5.ev a t) (S5.Out.noClaim w))
+    (S5.Res.exhausted) False))
+
+;; a frame: a non-value hole's outcome is the whole term's, through `frame`
+(a/defn S5.FrameCtx [F :- (=> S5.Tm S5.Tm)] Prop
+  (forall [a :- Nat] (forall [t :- S5.Tm]
+    (=> (Not (= S5.Out (S5.ev a t) S5.Out.val)) (= S5.Out (S5.ev a (F t)) (S5.frame (S5.ev a t) F))))))
+
+(a/theorem S5.nc_of_fc [F :- (=> S5.Tm S5.Tm), hF :- (S5.FrameCtx F)] (S5.NextCtx F)
+  (unfold S5.NextCtx) (intro a) (intro t) (intro a1) (intro t1) (intro h)
+  (have hn (Not (= S5.Out (S5.ev a t) S5.Out.val))) (simp [h])
+  (rw [(hF a t hn), h])
+  (simp [S5.frame]))
+
+(a/theorem S5.fin_frame [F :- (=> S5.Tm S5.Tm), hF :- (S5.FrameCtx F), r :- S5.Res, a :- Nat, t :- S5.Tm,
+                         hr :- (= Bool (S5.isAbort r) true), h :- (S5.Fin r a t)]
+  (S5.Fin r a (F t))
+  (cases r)
+  (case [val v] (simp [S5.isAbort] at hr))
+  (case [thrown x] (simp only [S5.Fin] at h) (simp only [S5.Fin])
+    (have hn (Not (= S5.Out (S5.ev a t) S5.Out.val))) (simp [h])
+    (rw [(hF a t hn), h]) (simp [S5.frame]))
+  (case [noClaim w] (simp only [S5.Fin] at h) (simp only [S5.Fin])
+    (have hn (Not (= S5.Out (S5.ev a t) S5.Out.val))) (simp [h])
+    (rw [(hF a t hn), h]) (simp [S5.frame]))
+  (case [exhausted] (simp [S5.isAbort] at hr)))
+
+(a/theorem S5.fc_app_l [x :- S5.Tm] (S5.FrameCtx (fn [u :- S5.Tm] (S5.Tm.app u x)))
+  (unfold S5.FrameCtx) (intro a) (intro t) (intro h)
+  (cases ho (S5.ev a t))
+  (all_goals (simp_all [S5.ev ho])))
+
+(a/theorem S5.fc_app_r [vf :- S5.Tm, hv :- (= Bool (S5.isVal vf) true)] (S5.FrameCtx (fn [u :- S5.Tm] (S5.Tm.app vf u)))
+  (unfold S5.FrameCtx) (intro a) (intro t) (intro h)
+  (cases ho (S5.ev a t))
+  (all_goals (simp_all [S5.ev ho (S5.ev_val a vf hv)])))
+
+(a/theorem S5.fc_let [b :- S5.Tm] (S5.FrameCtx (fn [u :- S5.Tm] (S5.Tm.let_ u b)))
+  (unfold S5.FrameCtx) (intro a) (intro t) (intro h)
+  (cases ho (S5.ev a t))
+  (all_goals (simp_all [S5.ev ho])))
+
+(a/theorem S5.fc_if [u :- S5.Tm, e :- S5.Tm] (S5.FrameCtx (fn [c :- S5.Tm] (S5.Tm.if_ c u e)))
+  (unfold S5.FrameCtx) (intro a) (intro t) (intro h)
+  (cases ho (S5.ev a t))
+  (all_goals (simp_all [S5.ev ho])))
+
+(a/theorem S5.fc_throw [] (S5.FrameCtx (fn [u :- S5.Tm] (S5.Tm.throw_ u)))
+  (unfold S5.FrameCtx) (intro a) (intro t) (intro h)
+  (cases ho (S5.ev a t))
+  (all_goals (simp_all [S5.ev ho])))
+
+(a/defn S5.allVal [xs :- (List S5.Tm)] Bool
+  (match xs (List.nil) true (List.cons x r) (Bool.and (S5.isVal x) (S5.allVal r))))
+
+;; a list frame: a parent whose outcome is its list's while the list is not all values
+(a/defn S5.LCtx [P :- (=> (List S5.Tm) S5.Tm)] Prop
+  (forall [a :- Nat] (forall [ys :- (List S5.Tm)]
+    (=> (Not (= S5.Out (S5.evL a ys P) S5.Out.val)) (= S5.Out (S5.ev a (P ys)) (S5.evL a ys P))))))
+
+(a/theorem S5.lc_prim [] (S5.LCtx (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys)))
+  (unfold S5.LCtx) (intro a) (intro ys) (intro h)
+  (cases ho (S5.evL a ys (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys))))
+  (all_goals (simp_all [S5.ev ho])))
+
+(a/theorem S5.lc_tail [P :- (=> (List S5.Tm) S5.Tm), hP :- (S5.LCtx P), v :- S5.Tm, hv :- (= Bool (S5.isVal v) true)]
+  (S5.LCtx (fn [ys :- (List S5.Tm)] (P (List.cons S5.Tm v ys))))
+  (unfold S5.LCtx) (intro a) (intro ys) (intro h)
+  (have e (= S5.Out (S5.evL a (List.cons S5.Tm v ys) P) (S5.evL a ys (fn [zs :- (List S5.Tm)] (P (List.cons S5.Tm v zs))))))
+  (simp [S5.evL (S5.ev_val a v hv)])
+  (have hn (Not (= S5.Out (S5.evL a (List.cons S5.Tm v ys) P) S5.Out.val))) (rw [e]) (exact h)
+  (rw [(hP a (List.cons S5.Tm v ys) hn), e]))
+
+(a/theorem S5.evL_cons_nv [P :- (=> (List S5.Tm) S5.Tm), xs :- (List S5.Tm), a :- Nat, t :- S5.Tm,
+                           h :- (Not (= S5.Out (S5.ev a t) S5.Out.val))]
+  (= S5.Out (S5.evL a (List.cons S5.Tm t xs) P) (S5.frame (S5.ev a t) (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs)))))
+  (cases ho (S5.ev a t))
+  (case [val] (exact (absurd ho h)))
+  (all_goals (simp [S5.evL ho S5.frame])))
+
+(a/theorem S5.fc_head [P :- (=> (List S5.Tm) S5.Tm), hP :- (S5.LCtx P), xs :- (List S5.Tm)]
+  (S5.FrameCtx (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))))
+  (unfold S5.FrameCtx) (intro a) (intro t) (intro h)
+  (have e (= S5.Out (S5.evL a (List.cons S5.Tm t xs) P) (S5.frame (S5.ev a t) (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))))))
+  (exact (S5.evL_cons_nv P xs a t h))
+  (have hn (Not (= S5.Out (S5.evL a (List.cons S5.Tm t xs) P) S5.Out.val)))
+  (rw [e]) (cases ho2 (S5.ev a t))
+  (case [val] (exact (absurd ho2 h)))
+  (all_goals (simp [S5.frame]))
+  (rw [(hP a (List.cons S5.Tm t xs) hn), e]) (rfl))
+
+(a/theorem S5.ev_prim_vals [a :- Nat, vs :- (List S5.Tm), h :- (= Bool (S5.allVal vs) true)]
+  (forall [P :- (=> (List S5.Tm) S5.Tm)] (= S5.Out (S5.evL a vs P) S5.Out.val))
+  (induction vs)
+  (case [nil] (intro P) (simp [S5.evL]))
+  (case [cons v r ih] (intro P) (simp [S5.allVal] at h) (obtain [h1 h2] := h)
+    (simp [S5.evL (S5.ev_val a v h1) (ih h2)])))
+
+(a/defn S5.TFin [a :- Nat, t :- S5.Tm, k :- Nat, a2 :- Nat, r :- S5.Res] Prop
+  (Exists (fn [t2 :- S5.Tm] (And (S5.Steps k (S5.Cfg.mk a t) (S5.Cfg.mk a2 t2)) (S5.Fin r a2 t2)))))
+
+(a/defn S5.LFin [P :- (=> (List S5.Tm) S5.Tm), a :- Nat, xs :- (List S5.Tm), k :- Nat, a2 :- Nat, rl :- S5.ResL] Prop
+  (match rl
+    (S5.ResL.vals vs) (And (S5.Steps k (S5.Cfg.mk a (P xs)) (S5.Cfg.mk a2 (P vs))) (= Bool (S5.allVal vs) true))
+    (S5.ResL.abortL r) (Exists (fn [ys :- (List S5.Tm)] (And (S5.Steps k (S5.Cfg.mk a (P xs)) (S5.Cfg.mk a2 (P ys))) (S5.Fin r a2 (P ys)))))))
+
+(a/defn S5.OFin [a :- Nat, o :- S5.Out, k :- Nat, a2 :- Nat, r :- S5.Res] Prop
+  (forall [t :- S5.Tm] (=> (= S5.Out (S5.ev a t) o) (S5.TFin a t k a2 r))))
+
+
+;; Gap S5-G7 (doc §12.9): a/theorem emits a form printed larger than 16 KB as text read back at
+;; load time, and the reader turns the `@S5.BS.rec` that `at!` stands for into a deref. This
+;; theorem stays under the limit with the short `S5.` prefix (about 14 KB); S5's large rule
+;; inductions need the fix, or one lemma per case.
+(a/theorem S5.bs_steps [a :- Nat, t :- S5.Tm, k :- Nat, a2 :- Nat, r :- S5.Res, h :- (S5.BS a t k a2 r)]
+  (S5.TFin a t k a2 r)
+  (apply (at!S5.BS.rec
+     (fn [a :- Nat, t :- S5.Tm, k :- Nat, a2 :- Nat, r :- S5.Res, h :- (S5.BS a t k a2 r)] (S5.TFin a t k a2 r))
+     (fn [a :- Nat, xs :- (List S5.Tm), k :- Nat, a2 :- Nat, rl :- S5.ResL, h :- (S5.BSL a xs k a2 rl)]
+       (forall [P :- (=> (List S5.Tm) S5.Tm)] (=> (S5.LCtx P) (S5.LFin P a xs k a2 rl))))
+     (fn [a :- Nat, o :- S5.Out, k :- Nat, a2 :- Nat, r :- S5.Res, h :- (S5.BSO a o k a2 r)] (S5.OFin a o k a2 r))))
+  (case [val] (intro a v hv) (simp only [S5.TFin S5.Fin])
+    (apply (Exists.intro v)) (constructor) (exact (S5.Steps.refl (S5.Cfg.mk a v))) (constructor) (rfl) (exact hv))
+  (case [var] (intro a i) (simp only [S5.TFin S5.Fin])
+    (apply (Exists.intro (S5.Tm.var i))) (constructor) (exact (S5.Steps.refl (S5.Cfg.mk a (S5.Tm.var i)))) (simp [S5.ev]))
+
+  (case [app] (intro a f x vf v k k1 k2 k3 a1 a2 a3 r hf hx hc hk ihf ihx ihc)
+    (simp only [S5.TFin S5.OFin S5.Fin] at ihf ihx ihc) (simp only [S5.TFin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihf) (rw [e1] at s1)
+    (obtain [t2 [s2 [e2 hv2]]] := ihx) (rw [e2] at s2)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (S5.Tm.app f x)) (S5.Cfg.mk a1 (S5.Tm.app vf x))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.app u x)) (S5.nc_app_l x) k1 (S5.Cfg.mk a f) (S5.Cfg.mk a1 vf) s1 a f a1 vf (rfl) (rfl)))
+    (have l2 (S5.Steps k2 (S5.Cfg.mk a1 (S5.Tm.app vf x)) (S5.Cfg.mk a2 (S5.Tm.app vf v))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.app vf u)) (S5.nc_app_r vf hv1) k2 (S5.Cfg.mk a1 x) (S5.Cfg.mk a2 v) s2 a1 x a2 v (rfl) (rfl)))
+    (have ea (= S5.Out (S5.ev a2 (S5.Tm.app vf v)) (S5.applyV a2 vf v)))
+    (simp [S5.ev (S5.ev_val a2 vf hv1) (S5.ev_val a2 v hv2)])
+    (obtain [t3 [s3 f3]] := (ihc (S5.Tm.app vf v) ea))
+    (apply (Exists.intro t3)) (constructor)
+    (rw [hk])
+    (exact (S5.steps_trans (+ k1 k2) (S5.Cfg.mk a (S5.Tm.app f x)) (S5.Cfg.mk a2 (S5.Tm.app vf v))
+             (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.app f x)) (S5.Cfg.mk a1 (S5.Tm.app vf x)) l1 k2 (S5.Cfg.mk a2 (S5.Tm.app vf v)) l2)
+             k3 (S5.Cfg.mk a3 t3) s3))
+    (exact f3))
+  (case [appF] (intro a f x k a1 r hf hr ihf)
+    (simp only [S5.TFin] at ihf) (simp only [S5.TFin])
+    (obtain [t1 [s1 f1]] := ihf)
+    (apply (Exists.intro (S5.Tm.app t1 x))) (constructor)
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.app u x)) (S5.nc_app_l x) k (S5.Cfg.mk a f) (S5.Cfg.mk a1 t1) s1 a f a1 t1 (rfl) (rfl)))
+    (exact (S5.fin_frame (fn [u :- S5.Tm] (S5.Tm.app u x)) (S5.fc_app_l x) r a1 t1 hr f1)))
+  (case [appX] (intro a f x vf k k1 k2 a1 a2 r hf hx hr hk ihf ihx)
+    (simp only [S5.TFin S5.Fin] at ihf) (simp only [S5.TFin] at ihx) (simp only [S5.TFin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihf) (rw [e1] at s1)
+    (obtain [t2 [s2 f2]] := ihx)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (S5.Tm.app f x)) (S5.Cfg.mk a1 (S5.Tm.app vf x))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.app u x)) (S5.nc_app_l x) k1 (S5.Cfg.mk a f) (S5.Cfg.mk a1 vf) s1 a f a1 vf (rfl) (rfl)))
+    (have l2 (S5.Steps k2 (S5.Cfg.mk a1 (S5.Tm.app vf x)) (S5.Cfg.mk a2 (S5.Tm.app vf t2))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.app vf u)) (S5.nc_app_r vf hv1) k2 (S5.Cfg.mk a1 x) (S5.Cfg.mk a2 t2) s2 a1 x a2 t2 (rfl) (rfl)))
+    (apply (Exists.intro (S5.Tm.app vf t2))) (constructor)
+    (rw [hk])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.app f x)) (S5.Cfg.mk a1 (S5.Tm.app vf x)) l1 k2 (S5.Cfg.mk a2 (S5.Tm.app vf t2)) l2))
+    (exact (S5.fin_frame (fn [u :- S5.Tm] (S5.Tm.app vf u)) (S5.fc_app_r vf hv1) r a2 t2 hr f2)))
+  (case [let_] (intro a e b v k k1 k2 a1 a2 r he hb hk ihe ihb)
+    (simp only [S5.TFin S5.Fin] at ihe) (simp only [S5.TFin] at ihb) (simp only [S5.TFin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihe) (rw [e1] at s1)
+    (obtain [t2 [s2 f2]] := ihb)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (S5.Tm.let_ e b)) (S5.Cfg.mk a1 (S5.Tm.let_ v b))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.let_ u b)) (S5.nc_let b) k1 (S5.Cfg.mk a e) (S5.Cfg.mk a1 v) s1 a e a1 v (rfl) (rfl)))
+    (have ea (= S5.Out (S5.ev a1 (S5.Tm.let_ v b)) (S5.Out.next a1 (S5.subst 0 v b))))
+    (simp [S5.ev (S5.ev_val a1 v hv1)])
+    (have l2 (S5.Steps (+ k2 1) (S5.Cfg.mk a1 (S5.Tm.let_ v b)) (S5.Cfg.mk a2 t2)))
+    (exact (S5.Steps.step k2 (S5.Cfg.mk a1 (S5.Tm.let_ v b)) (S5.Cfg.mk a1 (S5.subst 0 v b)) (S5.Cfg.mk a2 t2)
+                          (S5.move_next a1 (S5.Tm.let_ v b) a1 (S5.subst 0 v b) ea) s2))
+    (apply (Exists.intro t2)) (constructor)
+    (have ek (= Nat k (+ k1 (+ k2 1)))) (omega) (rw [ek])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.let_ e b)) (S5.Cfg.mk a1 (S5.Tm.let_ v b)) l1 (+ k2 1) (S5.Cfg.mk a2 t2) l2))
+    (exact f2))
+  (case [letA] (intro a e b k a1 r he hr ihe)
+    (simp only [S5.TFin] at ihe) (simp only [S5.TFin])
+    (obtain [t1 [s1 f1]] := ihe)
+    (apply (Exists.intro (S5.Tm.let_ t1 b))) (constructor)
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.let_ u b)) (S5.nc_let b) k (S5.Cfg.mk a e) (S5.Cfg.mk a1 t1) s1 a e a1 t1 (rfl) (rfl)))
+    (exact (S5.fin_frame (fn [u :- S5.Tm] (S5.Tm.let_ u b)) (S5.fc_let b) r a1 t1 hr f1)))
+  (case [if_] (intro a c u e v k k1 k2 a1 a2 r hc hb hk ihc ihb)
+    (simp only [S5.TFin S5.Fin] at ihc) (simp only [S5.TFin] at ihb) (simp only [S5.TFin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihc) (rw [e1] at s1)
+    (obtain [t2 [s2 f2]] := ihb)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (S5.Tm.if_ c u e)) (S5.Cfg.mk a1 (S5.Tm.if_ v u e))))
+    (exact (S5.steps_lift (fn [w :- S5.Tm] (S5.Tm.if_ w u e)) (S5.nc_of_fc (fn [w :- S5.Tm] (S5.Tm.if_ w u e)) (S5.fc_if u e)) k1 (S5.Cfg.mk a c) (S5.Cfg.mk a1 v) s1 a c a1 v (rfl) (rfl)))
+    (have ea (= S5.Out (S5.ev a1 (S5.Tm.if_ v u e)) (S5.Out.next a1 (S5.pick v u e))))
+    (simp [S5.ev (S5.ev_val a1 v hv1)])
+    (have l2 (S5.Steps (+ k2 1) (S5.Cfg.mk a1 (S5.Tm.if_ v u e)) (S5.Cfg.mk a2 t2)))
+    (exact (S5.Steps.step k2 (S5.Cfg.mk a1 (S5.Tm.if_ v u e)) (S5.Cfg.mk a1 (S5.pick v u e)) (S5.Cfg.mk a2 t2)
+                          (S5.move_next a1 (S5.Tm.if_ v u e) a1 (S5.pick v u e) ea) s2))
+    (apply (Exists.intro t2)) (constructor)
+    (have ek (= Nat k (+ k1 (+ k2 1)))) (omega) (rw [ek])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.if_ c u e)) (S5.Cfg.mk a1 (S5.Tm.if_ v u e)) l1 (+ k2 1) (S5.Cfg.mk a2 t2) l2))
+    (exact f2))
+  (case [ifA] (intro a c u e k a1 r hc hr ihc)
+    (simp only [S5.TFin] at ihc) (simp only [S5.TFin])
+    (obtain [t1 [s1 f1]] := ihc)
+    (apply (Exists.intro (S5.Tm.if_ t1 u e))) (constructor)
+    (exact (S5.steps_lift (fn [w :- S5.Tm] (S5.Tm.if_ w u e)) (S5.nc_of_fc (fn [w :- S5.Tm] (S5.Tm.if_ w u e)) (S5.fc_if u e)) k (S5.Cfg.mk a c) (S5.Cfg.mk a1 t1) s1 a c a1 t1 (rfl) (rfl)))
+    (exact (S5.fin_frame (fn [w :- S5.Tm] (S5.Tm.if_ w u e)) (S5.fc_if u e) r a1 t1 hr f1)))
+  (case [prim] (intro a xs vs k k1 k2 a1 a2 r hs hc hk ihs ihc)
+    (simp only [S5.OFin S5.TFin] at ihc) (simp only [S5.TFin])
+    (have L (S5.LFin (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys)) a xs k1 a1 (S5.ResL.vals vs)))
+    (exact (ihs (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys)) S5.lc_prim))
+    (simp only [S5.LFin] at L)
+    (obtain [l1 hv] := L)
+    (have ea (= S5.Out (S5.ev a1 (S5.Tm.prim vs)) (S5.primOut a1 (S5.delta vs))))
+    (simp [S5.ev (S5.ev_prim_vals a1 vs hv)])
+    (obtain [t3 [s3 f3]] := (ihc (S5.Tm.prim vs) ea))
+    (apply (Exists.intro t3)) (constructor)
+    (rw [hk])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.prim xs)) (S5.Cfg.mk a1 (S5.Tm.prim vs)) l1 k2 (S5.Cfg.mk a2 t3) s3))
+    (exact f3))
+  (case [primA] (intro a xs k a1 r hs ihs)
+    (simp only [S5.TFin])
+    (have L (S5.LFin (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys)) a xs k a1 (S5.ResL.abortL r)))
+    (exact (ihs (fn [ys :- (List S5.Tm)] (S5.Tm.prim ys)) S5.lc_prim))
+    (simp only [S5.LFin] at L)
+    (obtain [ys [l1 f1]] := L)
+    (apply (Exists.intro (S5.Tm.prim ys))) (constructor) (exact l1) (exact f1))
+  (case [throw_] (intro a e v k a1 he ihe)
+    (simp only [S5.TFin S5.Fin] at ihe) (simp only [S5.TFin S5.Fin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihe) (rw [e1] at s1)
+    (apply (Exists.intro (S5.Tm.throw_ v))) (constructor)
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.throw_ u)) (S5.nc_of_fc (fn [u :- S5.Tm] (S5.Tm.throw_ u)) S5.fc_throw) k (S5.Cfg.mk a e) (S5.Cfg.mk a1 v) s1 a e a1 v (rfl) (rfl)))
+    (simp [S5.ev (S5.ev_val a1 v hv1)]))
+  (case [throwA] (intro a e k a1 r he hr ihe)
+    (simp only [S5.TFin] at ihe) (simp only [S5.TFin])
+    (obtain [t1 [s1 f1]] := ihe)
+    (apply (Exists.intro (S5.Tm.throw_ t1))) (constructor)
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.throw_ u)) (S5.nc_of_fc (fn [u :- S5.Tm] (S5.Tm.throw_ u)) S5.fc_throw) k (S5.Cfg.mk a e) (S5.Cfg.mk a1 t1) s1 a e a1 t1 (rfl) (rfl)))
+    (exact (S5.fin_frame (fn [u :- S5.Tm] (S5.Tm.throw_ u)) S5.fc_throw r a1 t1 hr f1)))
+  (case [try_] (intro a b hh v k k1 a1 hb hk ihb)
+    (simp only [S5.TFin S5.Fin] at ihb) (simp only [S5.TFin S5.Fin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihb) (rw [e1] at s1)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (S5.Tm.try_ b hh)) (S5.Cfg.mk a1 (S5.Tm.try_ v hh))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.try_ u hh)) (S5.nc_try hh) k1 (S5.Cfg.mk a b) (S5.Cfg.mk a1 v) s1 a b a1 v (rfl) (rfl)))
+    (have ea (= S5.Out (S5.ev a1 (S5.Tm.try_ v hh)) (S5.Out.next a1 v)))
+    (simp [S5.ev S5.tryOut (S5.ev_val a1 v hv1)])
+    (have l2 (S5.Steps (+ 0 1) (S5.Cfg.mk a1 (S5.Tm.try_ v hh)) (S5.Cfg.mk a1 v)))
+    (exact (S5.Steps.step 0 (S5.Cfg.mk a1 (S5.Tm.try_ v hh)) (S5.Cfg.mk a1 v) (S5.Cfg.mk a1 v)
+                          (S5.move_next a1 (S5.Tm.try_ v hh) a1 v ea) (S5.Steps.refl (S5.Cfg.mk a1 v))))
+    (apply (Exists.intro v)) (constructor)
+    (have ek (= Nat k (+ k1 (+ 0 1)))) (omega) (rw [ek])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.try_ b hh)) (S5.Cfg.mk a1 (S5.Tm.try_ v hh)) l1 (+ 0 1) (S5.Cfg.mk a1 v) l2))
+    (constructor) (rfl) (exact hv1))
+  (case [catch] (intro a b hh x k k1 k2 a1 a2 r hb hhh hk ihb ihh)
+    (simp only [S5.TFin S5.Fin] at ihb) (simp only [S5.TFin] at ihh) (simp only [S5.TFin])
+    (obtain [t1 [s1 f1]] := ihb)
+    (obtain [t2 [s2 f2]] := ihh)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (S5.Tm.try_ b hh)) (S5.Cfg.mk a1 (S5.Tm.try_ t1 hh))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.try_ u hh)) (S5.nc_try hh) k1 (S5.Cfg.mk a b) (S5.Cfg.mk a1 t1) s1 a b a1 t1 (rfl) (rfl)))
+    (have ea (= S5.Out (S5.ev a1 (S5.Tm.try_ t1 hh)) (S5.Out.next a1 (S5.subst 0 x hh))))
+    (simp [S5.ev S5.tryOut f1])
+    (have l2 (S5.Steps (+ k2 1) (S5.Cfg.mk a1 (S5.Tm.try_ t1 hh)) (S5.Cfg.mk a2 t2)))
+    (exact (S5.Steps.step k2 (S5.Cfg.mk a1 (S5.Tm.try_ t1 hh)) (S5.Cfg.mk a1 (S5.subst 0 x hh)) (S5.Cfg.mk a2 t2)
+                          (S5.move_next a1 (S5.Tm.try_ t1 hh) a1 (S5.subst 0 x hh) ea) s2))
+    (apply (Exists.intro t2)) (constructor)
+    (have ek (= Nat k (+ k1 (+ k2 1)))) (omega) (rw [ek])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (S5.Tm.try_ b hh)) (S5.Cfg.mk a1 (S5.Tm.try_ t1 hh)) l1 (+ k2 1) (S5.Cfg.mk a2 t2) l2))
+    (exact f2))
+  (case [tryN] (intro a b hh w k a1 hb ihb)
+    (simp only [S5.TFin S5.Fin] at ihb) (simp only [S5.TFin S5.Fin])
+    (obtain [t1 [s1 f1]] := ihb)
+    (apply (Exists.intro (S5.Tm.try_ t1 hh))) (constructor)
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (S5.Tm.try_ u hh)) (S5.nc_try hh) k (S5.Cfg.mk a b) (S5.Cfg.mk a1 t1) s1 a b a1 t1 (rfl) (rfl)))
+    (simp [S5.ev S5.tryOut S5.frame f1]))
+  (case [nil] (intro a P hP) (simp only [S5.LFin])
+    (constructor) (exact (S5.Steps.refl (S5.Cfg.mk a (P (List.nil S5.Tm))))) (rfl))
+  (case [cons] (intro a x xs v vs k k1 k2 a1 a2 hx hs hk ihx ihs P hP)
+    (simp only [S5.TFin S5.Fin] at ihx) (simp only [S5.LFin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihx) (rw [e1] at s1)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (P (List.cons S5.Tm x xs))) (S5.Cfg.mk a1 (P (List.cons S5.Tm v xs)))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.nc_of_fc (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.fc_head P hP xs))
+                          k1 (S5.Cfg.mk a x) (S5.Cfg.mk a1 v) s1 a x a1 v (rfl) (rfl)))
+    (have L (S5.LFin (fn [ys :- (List S5.Tm)] (P (List.cons S5.Tm v ys))) a1 xs k2 a2 (S5.ResL.vals vs)))
+    (exact (ihs (fn [ys :- (List S5.Tm)] (P (List.cons S5.Tm v ys))) (S5.lc_tail P hP v hv1)))
+    (simp only [S5.LFin] at L)
+    (obtain [l2 hvs] := L)
+    (constructor)
+    (rw [hk])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (P (List.cons S5.Tm x xs))) (S5.Cfg.mk a1 (P (List.cons S5.Tm v xs))) l1 k2 (S5.Cfg.mk a2 (P (List.cons S5.Tm v vs))) l2))
+    (simp [S5.allVal hv1 hvs]))
+  (case [consA] (intro a x xs k a1 r hx hr ihx P hP)
+    (simp only [S5.TFin] at ihx) (simp only [S5.LFin])
+    (obtain [t1 [s1 f1]] := ihx)
+    (apply (Exists.intro (List.cons S5.Tm t1 xs))) (constructor)
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.nc_of_fc (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.fc_head P hP xs))
+                          k (S5.Cfg.mk a x) (S5.Cfg.mk a1 t1) s1 a x a1 t1 (rfl) (rfl)))
+    (exact (S5.fin_frame (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.fc_head P hP xs) r a1 t1 hr f1)))
+  (case [consB] (intro a x xs v k k1 k2 a1 a2 r hx hs hk ihx ihs P hP)
+    (simp only [S5.TFin S5.Fin] at ihx) (simp only [S5.LFin])
+    (obtain [t1 [s1 [e1 hv1]]] := ihx) (rw [e1] at s1)
+    (have l1 (S5.Steps k1 (S5.Cfg.mk a (P (List.cons S5.Tm x xs))) (S5.Cfg.mk a1 (P (List.cons S5.Tm v xs)))))
+    (exact (S5.steps_lift (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.nc_of_fc (fn [u :- S5.Tm] (P (List.cons S5.Tm u xs))) (S5.fc_head P hP xs))
+                          k1 (S5.Cfg.mk a x) (S5.Cfg.mk a1 v) s1 a x a1 v (rfl) (rfl)))
+    (have L (S5.LFin (fn [ys :- (List S5.Tm)] (P (List.cons S5.Tm v ys))) a1 xs k2 a2 (S5.ResL.abortL r)))
+    (exact (ihs (fn [ys :- (List S5.Tm)] (P (List.cons S5.Tm v ys))) (S5.lc_tail P hP v hv1)))
+    (simp only [S5.LFin] at L)
+    (obtain [ys [l2 f2]] := L)
+    (apply (Exists.intro (List.cons S5.Tm v ys))) (constructor)
+    (rw [hk])
+    (exact (S5.steps_trans k1 (S5.Cfg.mk a (P (List.cons S5.Tm x xs))) (S5.Cfg.mk a1 (P (List.cons S5.Tm v xs))) l1 k2 (S5.Cfg.mk a2 (P (List.cons S5.Tm v ys))) l2))
+    (exact f2))
+  (case [next] (intro a a1 e k k1 a2 r he hk ihe)
+    (simp only [S5.TFin] at ihe) (simp only [S5.OFin S5.TFin])
+    (intro t ht)
+    (obtain [t2 [s2 f2]] := ihe)
+    (apply (Exists.intro t2)) (constructor)
+    (rw [hk])
+    (exact (S5.Steps.step k1 (S5.Cfg.mk a t) (S5.Cfg.mk a1 e) (S5.Cfg.mk a2 t2) (S5.move_next a t a1 e ht) s2))
+    (exact f2))
+  (case [thrown] (intro a x) (simp only [S5.OFin S5.TFin S5.Fin]) (intro t ht)
+    (apply (Exists.intro t)) (constructor) (exact (S5.Steps.refl (S5.Cfg.mk a t))) (exact ht))
+  (case [noClaim] (intro a w) (simp only [S5.OFin S5.TFin S5.Fin]) (intro t ht)
+    (apply (Exists.intro t)) (constructor) (exact (S5.Steps.refl (S5.Cfg.mk a t))) (exact ht))
+  (exact h))
+
+(a/theorem S5.steps_runC [k :- Nat, c :- S5.Cfg, d :- S5.Cfg, h :- (S5.Steps k c d)]
+  (forall [j :- Nat] (= (Prod S5.Res S5.Cfg) (S5.runC (+ k j) c) (S5.runC j d)))
+  (induction h)
+  (case [refl c] (intro j) (rw [Nat.zero_add]))
+  (case [step k c c1 d hm hs ih]
+    (intro j)
+    (have e (= Nat (+ (+ k 1) j) (+ (+ k j) 1))) (omega)
+    (rw [e])
+    (simp only [S5.runC hm])
+    (exact (ih j))))
+
+(a/theorem S5.fin_halt [r :- S5.Res, a :- Nat, t :- S5.Tm, h :- (S5.Fin r a t)]
+  (= (Prod S5.Res S5.Cfg) (S5.runC 1 (S5.Cfg.mk a t)) (Prod.mk S5.Res S5.Cfg r (S5.Cfg.mk a t)))
+  (cases r)
+  (case [val v] (simp only [S5.Fin] at h) (obtain [e hv] := h) (subst e)
+    (simp [S5.runC S5.move S5.settle (S5.ev_val a t hv)]))
+  (case [thrown x] (simp only [S5.Fin] at h) (simp [S5.runC S5.move S5.settle h]))
+  (case [noClaim w] (simp only [S5.Fin] at h) (simp [S5.runC S5.move S5.settle h]))
+  (case [exhausted] (simp only [S5.Fin] at h)))
+
+;; big-step => the budgeted run: k moves, then the halting move
+(a/theorem S5.bs_run [a :- Nat, t :- S5.Tm, k :- Nat, a2 :- Nat, r :- S5.Res, h :- (S5.BS a t k a2 r)]
+  (= S5.Res (Prod.fst (S5.runC (+ k 1) (S5.Cfg.mk a t))) r)
+  (have hf (S5.TFin a t k a2 r)) (exact (S5.bs_steps a t k a2 r h))
+  (simp only [S5.TFin] at hf)
+  (obtain [t2 [s2 f2]] := hf)
+  (rw [(S5.steps_runC k (S5.Cfg.mk a t) (S5.Cfg.mk a2 t2) s2 1), (S5.fin_halt r a2 t2 f2)]))
+
+;; the clocked evaluator agrees with the small-step run
+(a/theorem S5.eval_run [n :- Nat, a :- Nat, t :- S5.Tm, k :- Nat, a2 :- Nat, r :- S5.Res,
+                        h :- (= S5.Ev (S5.eval n a t) (S5.Ev.done k a2 r))]
+  (= S5.Res (Prod.fst (S5.runC (+ k 1) (S5.Cfg.mk a t))) r)
+  (exact (S5.bs_run a t k a2 r (S5.eval_sound n a t k a2 r h))))
+
+;; inversion on the mutual indexed relation: the let rule, read backwards
+(a/theorem S5.bs_let_inv [a :- Nat, e :- S5.Tm, b :- S5.Tm, k :- Nat, a2 :- Nat, r :- S5.Res,
+                          h :- (S5.BS a (S5.Tm.let_ e b) k a2 r)]
+  (Or (Exists (fn [v :- S5.Tm] (Exists (fn [k1 :- Nat] (Exists (fn [k2 :- Nat] (Exists (fn [a1 :- Nat]
+        (And (S5.BS a e k1 a1 (S5.Res.val v)) (And (S5.BS a1 (S5.subst 0 v b) k2 a2 r) (= Nat k (+ (+ k1 k2) 1))))))))))))
+      (And (S5.BS a e k a2 r) (= Bool (S5.isAbort r) true)))
+  (cases h)
+  (case [val hv] (simp [S5.isVal] at hv))
+  (case [let_ v k1 k2 a1 he hk hb]
+    (apply Or.inl) (apply (Exists.intro v)) (apply (Exists.intro k1)) (apply (Exists.intro k2)) (apply (Exists.intro a1))
+    (constructor) (exact he) (constructor) (exact hb) (exact hk))
+  (case [letA hr he] (apply Or.inr) (constructor) (exact he) (exact hr)))
+
+;; one step of the expansion lemma (run => big-step), the let redex: a step before a derivation
+(a/theorem S5.exp_let_val [a :- Nat, v :- S5.Tm, b :- S5.Tm, hv :- (= Bool (S5.isVal v) true),
+                           k :- Nat, a2 :- Nat, r :- S5.Res, h :- (S5.BS a (S5.subst 0 v b) k a2 r)]
+  (S5.BS a (S5.Tm.let_ v b) (+ k 1) a2 r)
+  (apply (S5.BS.let_ a v b v (+ k 1) 0 k a a2 r (S5.BS.val a v hv) h)) (omega))

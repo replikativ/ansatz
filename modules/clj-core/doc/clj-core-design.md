@@ -5,7 +5,8 @@
      repository root; CljCore's own files live under modules/clj-core/. -->
 
 **Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note. S4 (the library and the five host profiles on the full M0 corpus) is built in two stages, "S4, stage 1 as built" and "S4, stage 2 as built" in §8. S4b (real laziness, §10) is built: §10.13. No-claim causes, the fragment boundary and the
-library additions of D23–D26 are built: §11.**
+library additions of D23–D26 are built: §11. S5 (the clocked big-step relation, its equivalence with
+`run`, and the metatheory) is planned in §12, for review, backed by a kernel-checked spike (§12.9).**
 
 This note fixes the M1 design of CljCore: an executable, host-parameterized semantics of a core of
 Clojure, defined in Ansatz. It also says how Klara's λK is rebuilt on top of it. It builds on the
@@ -1328,7 +1329,7 @@ Ansatz (Q10).
 
 ### 5.4 Order of work
 
-1. Fuel-indexed big-step and its equivalence with small-step (M1b, S5).
+1. Fuel-indexed big-step and its equivalence with small-step (M1b, S5; planned in §12).
 2. The denotation and its adequacy, merged with M2's translator adequacy.
 3. The renderer and the public document (M2).
 4. Optionally, the ωCPO model.
@@ -1504,7 +1505,7 @@ The Klara questions (Q1–Q5, Q11) block only the bridge, S6 and S7. M1a and M1b
 | **S2** | Evaluator and front end, pure part: `ev`/`move`/`step`/`run` over `lit coll hmap ent fnv grp app let_ if_ letfn_ glob prim throw_ try_ def_ vref`; a minimal primitive table; the loader with stamping; the front end (1.12 macroexpansion with intercepts, resolution, `loop*`/`recur` desugaring with tail and arity checks, `destructure-bindings`, `:inline` arities) | M0 "3.1 special forms core" (24) and "3.1 arity errors" (5): no `model-bug` for jvm112 against clj-1.12 and bb, nor for the js profile against cljs/nbb; probes 3, 7, 8, 9 of §7.3 | 1,300–1,600 | 1.5–2 weeks |
 | **S3** | State: interning, stamps, `binding_`/`bound`/`setv`, `alter-var-root`, atoms, volatiles, `quiet`; oracle choice points for hashed iteration and large map literals (output is M2, D8) | M0 "3.1 vars and dynamic binding" (13), "3.1 argument and let evaluation order" (20), "3.1 map/set literal evaluation order" (6), the atom/volatile rows: no `model-bug`; §7.3 probes 2, 4, 5, 6, 16 | 600–800 | 1 week |
 | S4 (M1b) | Library and profiles: the jvm112 table (CljM through the embedding, throw refinements, bit-level double comparisons); the prelude; the jvm113/bb/cljs/nbb profiles; the harness runner with the oracle search and the verdicts of §7.2 | Full M0 corpus (3,551 probes): no `model-bug` on any profile; `unresolved` and coverage reported (targets: ≥ 60 % of contract instances, ≥ 35 % of hand probes; guesses) | 1,100–1,400, plus 400 for the harness | 1.5–2 weeks |
-| S5 (M1b) | Metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting, `noClaim` absorbing; **the clocked big-step relation and its equivalence with `run`**; the generic budgeted-observation library; `ObsC`, `ObsK`, `ObsC ⊆ ObsK`; the host-refinement theorem stated, and its evaluator part proved | Kernel-checked; no `sorry`; only Lean's standard axioms | 2,300–2,800 | 2–2.5 weeks |
+| S5 (M1b) | Metatheory in Ansatz: run monotonicity, `WS` preservation and progress, context lifting, `noClaim` absorbing; **the clocked big-step relation and its equivalence with `run`**; the generic budgeted-observation library; `ObsC`, `ObsK`, `ObsC ⊆ ObsK`; the host-refinement theorem stated, and its evaluator part proved. **Planned in §12** (S5.1–S5.7; `ObsK` and `ObsC ⊆ ObsK` proposed for S6, Theorem B's full evaluator part for S7) | Kernel-checked; no `sorry`; only Lean's standard axioms | 2,300–2,800; §12.5 re-estimates 4,500–5,800 for S5.1–S5.4 and 7,500–9,900 in all | 2–2.5 weeks; §12.5: 5–7 weeks for S5.1–S5.4, 9–12 in all |
 | S6 (M2) | Klara bridge (after pin bump K1; needs Q1–Q5, Q11): `coreK`, `ρ`, `ιK`, profile `K`, executable Theorem A, the register with the monitor, the `klara` pseudo-host | 0 unexplained disagreements on ≥ 500 seeds and on the M0 corpus; klara-lk green | 800–1,000 | 1–1.5 weeks |
 | S7 (M2) | Theorem A proved; Theorem B obligations for `count get = + < assoc` and `conj` on vectors | Kernel-checked | 1,500–2,500 | 2+ weeks |
 
@@ -1838,6 +1839,9 @@ the bridge** (S6, S7 in M2), not M1a or M1b.
   - the hash-order consistency probes (§7.3 item 16): run as `90-followups` F5 and S3's
     `15-evaluator` section "7.3 hash-order consistency" (done).
 - **Q15–Q22. Laziness (S4b).** Resolved in review: D17–D21 (§10.12).
+- **Q23–Q27. S5 (§12.10):** exact move counts; `ObsK` to S6; `HostWF` per profile; Theorem B's
+  share of S5; where the generic observation library lives. The decisions proposed with them are
+  D27–D35.
 
 ---
 
@@ -2321,7 +2325,9 @@ pure suspension.
 
 ### 10.9 Metatheory (S5)
 
-What S4b changes in the invariants and theorems of S5 (§8):
+What S4b changes in the invariants and theorems of S5 (§8). §12 plans S5 and refines this table:
+the demand rules below become derived rules of the relation (§12.2), and S4b.5 is step S5.5
+(§12.5).
 
 | Property | Change |
 |---|---|
@@ -2432,7 +2438,7 @@ has the same items (§1.4). The gate enforces it.
 | **S4b.2** | Evaluator: `lazySeq`, demands from `seq`/`first`/`rest`/`next` and Iterate/Cycle, the `forcing` frame with `seqU`, `settle` arms, `quiet`'s new arms, atom-write counting for `swap!`, `realized?`; decode through the heap | the model corpus unchanged (no lost agreement); `:lzf/*`, `:lzr/*`, `:lzx/*`, `:lzb/*` claimed on their profiles, up to the no-claim rows of §10.10 | 450–650 |
 | **S4b.3** | Prelude, ported verbatim from clojure.core with attribution into the EPL module only (`prelude.edn`'s header style; D19): `lazy-seq`-based `map` (1–n colls), `filter`, `remove`, `keep`, `keep-indexed`, `map-indexed`, `take`, `take-while`, `drop`, `drop-while`, `concat`, `lazy-cat`, `mapcat`, `range`, `iterate`, `repeat`, `cycle`, `repeatedly`, `doall`, `dorun`, `partition`, `interleave`, `distinct`; the chunk primitives; `for`/`doseq` intercepts; `=`/`hash`/`str` lockstep walkers; `apply`'s spreading | `40-seqs-laziness` and `22-laziness` in the model corpus: no `model-bug`, coverage reported | 700–900 |
 | **S4b.4** | Harness: `observe` in the runner (§10.5); the host claims of `22-laziness` in `results/` (a full `bb hosts` + `bb classify`) | `bb cljcore-compare` clean on the whole model corpus | 100–150 |
-| **S4b.5** (in S5) | The invariants and rules of §10.9 | kernel-checked | +400–600 on S5 |
+| **S4b.5** (in S5) | The invariants and rules of §10.9; S5.5 in §12.5 | kernel-checked | +400–600 on S5 |
 
 Time: about 2 weeks for S4b.1–S4b.4 (a guess). S4b starts after S4 stage 2, since both edit
 `eval.edn` and `prelude.edn`, and before S5.
@@ -2803,3 +2809,463 @@ no cost measurable above the noise (the six resource files grow from 7,144 to 7,
 mostly the causes on the no-claim sites and the transient primitives); Init load 4.8 s / 4.0 s →
 3.7 s / 5.3 s; a jvm112 session (the prelude) 217 ms / 475 ms → 403 ms / 269 ms. The S4b figure
 of 112 s was taken under other load; these runs are the comparison.
+
+---
+
+## 12. S5: clocked big-step and metatheory — plan
+
+**Status: proposal for review** (the same flow as S4b: this plan is reviewed, then built). The
+decisions it proposes are D27–D35 (§12.10); the questions for review are Q23–Q27. A feasibility
+spike, kernel-checked, backs it (§12.9: the module test `clj-core-s5-spike-test`).
+
+This section refines §5.1 (the styles), §8's S5 row and §10.9 (what S4b adds). Where it differs
+from them, it replaces them.
+
+### 12.1 What S5 delivers
+
+1. **The big-step relation** `Eval`, written `⟨σ, t⟩ ⇓ₖ ⟨σ', r⟩`, over the whole mutual block of
+   §3.3 and §10.2: one rule per special form and runtime form, the primitive layer through the
+   host's tables, the demand and forcing rules of §10.3. It is the presentation form of the
+   semantics: the renderer (§5.2) turns its constructors into the figures of the public document
+   (§5.3).
+2. **Its equivalence with `run`, move for move** (§12.3, D31): a derivation of `k` moves is a
+   run that halts after exactly `k + 1` moves, with the same result and final state. The
+   statement of §5.1 is a corollary:
+
+   ```
+   (∃ k σ', ⟨σ, t⟩ ⇓ₖ ⟨σ', r⟩)  ↔  ∃ n, run H or n ⟨σ, t⟩ = r          (r ≠ exhausted)
+   ```
+
+3. **The clocked evaluator** `evalB n σ t` (functional big-step, Owens et al., ESOP 2016): sound,
+   complete and monotone in its fuel with respect to `Eval`, and executable, so it runs the model
+   corpus as a second reference beside `run` (§12.5, S5.1).
+4. **The metatheory** of §12.4: value and lifting lemmas, determinism, progress with the
+   classification of every halt (which makes the no-claim cause ledger of §11 complete by proof),
+   the invariants (`WS`, and S4b's `HWF`, `FC`, monotone objects), the generic budgeted
+   observation library and `ObsC`.
+
+Everything is kernel-checked, with no `sorry` and no axiom beyond Lean's three (`propext`,
+`Quot.sound`, `Classical.choice`). Assumptions enter as hypotheses of the theorems that use them,
+never as axioms (D33).
+
+### 12.2 The relation (D27–D30)
+
+**Judgment** (D27).
+
+```
+Eval H or : St → Tm → Nat → St → Res → Prop          ⟨σ, t⟩ ⇓ₖ ⟨σ', r⟩
+(a/structure CljCore.St [] (w World) (s Nat) (h Heap) (a Nat) (q Nat) (out (List Tm))
+                           (ds (List Slot)))          ; Config minus the term, plus ds
+(a/inductive CljCore.Slot [] (bnd [fr (List (Prod (List Nat) Tm))]) (qmark))
+(a/inductive CljCore.Res  [] (val [v Tm]) (thrown [x Tm]) (noClaim [w Why]))
+```
+
+- **The state** `σ` is the configuration of §3.5 without its term, plus `ds`, the **dynamic
+  stack**: the `bound` frames (with their current values) and the `quiet` marks between the
+  current term and the root, innermost first. The small-step keeps these as frames in the term
+  and recomputes `dyn` and `qt` on every descent (`ev`'s parameters); the big-step has no term
+  around the current one, so it keeps them in the state. `ds` is state, not an environment: a
+  `set!` changes a binding in it, and later evaluation in the same `binding` sees the change
+  (`boundOut`'s `frSet`). `dyn` is the concatenation of the `bnd` slots, `qt` holds when a
+  `qmark` is in `ds`. At the root, `ds = []`; the equivalence (§12.3) relates `⟨σ, t⟩` to the
+  configuration whose term is `t` wrapped in `ds`'s frames.
+- **The result** `r` has no `exhausted`: divergence has no derivation (§5.1). `noClaim` carries
+  its cause (D23).
+- **`k`** counts the moves `run` takes (§1.5, §10.3): one per reduction, none for descending into
+  a subterm, none for the halting move. The rules state it with an equation premise `hk : k = …`
+  (D31). The renderer prints it as the cost of the rule or omits it.
+- **The oracle** `or` and the host `H` are parameters of the relation, as of `ev`. The oracle is
+  consulted only inside the shared contraction functions (`ordered`, `hashSort`, `litPermPrim`),
+  at the choice counter `q` that `σ` threads; nothing about it is new. The relational reading
+  quantifies over it as `Allowed` does (§3.5): `AllowedB H σ t r := ∃ or k σ', ⟨σ, t⟩ ⇓ₖ ⟨σ', r⟩`,
+  equal to `Allowed` by the equivalence.
+
+**A mutual block of predicates**, one per container type `ev` visits, plus the outcome relation:
+
+| Predicate | Judges | Rules |
+|---|---|---|
+| `Eval` | a term | one per `Tm` constructor and outcome kind (below) |
+| `EvalL` | a `List Tm`, left to right: `vals vs` or the first abort | `nil`, `cons`, `consA` (the head aborts), `consB` (the tail aborts) |
+| `EvalEs`, `EvalE` | map entries, key before value | likewise |
+| `EvalOpt` | `Option Tm` (`def`'s init) | `none`, `some`, `someA` |
+| `EvalO` | **the rest of an evaluation after a redex's outcome** `o : Out` | one per `Out` constructor (below) |
+
+**Rules shared with `ev`** (D28). A rule's premises evaluate the subterms `ev` evaluates, in the
+same order; the redex is then contracted by **the same function `ev` uses**, and `EvalO` applies
+its outcome. The relation restates control, never the primitive layer:
+
+| Form | Rule (premises ⟹ conclusion), abort rules not shown | Contraction shared with `ev` |
+|---|---|---|
+| values | `isVal t` ⟹ `⟨σ, t⟩ ⇓₀ ⟨σ, val t⟩` | — |
+| `coll k xs`, `hmap`, `ent`, `exn`, `scons`, `chunked`, `rep`, `red` | the parts ⇓ values ⟹ the value built from them (0 moves) | — |
+| `var i` | ⟹ `noClaim wrong` (excluded by `WS`, §12.4) | — |
+| `app f xs` | `f ⇓ v`, `xs ⇓* vs`, `applyV H a q v vs = o`, `o ⇓ᵒ r` | `applyV` (arity selection, `inst` with stamping, keyword/map/vector/var calls, nil call) |
+| `let_ e b` | `e ⇓ₖ₁ v`, `b[v] ⇓ₖ₂ r`, `k = k₁+k₂+1` | `subst` |
+| `if_ c u e` | `c ⇓ v`, `pick v u e ⇓ r`, +1 | `pick` (truthiness) |
+| `letfn_ fs b` | `b[members of group a+1] ⇓ r`, `a := a+1`, +1 | `membersRev`, `substAll` |
+| `glob g` | `globOut w dyn(ds) qt(ds) a q g = o`, `o ⇓ᵒ r` | `globOut` (binding, root, unbound, `quiet`) |
+| `prim op xs` | `xs ⇓* vs`, `primStep H or w h dyn qt a q op vs = o`, `o ⇓ᵒ r` | `primStep` (δ: `lazyStep`, the control primitives, the host table) |
+| `throw_ e` | `e ⇓ v`, `throwOut H v = o`, `o ⇓ᵒ r` | `throwOut` (`Host.throwAny`, npe) |
+| `try_ b cs fin` | `b ⇓ r₀`; by `r₀`: a value runs `fin` (+1); a throw `x` with `findCatch H x cs = some (some h)` runs `h` under `fin` (+1); no clause rethrows after `fin`; an open selector is `noClaim jsError`; `noClaim` passes | `findCatch`, `finThen`, `caught` |
+| `def_ g e` | `e ⇓ v` ⟹ `pub` outcome; `(def g)`: `defNone` | `publish`, `defVal` (in `EvalO.pub`) |
+| `setv g e` | `e ⇓ v` ⟹ `setd` outcome | `frSet` on the innermost `bnd` slot, else `Host.setRoot` (in `EvalO.setd`) |
+| `binding_ ps b` | `bindOut H w a q ps b = next … (bound ps b)`, then `bound` | `bindOut` |
+| `bound fr b` | push `bnd fr`; `b ⇓ₖ r`; pop (the frame's updated values are dropped); a value leaves with +1 | — |
+| `quiet b` | push `qmark`; `b ⇓ₖ r`; pop; a value leaves with +1; a throw becomes `noClaim quiet` | `quietOut`'s map on outcomes (in `EvalO`, under a `qmark`) |
+| `forcing id ran b` | `b ⇓ₖ r`; by `r` and `ran`: `seqU`'s step (+1), `done` written (+1), `failed` written and rethrown (+1) | `forcingOut`, `objDone`, `objFailed` |
+
+`EvalO` (the outcome `o` of a redex, at state `σ`):
+
+| `o` | Rule |
+|---|---|
+| `next a' q' e` | `⟨σ[a', q'], e⟩ ⇓ₖ r` ⟹ `k + 1` |
+| `pub g v k'`, `setd g v k'`, `store i v k'`, `alloc vol v k'`, `oalloc o k'`, `hw i o k'` | apply the effect to `σ` exactly as `settle` does (and `setd` through `ds`'s innermost `bnd` slot for `g`, as `boundOut` does), then evaluate the continuation `k'[x]` (+1). Under a `qmark` above the handler: `noClaim quiet`, except an object allocation or write that is not a transient's, which passes with `sure` cleared (`quietOut`) |
+| `call g v xs F` | evaluate `F (app v xs)` (+1) (not produced since S2; kept for totality) |
+| `emit s k'` | `noClaim output` (D8) |
+| `thrown x`, `noClaim w`, `wrong` | the result, 0 moves |
+| `val` | no rule (a redex never answers `val`) |
+
+**Laziness** needs no rule of its own beyond `forcing`: a demand is the outcome `hw id (realizing)
+(let_ (forcing id ran (f)) D)` that `primStep` answers (`hdOut`), so `EvalO.hw`, `Eval.let_`,
+`Eval.forcing` and the retried `Eval.prim` derive it. §10.9's rules `Force`, `Force-throw`,
+`Force-seq-throw` and `Force-stuck` become **derived rules**: theorems of the form
+`premises → Eval …`, proved from the constructors and rendered as rules (§12.6). The same holds for
+the readable rules of application (a closure's β with arity selection and the rest parameter, a
+`letfn` member, a keyword or map call): `App` is the primary rule with `applyV`, and
+`App-closure`, `App-variadic`, `App-group`, `App-lookup` are derived. This keeps the relation in
+lock step with `ev` (the spike shows each proof case is then a few lines, §12.9) without hiding
+the readable rules from the reader.
+
+**Abort rules** (D29). Every evaluation premise has an abort rule: when it gives `thrown` or
+`noClaim`, so does the conclusion, with the moves so far (`appF`, `appX`, `letA`, … in the spike).
+They are about 25 of the roughly 85 constructors. The mechanization keeps them; the renderer
+omits them and states the **exception convention** once, as The Definition of Standard ML
+(Revised) does for its dynamic semantics **(recalled: §6.7)**.
+
+**The clocked evaluator** (D30).
+
+```
+(a/defn CljCore.evalB [H or n σ t] EvRes …)      ; EvRes: timeout | done k σ' r
+```
+
+- Structural on the fuel `n` alone: `evalB (n+1)` calls `evalB n` on every premise, so `n`
+  bounds the height of the derivation; the move count `k` is computed, not consumed. A loop of a
+  million iterations needs a height of about a million (its continuation premise nests).
+- The list judgments are helpers that take `evalB n` as a function argument, eta-expanded
+  (gap S5-G1, §12.9).
+- CakeML's clock-in-the-state with `fix_clock` is not taken: in Ansatz it needs well-founded
+  recursion on `(fuel, size)`, whose `WellFounded.fix` does not reduce in the kernel (so `rfl`
+  examples and `decide` stop working) and whose equation lemmas are heavier; nothing in S5 needs
+  the fuel to equal the move count, since `k` carries it.
+
+### 12.3 The equivalence (D31)
+
+```
+Eval ⟨σ, t⟩ k ⟨σ', r⟩  →  Steps H or k (cfg σ t) (cfg σ' t')  ∧  Halts r t'        (T6a)
+move (cfg σ t) = go c₁  →  Eval c₁ k ρ  →  Eval ⟨σ, t⟩ (k+1) ρ                    (T6b, expansion)
+───────────────────────────────────────────────────────────────────────────────────────────────
+Eval ⟨σ, t⟩ k ⟨σ', r⟩  ↔  runC H or (k+1) (cfg σ t) = (r, cfg σ' t')  ∧  runC H or k (cfg σ t) = (exhausted, _)
+```
+
+- `cfg σ t` is the configuration whose term is `t` wrapped in `ds`'s frames (`bound fr …`,
+  `quiet …`); at the root `ds = []` and `cfg σ t = Config.mk w s h a q out t`.
+- `Halts r t'`: `t' = v` with `isVal v` for `val v`; `ev … t' = thrown x` (resp. `noClaim w`)
+  for an abort. A throw does not reduce the term to `throw x`: the redex answers `thrown`, the
+  frames pass it up, and `try_` (or the root) takes it in the same move. So an abort's final
+  term is the redex that answered it, and the statement says so.
+- **Exact counts.** The relation charges exactly the moves of `run`, so the theorem is an
+  equation of runs, not an existential, and big-step derivations measure Clojure "reductions":
+  the relation is a cost semantics as well. This is also what Theorem A needs (R5: move
+  alignment).
+
+**Proof structure** (as the spike does it, §12.9):
+
+- **T6a** by rule induction over the mutual block (`apply at!CljCore.Eval.rec` with one motive per
+  predicate; Ansatz's `induction` refuses mutual predicates, as Lean's does, gap G3). Motives: for
+  `Eval`, the statement above; for the list judgments, "for every list frame `P` (a parent whose
+  outcome is its list's while the list is not all values: `app f`, `prim op`, `coll k`,
+  `chunked _ tl`), the list steps to its values or to an abort, inside `P`"; for `EvalO`, "for
+  every redex term whose outcome is `o`". The cases use **context lifting** (T3): a step of a
+  hole is a step of the whole, through every frame.
+- **T6b** by induction on the term over the 12-motive recursor: for `t` not a value, `ev` steps a
+  sub-term or contracts the redex; in the first case invert `Eval` on the stepped term (`cases`
+  on the indexed predicate; the spike's `bs_let_inv`) and rebuild the derivation with the step
+  added (`exp_let_val`); in the second, the redex's outcome is `EvalO`'s premise. This is the
+  largest proof of S5 (§12.4).
+- The run equation follows from `Steps` composing with `runC` (`steps_runC`) and the halting move
+  (`fin_halt`), as in the spike.
+
+**The context of a sub-derivation.** `Eval`'s rules for `bound`, `quiet` and `forcing` push and
+pop `ds`; the small-step has the corresponding frames in the term. The lifting lemma is therefore
+stated for evaluation contexts `E` (a `Ctx` type: one constructor per frame `ev` passes, about 25)
+with `ev … (plug E t) = frameOut E (ev … (dyn ⊕ E) (qt ∨ E) t)` for `t` not a value, where
+`frameOut` is `frame`, `tryOut`, `boundOut`, `quietOut` or `forcingOut` by frame. The spike proved
+the generic form (`FrameCtx`, `LCtx`, `steps_lift`) and two instances on the real evaluator (the
+`let_` and `bound` frames, §12.9).
+
+**Effects and substitution.** An effect outcome (`pub`, `store`, `alloc`, `setd`, `oalloc`, `hw`)
+carries a continuation whose hole is `var 0`, and `settle` substitutes at the root:
+`subst 0 x (plug E k)`. That equals `plug E (subst 0 x k)` only when `E`'s other parts are closed.
+So the equivalence holds for **closed configurations** (`WSCfg`: the term and every term in the
+heap closed), which every loaded program is, and which `step` preserves when the host's
+primitives return closed terms (`HostWF H`, §12.4 T8). The theorems carry `WSCfg` on the initial
+configuration and `HostWF H` as hypotheses (D33).
+
+### 12.4 Theorems
+
+Difficulty: **easy** (days, the spike's patterns apply), **medium** (a week), **hard** (more, or a
+new technique). Sizes are lines of Ansatz DSL, measured against the spike's density (§12.9).
+
+| # | Theorem | Statement | Strategy | Depends on | Difficulty, size |
+|---|---|---|---|---|---|
+| T0 | `run_mono`, `runC_mono`, `allowed_of_run` | (exist, S2/S3) | — | — | done |
+| T1 | **Determinism** | `step` is a function (free); `Eval c k ρ → Eval c k' ρ' → k = k' ∧ ρ = ρ'` | from T6 and T0, no induction of its own | T6 | easy, 40 |
+| T2 | **Values** `ev_val`, `ev_val_iff` | `isVal t ↔ ev … t = val` (every `H or w h dyn qt a q`) | 12-motive recursor, `simp_all` over `ev`'s arms (the spike's `ev_val` on the real block: 5.2 s) | — | easy, 80 |
+| T3 | **Context lifting** `ev_plug`, `steps_plug`; `lift-step`/`lift-star` of §4.3 | for `t` not a value, `ev (plug E t) = frameOut E (ev t)` under `E`'s `dyn`/`qt`; `Steps k (E[t]) (E[t'])` from `Steps k t t'` | a `Ctx` type and one lemma per frame (`cases` on `ev`, `simp [ev]`: the spike's `lift_let`, `lift_bound_next`, under 1 s each); lists through `LCtx` | T2 | medium, 450 |
+| T4 | **Frame substitution** | `WS`-closed frames commute with `subst 0 x` and with `settle` | induction on `Ctx`; `subst_id` (S1b) for the closed parts | T3, S1b's `subst_id` | easy, 150 |
+| T5 | **`noClaim` absorbing** | `frameOut E (noClaim w) = noClaim w` for every frame (`quiet` keeps the inner cause, D23); a run that meets it halts with it | per frame; T3 | T3 | easy, 60 |
+| T6a | **Big-step ⇒ run** | §12.3 | rule induction (§12.3) | T2–T5, T8's `WSCfg` | medium–hard, 900–1,200 (the spike: 24 rules in 170 lines; CljCore has about 85) |
+| T6b | **Run ⇒ big-step** | the expansion lemma, then induction on the budget | §12.3; inversion lemmas per rule (spike `bs_let_inv`) | T2, T3, T6a's lemmas | **hard**, 1,200–1,600: every arm of `ev` × its outcome kinds, the largest risk |
+| T6 | **Equivalence** | §12.3, and §5.1's existential form; `Allowed = AllowedB` | T6a + T6b + `steps_runC` | T6a, T6b | easy, 80 |
+| T7 | **Clocked evaluator** | `evalB` sound, complete, monotone in `n` | soundness by induction on `n` (spike `eval_sound`: 9 constructors in 110 lines, under 2 s); completeness by rule induction with `max` of fuels; monotonicity by induction on `n` | `Eval` | medium, 700–900 |
+| T8 | **Invariants**: `WSCfg` preserved | `HostWF H → WSCfg c → step c = some c' → WSCfg c'` | generic part: `ws_subst`, `ws_inst` (S1b), T3, `settle`'s arms; `HostWF H`: every primitive result closed on closed arguments, every heap read closed | S1b, T3 | generic medium, 400; `HostWF` per profile: **hard, large** (§12.5 S5.7) |
+| T9 | **Progress and the cause classification** | for `WSCfg c`: `move c = go c'`, or `isVal t ∧ move c = halt (val t)`, or `move c = halt (thrown x)` with `Throwable H x` (an `exn` on `throwAny`-false hosts), or `move c = halt (noClaim w)` with `w ≠ wrong` | `ev_wrong_free` (`WS 0 t → ev t ≠ wrong`, recursor), T2, `throwable_thrown` (by recursor over `ev`, with `primOut`, `throwOut`, `forcingOut`'s rethrow) | T2, T8 | medium, 350 |
+| T9' | **Totality** | `(∃ k ρ, Eval c k ρ) ∨ ∀ n, run H or n c = exhausted` | classical, from T6 | T6 | easy, 30 |
+| T10 | **Generic budgeted observation** (`runEnd`, `BSim`, `Obs`, `Agree` with refl/symm/trans, generic over a step function; λK's `lk/obs.clj:44-330`) | as λK | port; no CljCore dependency | — | medium, 400 |
+| T11 | **`ObsC`** | `claimOf` (§3.7) in the kernel: a `Claim` type, the normal form of `norm.cljc` over `Tm` and the heap, after `observe` (§10.5) | definitions, and `ObsC` reflexive/symmetric on runs | T10 | medium, 500 |
+| T12 | **S4b.5**: `HWF`, `FC`, monotone objects; the derived `Force` rules | as §10.9 | recursor over `ev`; the forcing frame's arms; derived rules from the constructors | T3, T6a | medium–hard, 500–700 |
+| T13 | **Theorem B**, stated; its evaluator part | §4.2's lock step for a relation `R` preserved by `subst`/`inst`/the frames, given `PrimRel H1 H2 R` | simulation by T3, T4 | T3, T4, T10 | hard, 800+; see S5.7 |
+
+**The progress theorem and the cause ledger.** `move` is total, so the content of progress is
+the classification of its halts (T9): no configuration of a loaded program is stuck without a
+cause, no `noClaim` is `wrong`, and a value halt is a value. With `Why` a closed inductive whose
+constructors the registry covers (checked by the module test against `why-ctors`, §11.1), every
+no claim the model makes is one of the registry's causes **by proof**. Two causes stay outside the
+proof and inside the test: `Why.named k` carries a keyword the prelude names, checked against the
+registry by the front end at translation (`tr-prim*`); and `Why.shape` is the total guard for
+argument shapes the front end never builds, whose absence would need an invariant of the front
+end's output (out of scope).
+
+### 12.5 Staging and scope cuts (D32)
+
+Each step merges only complete theorems (no `sorry`). Within a step, the cases go pure forms
+first (`lit`…`try_`, `def_`), then state (`setv`, `binding_`, `bound`, `quiet`, the effect
+outcomes), then laziness (`forcing`, `hw`, `oalloc`).
+
+| Step | Content | Early value | Size | Time |
+|---|---|---|---|---|
+| **S5.1** | `St`, `Slot`, `Res`; the relation (`Eval` … `EvalO`, about 85 rules); `evalB` with T7's soundness; the derived readable rules stated; **`evalB` against `run` on the model corpus** (a differential: the two must give the same result and move count on every probe and profile) | the rules exist for the renderer; the differential checks the rule set against `run` before any equivalence proof, so a mis-stated rule is found in a day, not in T6b | 1,000–1,300 | 1–1.5 weeks |
+| **S5.2** | T2, T3, T4, T5, T6a; T8's generic part (needs gap S5-G7 fixed, §12.9) | big-step ⇒ run for every program: every derivation is a run | 1,500–1,900 | 1.5–2 weeks |
+| **S5.3** | T6b, T6, T1, T9', T7's completeness and monotonicity | **the equivalence** (§5.1's theorem) and determinism | 1,700–2,200 | 2–2.5 weeks |
+| **S5.4** | T9: progress and the cause classification | the ledger complete by proof | 350 | 3–4 days |
+| **S5.5** | T12: S4b.5's invariants, the derived `Force` rules (replaces §10.11's S4b.5 row) | the laziness rules of §10.9 as theorems | 500–700 | 1 week |
+| **S5.6** | T10 (in Ansatz proper, Apache: generic, not derived from Clojure); T11 | the observation layer for M2 | 900 | 1 week |
+| **S5.7** (may move to M2) | `HostWF` for the five profiles; T13 stated, and its evaluator part for the fragment without heap objects | the closedness hypothesis discharged | 1,500–2,500 | 2–3 weeks |
+
+**Total**: S5.1–S5.4, the core of S5, 4,500–5,800 lines in 5–7 weeks; S5.5–S5.6 another
+1,400–1,600 in 2 weeks; S5.7 1,500–2,500 in 2–3 weeks: 7,500–9,900 lines and 9–12 weeks in all.
+The core alone is about 1.7 times §8's estimate for S5 (2,300–2,800 lines, plus 400–600 for
+S4b.5), the whole about three times: that row predates S4b, which doubled the `Tm` block and added
+the heap objects, and it did not count moves or the expansion direction at this scale. The
+spike's density is the basis (§12.9).
+
+**Scope cuts.**
+
+- **Fragments are a staging device, not a weaker theorem.** The rules share `primStep`, and a
+  primitive may answer any outcome (a walker call, a demand, an allocation), so a "pure fragment"
+  is not closed under evaluation unless the host is restricted too. S5 proves each theorem for the
+  whole block; the order of cases inside a step is what gives early progress.
+- **`ObsK` and `ObsC ⊆ ObsK` move to S6** (the Klara bridge): `ObsK`'s abstraction `abs_K` and the
+  congruence `R≈` are Klara-facing, and Q1–Q5 decide them.
+- **Theorem B** is stated in S5; its evaluator part is proved in S5.7 for configurations without
+  heap objects, and in full with S7's obligations. The forcing frame and object writes add a
+  simulation of heaps, which S7 needs anyway.
+- **`HostWF` per profile** (S5.7) is the largest single obligation: `prims.edn`'s term-level
+  primitives (about 200 definitions) must each return closed terms on closed arguments. The
+  results that come through CljM are data (`isData → WS 0`, one lemma over `ιM`); the term-level
+  ones need a lemma each. Until S5.7, the theorems take `HostWF H` as a hypothesis, and a cheap
+  test can check it on the corpus (every primitive result of a `bb cljcore` run closed).
+- **Not in S5**: coinductive big-step for divergence (§5.1); memo transparency (§10.9, optional);
+  the denotation (M2); output (D8).
+
+**Assumptions, not axioms** (D33).
+
+- A1–A6 (§10.8) are the interface for a memory model on top; CljCore's semantics is sequential.
+  S5 proves their **sequential shadows**: A1 → monotone objects (each object moves along §10.2's
+  diagram), A2 → `FC` (one `forcing` frame per `realizing` object), A4 → `failed` is terminal,
+  A6 → the forcing frame runs under the demand site's `ds` (T3). A3 has no sequential content. A5
+  is already a rule (`reduce` over an Iterate walks it under `quiet*`, D26), so no theorem rests
+  on it; memo transparency, if built, takes `Inert f` as a hypothesis.
+- `HostWF H` and `WSCfg c` are hypotheses (§12.3).
+- The resource-limit hypothesis (D14) belongs to statements about host runs, which S5 has none of.
+- The conformance of the `Host` instances to the real hosts stays a matter of the harness, not of
+  proof (§0).
+
+### 12.6 What the renderer needs (§5.2)
+
+The relation is written so that the renderer can read the figures off the kernel definitions:
+
+- **One constructor per rule**, named after the form and the case (`Eval.let_`, `Eval.letA`,
+  `EvalO.pub`); the name is the rule's label. Abort rules end in `A`/`B` (or carry a marker) so
+  the renderer can drop them under the exception convention.
+- **Fields in a fixed order**: the rule's metavariables (non-`Prop` fields), then the premises
+  (`Prop` fields): evaluation premises left to right, then side conditions, then the move equation
+  `hk`. The conclusion is the constructor's index tuple.
+- **Indices are syntax**: the conclusion names the form with its constructor (`Tm.let_ e b`), never
+  a variable with an equation; no `match`, `if` or `let` in an index. Evaluation premises have the
+  same shape.
+- **Side conditions** are `(= T (f …) v)` or `(= Bool (p …) true)` over named functions: printed
+  `f(…) = v` and `p(…)`. The shared contraction functions (`applyV`, `primStep` as δ, `pick`,
+  `findCatch`, `publish`, …) are printed once as definitions or tables, the host-dependent ones in
+  the table of host-dependent behaviour (§5.3).
+- **Names**: the constructors keep their binder names (Ansatz preserves them in the constructor
+  types, as the spike's goals show), so `e`, `b`, `v`, `σ'` are the rule's. `Tm` is de Bruijn: a
+  premise `subst 0 v b` prints as `b[v/x]`, with `x` invented by depth as λK's term data does.
+- **The state**: rules that only thread it use one variable `σ`; effect rules use named updates
+  (`σ.heap ↦ …`), never a re-built `St.mk` with seven fields.
+- **Derived rules**: theorems of the form `premises → Eval …` that the renderer is told to show,
+  labelled as derived (the readable application rules, the `Force` rules).
+
+**Version 1 of the generated document** ("Clojure Core Semantics", §5.3), once S5.1–S5.4 are in:
+
+- core syntax: `Tm` and the fragment boundary (§11.2), values, the state;
+- the big-step rules: special forms, application (derived readable rules), exceptions and
+  `finally`, vars and dynamic binding, atoms and volatiles, laziness (demands, forcing, chunking
+  through the producers' ports), under the exception convention, with their move costs;
+- the primitive layer by reference: per primitive its host column and whether it is CljM through
+  the embedding or a term-level definition, with the test status (§8);
+- the theorems, with their kernel names: equivalence with the executable small-step,
+  determinism, progress with the cause classification, the clocked evaluator's soundness,
+  completeness and monotonicity;
+- the table of host-dependent behaviour from the `Host` instances, the no-claim cause ledger
+  (§11.4), and the conformance numbers of the harness.
+
+Not in version 1: the denotational equations (M2), output (D8), the Klara bridge.
+
+### 12.7 Cost and install time (D34)
+
+- The spike: the tiny language with all its definitions and 33 theorems, about 1,000 lines,
+  checks in 20 s in a fresh JVM (72 forms, the compiled definitions included); on the real block,
+  `ev_val` (48 minor premises, `ev`'s 30 arms) takes 5–6 s and each lifting lemma under 1 s
+  (§12.9).
+- Extrapolated: S5's 7,500–9,900 lines cost **3–6 minutes** of elaboration and checking (the S1a
+  spike found the kernel at about 5 % of it).
+- So S5's metatheory goes into **separate resources** (`ansatz/clj_core/meta/*.edn`), installed by
+  `ansatz.clj-core.meta/install!`, never by `ansatz.clj-core.eval/install!`. The evaluator, the
+  harness and every model session keep today's install time (84–97 s, §11.4). `evalB` and the
+  relation are in the meta part too; the runner needs neither.
+- CI runs the metatheory as its own test job, parallel to the corpus gate (#521's per-profile
+  split); it is the one job that pays the S5 install. A checked-env cache (R2) would remove the
+  cost from repeated runs; it is not part of S5.
+- S5 changes `eval.edn` only where a lemma needs a definition split for rewriting (§12.8); no
+  semantic change, checked by the model corpus gate.
+
+### 12.8 Dependencies on the evaluator's representation
+
+The perf work on `perf/clj-core-eval` may change `eval.edn`, `prims.edn`, `prelude.edn` and
+`types.edn` internals, the heap representation included. S5 depends on them as follows:
+
+- **The heap.** `EvalO`'s effect rules use the functions `settle` uses (`heapSet`, the `Heap.obj`
+  and `Heap.cell` conses, `objGet`, `heapGet`, `cellWrites`); T8, T12 and the effect cases of T6
+  reason about them. S5.1 therefore names the heap operations (`heapAllocCell`, `heapAllocObj`,
+  `heapWriteObj`, `heapWriteCell`; `settle` uses them) and proves a small **heap algebra** (a read
+  after a write or an allocation, writes leaving other ids alone, allocation fresh above `a`). A
+  later change of representation re-proves only those lemmas.
+- **`ev`'s architecture.** The plan relies on the re-traversing `ev` with outcomes and frames
+  (§3.5): context lifting is a lemma per frame of `ev`. If the perf work replaced `ev` itself
+  (a CEK machine, a cached decomposition), the relation would stay and the equivalence would be
+  re-targeted at the new step function, or, better, the new step would be proved equal to `ev`'s
+  `move` and S5 would keep `move` as the specification. A faster driver (`run-move`, codegen) or
+  a faster primitive behind the same definition changes nothing for S5.
+- **Order.** S5.1 starts after the perf branch has landed, so that the heap algebra is written
+  once against the representation that stays.
+
+### 12.9 Feasibility spike
+
+**What was built** (module test `ansatz.clj-core-s5-spike-test`, resource
+`test/ansatz/clj_core_s5_spike.edn`, about 1,000 lines). A tiny language with CljCore's evaluator
+architecture: terms `lit var lam app let_ if_ prim throw_ try_` (`prim` with a `List` of
+arguments, so the term type is nested), a re-traversing one-step `ev` with outcomes
+`val next thrown noClaim`, `frame`, `settle`/`move`/`runC` with one move per reduction and one to
+observe the result, an allocation counter that β increments (as stamping does), a primitive that
+answers a value, a throw or a no claim (as `PrimRes` does), and `try` that catches. On it:
+
+- **The relation**: a mutual block `BS`/`BSL`/`BSO` of three indexed inductive predicates (17 + 4
+  + 3 rules, with abort rules and move equations), defined by `a/mutual` in about 1 s.
+- **The clocked evaluator** `eval`, structural on fuel, with `rfl` examples (`eval_ex`, and
+  `run_ex` for `runC`).
+- **eval ⇒ big-step**: `evalO_sound`, `evalL_sound`, `eval_sound` (induction on the fuel, `cases`
+  on the term, the evaluator's results case by case).
+- **big-step ⇒ run, move for move**: `bs_steps` by rule induction over the three predicates
+  (`apply at!S5.BS.rec` with three motives; 24 cases, about 170 lines), using context lifting
+  (`steps_lift` over a `NextCtx` frame; `FrameCtx` for aborts, `fin_frame`; list frames `LCtx`,
+  `lc_tail`, `fc_head`), then `steps_runC`, `fin_halt`, `bs_run`: `runC (k+1) c` gives the
+  derivation's result; and `eval_run`.
+- **Inversion and expansion**: `bs_let_inv` (`cases` on `BS a (let_ e b) k a2 r` eliminates the
+  other constructors and the value rule) and `exp_let_val` (one expansion step of T6b).
+
+All 33 theorems are kernel-checked with Lean's standard axioms only. The 72 forms take 20 s in a
+fresh JVM (-Xmx2g, a loaded shared machine), definitions with their compiled code included; the
+rule induction `bs_steps` alone took 6.5 s in a warm REPL, `eval_sound` under 2 s.
+
+**On the real evaluator** (resource `test/ansatz/clj_core_s5_real_probe.edn`, run with
+`CLJ_CORE_S5_PROBE=1`): `ev_val` over the whole 12-type mutual block (48 minor premises, `ev`'s 30
+arms through `simp_all`) in 5.2 s (REPL) and 6.2 s (test JVM); `lift_let` (the lifting lemma for
+`let_`), `lift_bound_next` (through `bound`, which extends `dyn`) and `ev_let_val` together in
+under 1 s. So proofs that
+unfold `ev` arm by arm are cheap; the cost of S5 is in the number of cases, not in `ev`'s size.
+
+**Not in the spike**: the expansion lemma for every redex (T6b), `eval`'s monotonicity and
+completeness (T7), effect outcomes with continuations (the spike has no `pub`/`store`, so T4 is
+untested), and `ds`.
+
+**What the spike changed in the plan.**
+
+- Move counts are **equation premises** (`hk : k = k1 + k2 + 1`), not arithmetic in the indices:
+  `0 + k + 1` and `k + 1` are not definitionally equal for a variable `k`, so with arithmetic in
+  the indices every use of a constructor would need a rewrite first; with equation premises
+  `omega` closes them (`exp_let_val`).
+- Motives are **named definitions** (`TFin`, `LFin`, `OFin`): `simp only [TFin]` clears the
+  recursor's beta-redexes (G7) and the cases stay short.
+- List positions go through one **list-frame predicate** (`LCtx`) for every parent, not a lemma per
+  parent and position.
+- The relation follows `ev`'s arms one to one (D28): each proof case is then a few lines.
+
+**Ansatz gaps and recipes found** (S5-G7 must be fixed before S5.2; the others have workarounds):
+
+| # | Finding | Status |
+|---|---|---|
+| S5-G1 | A structurally recursive call partially applied past its decreasing argument (`(S5.eval m)` passed as a function) is refused ("Recursive call has too few arguments"). Lean accepts it: its `replaceRecApps` needs only the recursive argument (`Elab/PreDefinition/Structural/BRecOn.lean`, v4.36.0) | **gap**: an Ansatz fix; workaround: eta-expand (`(fn [a t] (eval m a t))`) |
+| S5-G2 | `cases h` on an indexed predicate names the remaining fields in an order other than the constructor's (the equation premise came before an evaluation premise), so `(case [ctor names…])` binds the wrong names | **gap** (Lean keeps the field order); workaround: read the context once, or use `rename_i` |
+| S5-G3 | No `by` inside a term (`(And.intro (by (omega)) …)`) | **gap**, minor; workaround: `apply`/`constructor`, then the tactic on the goal |
+| S5-G4 | `simp_all` splits a `∀ qt : Bool` induction hypothesis into a conjunction (`Bool.forall_bool`) and then cannot use it | recipe: `simp_all [… -Bool.forall_bool]` (Lean's simp set has the same lemma) |
+| S5-G5 | A definition written with `List.append` unfolds to `++` (`HAppend.hAppend`); a hypothesis written with `List.append` does not match | recipe: `simp only [List.append_eq] at h`; write S5's statements with `++` |
+| S5-G6 | `unfold f at h` on a `Prop`-valued function defined by `match` did not expose the arm; `simp only [f] at h` did | to check against Lean's `unfold` (equation lemmas); recipe: `simp only` |
+| S5-G7 | `a/theorem` emits a form whose printed text exceeds 16 KB as a string read back at load time (`large-form-literal`, `src/ansatz/core.clj`), and the reader turns the symbol `@T.rec` (which `at!T.rec` stands for, G6) into `(clojure.core/deref T.rec)`: "Unknown constant: clojure.core/deref". Found when the spike's `bs_steps` (16.5 KB with a longer prefix) failed under `eval-forms!` | **gap, must be fixed before S5.2**: S5's rule inductions are larger than 16 KB. Fix in Ansatz: print `@`-symbols so they read back (or read the literal with G6's rewriting); workaround: one lemma per case |
+| G3, G7 | Mutual predicates: `induction` refuses them, as Lean does; `apply at!T.rec` with explicit motives leaves beta-redexes | known (§8); the workaround scales (three motives, 24 cases) |
+
+### 12.10 Decisions proposed for review
+
+| | Proposed decision | Section |
+|---|---|---|
+| D27 | The big-step judgment `⟨σ, t⟩ ⇓ₖ ⟨σ', r⟩` over a state `St` (the configuration without its term, plus the dynamic stack `ds` of `bound` frames and `quiet` marks), results without `exhausted`, `k` the moves of `run`; a mutual block `Eval`, `EvalL`, `EvalEs`, `EvalE`, `EvalOpt`, `EvalO` | §12.2 |
+| D28 | The rules follow `ev`'s arms one to one and contract a redex with `ev`'s own functions (`applyV`, `primStep` as δ, `throwOut`, `globOut`, `findCatch`, …); §10.9's `Force` rules and the readable application rules are derived rules | §12.2 |
+| D29 | Abort rules are in the mechanization; the renderer omits them under the exception convention | §12.2, §12.6 |
+| D30 | `evalB` is structural on fuel (the fuel bounds the derivation's height) and returns the move count; CakeML's clock-in-state is not taken | §12.2 |
+| D31 | The equivalence is exact: `Eval c k ρ ↔ runC (k+1) c` halts with `ρ` and `runC k c` is exhausted; §5.1's existential form is a corollary | §12.3 |
+| D32 | Staging S5.1–S5.7 (§12.5); `ObsK` and `ObsC ⊆ ObsK` move to S6; Theorem B's full evaluator part moves to S7 | §12.5 |
+| D33 | No axioms: `HostWF H`, `WSCfg c` and (for memo transparency) `Inert f` are hypotheses; A1–A6 enter as their sequential shadows | §12.5 |
+| D34 | S5's metatheory is a separately installed part (`ansatz.clj-core.meta`), with its own CI job | §12.7 |
+| D35 | S5 starts after the perf branch lands; S5.1 names the heap operations and proves the heap algebra once | §12.8 |
+
+**Questions for review.**
+
+- **Q23.** Exact move counts (D31) cost a few lines per rule and make the relation a cost
+  semantics; the alternative is §5.1's existential form only. Keep exact?
+- **Q24.** `ObsK` and `ObsC ⊆ ObsK` to S6 (D32)? They need Klara's abstraction, which Q1–Q5
+  decide.
+- **Q25.** `HostWF` per profile (S5.7): prove it for every term-level primitive (2–3 weeks), or
+  keep it a hypothesis checked by test until M2?
+- **Q26.** Theorem B in S5: statement plus the heap-free evaluator part (S5.7), or entirely in S7?
+- **Q27.** The generic observation library (T10) in Ansatz proper (Apache-2.0, generic, not derived
+  from Clojure) or in the EPL module? This plan proposes Ansatz proper, as §4.3 does.
