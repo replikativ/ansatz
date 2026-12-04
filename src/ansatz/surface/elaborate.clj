@@ -1646,6 +1646,62 @@
   (elab-term (cond-> est (= sexpr (:definition-body est)) (assoc :definition-body expanded))
              expanded))
 
+(defn- elab-map-literal
+  "A map literal {:k v …} at a malli [:map …] record type: the record's constructor applied
+   to its fields in declared order. The record type comes from the literal's position (the
+   definition's return type, a branch of it, or an enclosing record's field), as a numeral's
+   type does. Each value is elaborated in its field's position, so nested records nest.
+   A required field must be given. An optional field (an `Option`) that is absent or nil is
+   `none`; any other value is `some v`. A key the record does not declare is refused."
+  [est sexpr]
+  (let [expected (when (and (:definition-ret est) (= sexpr (:definition-body est)))
+                   (whnf-with-mvars est (zonk est (:definition-ret est))))
+        [th _] (when expected (e/get-app-fn-args expected))
+        tn (when (and th (e/const? th)) (name/->string (e/const-name th)))
+        sinfo (when tn (get @ingest/structure-registry tn))]
+    (when-not (:map? sinfo)
+      (elab-error! (str "A map literal is a malli [:map …] record, and its position gives no record type"
+                        (when tn (str " (the expected type is " tn ")")))
+                   {:form sexpr :expected (some-> expected e/->string)}))
+    (let [fields (:fields sinfo)
+          optional (:optional sinfo #{})
+          given (into {} (map (fn [[k v]] [(subs (str k) 1) v])) sexpr)
+          unknown (remove (set fields) (keys given))
+          mk-name (name/from-string (str tn ".mk"))
+          ^ansatz.kernel.ConstantInfo mk (env/lookup (elab-env est) mk-name)
+          field-types (loop [ty (.type mk) acc []]
+                        (if (e/forall? ty) (recur (e/forall-body ty) (conj acc (e/forall-type ty))) acc))]
+      (when (seq unknown)
+        (elab-error! (str "A map literal names keys its record does not declare: "
+                          (pr-str (mapv keyword unknown)))
+                     {:form sexpr :record tn :fields fields}))
+      (reduce
+       (fn [acc [f T]]
+         (let [v (get given f)
+               opt? (contains? optional f)
+               elab-at (fn [form ty] (elab-term (assoc est :definition-body form :definition-ret ty) form))]
+           (e/app acc
+                  (cond
+                    (and opt? (nil? v))
+                    (e/app (e/const' (name/from-string "Option.none") [lvl/zero])
+                           (first (e/get-app-args T)))
+                    ;; a value that is already an Option (an optional key read from the
+                    ;; input) passes through: absent in, absent out
+                    opt?
+                    (let [elt (first (e/get-app-args T))
+                          direct (try (let [x (elab-at v T)]
+                                        (when (unify! est (infer-with-mvars est x) T) x))
+                                      (catch Exception _ nil))]
+                      (or direct
+                          (e/app* (e/const' (name/from-string "Option.some") [lvl/zero])
+                                  elt (elab-at v elt))))
+                    (not (contains? given f))
+                    (elab-error! (str "A map literal leaves out the required key " (keyword f))
+                                 {:form sexpr :record tn})
+                    :else (elab-at v T)))))
+       (e/const' mk-name [])
+       (map vector fields field-types)))))
+
 (defn- elab-term
   "Recursively elaborate an s-expression into a Ansatz Expr."
   [est sexpr]
@@ -1657,6 +1713,7 @@
     ;; an already-elaborated kernel Expr passes through — term elaborators (elab_rules)
     ;; splice Exprs into surface forms they hand back to elab (quotation with term holes)
       (instance? ansatz.kernel.Expr sexpr) sexpr
+      (map? sexpr) (elab-map-literal est sexpr)
       ;; A numeral in definition position takes the declared type, as Lean elaborates `0`
       ;; against its expected type (OfNat): a match alternative or body `0` of an Int function.
       (integer? sexpr)
@@ -2230,7 +2287,8 @@
                 ((requiring-resolve 'ansatz.malli/schema->type-expr) (second sexpr))
           ;; (:field struct) → structure projection
                 (keyword? head)
-                (let [field-name (name head)
+                (let [;; the full key, namespace kept: malli records name fields :ns/k
+                      field-name (subs (str head) 1)
                       default? (= 3 (count sexpr))
                       struct-expr (elab-term est (second sexpr))
                       struct-type (whnf-with-mvars est (infer-with-mvars est struct-expr))
@@ -2241,6 +2299,12 @@
                       fidx (when sinfo (first (keep-indexed (fn [i f] (when (= f field-name) i))
                                                             (:fields sinfo))))]
                   (cond
+                    ;; an optional malli key is an Option field: the default is what an
+                    ;; absent key reads as
+                    (and fidx default? (contains? (:optional sinfo) field-name))
+                    (elab-term est (list 'Option.getD
+                                         (e/proj (name/from-string tn) fidx struct-expr)
+                                         (nth sexpr 2)))
                     ;; a structure field is always present: a default is unreachable
                     fidx (e/proj (name/from-string tn) fidx struct-expr)
                     (and default? (clj-surface? est))

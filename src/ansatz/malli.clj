@@ -54,27 +54,51 @@
 (defn- kprod [a b] (e/app* (e/const' (nm "Prod") [lvl/zero lvl/zero]) a b))
 (declare schema->type-expr)
 
-(defn- map-entry-schema
-  "The value schema of a [:map …] entry, which is [k T] or [k props T]."
+(defn- map-entry-optional?
+  "Whether a [:map …] entry [k props T] declares {:optional true}."
   [entry]
-  (if (= 3 (count entry)) (nth entry 2) (nth entry 1)))
+  (and (= 3 (count entry)) (true? (:optional (nth entry 1)))))
+
+(defn- map-entry-schema
+  "The value schema of a [:map …] entry, which is [k T] or [k props T]. An {:optional true}
+   entry's value schema is [:maybe T]: the key may be absent, and an absent key reads as nil,
+   which is `none`. The record field is therefore an `Option T`."
+  [entry]
+  (let [t (if (= 3 (count entry)) (nth entry 2) (nth entry 1))]
+    (if (map-entry-optional? entry) [:maybe t] t)))
+
+(defn- field-name
+  "A [:map …] key as a field name: the keyword without its colon, namespace kept, so
+   :acme.code/system and :acme.code/code stay distinct and compile back to themselves."
+  [k]
+  (subs (str k) 1))
 
 (defn- record-entries
-  "[:map …] entries as `ensure-record!` wants them: [[field-name field-type-Expr] …].
+  "[:map …] entries as `ensure-record!` wants them: [[field-name field-type-Expr optional?] …].
 
    One definition: the type layer synthesizes the record from this, and the differential
    codec names its constructor from this, so the two cannot disagree about field order."
   [more]
-  (mapv (fn [entry] [(name (first entry)) (schema->type-expr (map-entry-schema entry))]) more))
+  (mapv (fn [entry] [(field-name (first entry))
+                     (schema->type-expr (map-entry-schema entry))
+                     (map-entry-optional? entry)])
+        more))
+
+(defn- kernel-field-name
+  "A field name usable as a kernel name component: a namespaced or dotted key
+   (acme.code/system) would otherwise split into a hierarchical name."
+  [f]
+  (str/replace f #"[^A-Za-z0-9_']" "_"))
 
 (defn- record-type-name
   "Deterministic structure name for [:map …] entries [[field-name type-Expr] …]: field
    names for readability + a short hash of the field types for collision safety, so the
    same schema always names the same kernel type (idempotent synthesis)."
   [entries]
-  (str "MalliRec_" (str/join "_" (map first entries))
-       "_" (format "%x" (bit-and (hash (mapv (fn [[f t]] [f (e/->string t)]) entries))
-                                 0xffffff))))
+  (str "MalliRec_" (str/join "_" (map (comp kernel-field-name first) (take 4 entries)))
+       (when (< 4 (count entries)) (str "_and" (- (count entries) 4)))
+       "_" (format "%x" (bit-and (hash (mapv (fn [[f t opt?]] [f (e/->string t) opt?]) entries))
+                                 0xffffffff))))
 
 (defn ensure-record!
   "Synthesize (idempotently) a named single-constructor structure for [:map …] entries
@@ -88,11 +112,11 @@
         kname (nm tname)
         env0 ((requiring-resolve 'ansatz.core/env))]
     (when-not (env/lookup env0 kname)
-      (let [flat (vec (mapcat (fn [[f t]] [(symbol f) t]) entries))
+      (let [flat (vec (mapcat (fn [[f t]] [(symbol (kernel-field-name f)) t]) entries))
             env1 (inductive/define-inductive env0 tname [] [['mk flat]])
             ind (kconst tname)
             env2 (reduce (fn [acc-env [idx [f _]]]
-                           (let [proj-name (nm (str tname "." f))
+                           (let [proj-name (nm (str tname "." (kernel-field-name f)))
                                  pv (e/lam "self" ind (e/proj kname idx (e/bvar 0)) :default)
                                  pt (tc/infer-type (tc/mk-tc-state acc-env) pv)]
                              ;; a structure projection: reducible (Lean mkProjections)
@@ -102,8 +126,12 @@
                          env1 (map-indexed vector entries))]
         (reset! (deref (requiring-resolve 'ansatz.core/ansatz-env)) env2)
         (swap! (deref (requiring-resolve 'ansatz.core/structure-registry))
-               assoc tname {:fields (mapv first entries) :map? true})))
+               assoc tname {:fields (mapv first entries)
+                            :optional (into #{} (keep (fn [[f _ opt?]] (when opt? f))) entries)
+                            :map? true})))
     (kconst tname)))
+
+(declare ensure-carrier!)
 
 (defn ensure-opaque!
   "Idempotently install the OPAQUE carrier into the global env: `Opaque : Type` — an abstract type
@@ -116,13 +144,89 @@
    `Opaque` const Expr. (For wholesale dynamic EDN with conformance + dynamic ops, the separate Value lane
    `ansatz.surface.schema/schema->value-type` is the other pole.)"
   []
+  (ensure-carrier! "Opaque"))
+
+(defn ensure-carrier!
+  "Idempotently install a named opaque carrier `tname : Type` with `instDecidableEq<tname>`.
+   `Opaque` is the catch-all; the named carriers (`Decimal`, `LocalDate`, `Instant`, …) are the
+   same construction kept apart, so a date and a decimal are different kernel types even though
+   neither has kernel operations. Their runtime values are the JVM objects the schema validates;
+   operations on them enter as `a/foreign` axioms. Returns the carrier's const Expr."
+  [tname]
   (let [env0 ((requiring-resolve 'ansatz.core/env))]
-    (when-not (env/lookup env0 (nm "Opaque"))
-      (let [env1 (env/add-constant env0 (env/mk-axiom (nm "Opaque") [] (e/sort' u1)))
-            env2 (env/add-constant env1 (env/mk-axiom (nm "instDecidableEqOpaque") []
-                                                      (e/app (e/const' (nm "DecidableEq") [u1]) (kconst "Opaque"))))]
+    (when-not (env/lookup env0 (nm tname))
+      (let [env1 (env/add-constant env0 (env/mk-axiom (nm tname) [] (e/sort' u1)))
+            env2 (env/add-constant env1 (env/mk-axiom (nm (str "instDecidableEq" tname)) []
+                                                      (e/app (e/const' (nm "DecidableEq") [u1]) (kconst tname))))]
         (reset! (deref (requiring-resolve 'ansatz.core/ansatz-env)) env2))))
-  (kconst "Opaque"))
+  (kconst tname))
+
+(def carrier-schemas
+  "Scalar schemas with a JVM value the kernel does not model, mapped to their named carrier."
+  {:decimal "Decimal" 'decimal? "Decimal"
+   'number? "Number" :number "Number"
+   :time/local-date "LocalDate"
+   :time/local-date-time "LocalDateTime"
+   :time/local-time "LocalTime"
+   :time/offset-date-time "OffsetDateTime"
+   :time/offset-time "OffsetTime"
+   :time/zoned-date-time "ZonedDateTime"
+   :time/instant "Instant"
+   :time/duration "Duration"
+   :time/zone-id "ZoneId"
+   'inst? "Inst"
+   'uri? "URI" :uri "URI"})
+
+(declare inline-schema)
+
+(def ^:private reference-types #{:ref :schema ::m/schema})
+
+(defn inline-schema
+  "A malli Schema object as a self-contained form: references into a registry (the schema's
+   own or a local [:schema {:registry …}]) are replaced by what they name, and registry
+   properties are dropped, so the form means the same thing without the registry that built
+   it. `m/form` alone would keep the reference keywords, which name nothing once the registry
+   is gone.
+
+   A recursive reference — one met again while inlining itself — becomes :any (the Opaque
+   carrier): a structurally recursive record would need a recursive inductive, which the
+   record synthesis does not build."
+  ([schema] (inline-schema schema #{}))
+  ([schema in-progress]
+   (let [t (m/type schema)
+         props (dissoc (m/properties schema) :registry)
+         with-props (fn [tag children]
+                      (into (if (seq props) [tag props] [tag]) children))]
+     (cond
+       (reference-types t)
+       (let [f (m/form schema)
+             ;; [:ref ::node] and the registry reference ::node name the same schema
+             k (if (and (vector? f) (= :ref (first f))) (second f) f)]
+         (if (in-progress k)
+           :any
+           (inline-schema (m/deref schema) (conj in-progress k))))
+
+       (= :map t)
+       (with-props :map (map (fn [[k p v]]
+                               (if (seq p)
+                                 [k p (inline-schema v in-progress)]
+                                 [k (inline-schema v in-progress)]))
+                             (m/children schema)))
+
+       ;; a schema whose children are schemas: rebuild with inlined children
+       (some m/schema? (m/children schema))
+       (with-props t (map #(if (m/schema? %) (inline-schema % in-progress) %)
+                          (m/children schema)))
+
+       :else (m/form schema)))))
+
+(defn- primitive-tag-type
+  "The type of a primitive-tagged union [:or {:fhir/primitive p} …], as parley types it."
+  [p]
+  (case p
+    "dateTime" (ensure-carrier! "LocalDateTime")
+    "instant" (ensure-carrier! "Inst")
+    nil))
 
 (defn- enum-members
   "An [:enum …] form's members, with a leading property map dropped."
@@ -259,8 +363,10 @@
    surface honestly at elaboration if the env lacks them; unsupported schema SHAPES throw
    here with the offending form."
   [schema]
-  (let [f (if (m/schema? schema) (m/form schema) schema)]
+  (let [f (if (m/schema? schema) (inline-schema schema) schema)]
     (cond
+      (contains? carrier-schemas f) (ensure-carrier! (carrier-schemas f))
+
       (keyword? f)
       (case f
         ;; a Clojure int is a long, negative values included: Int. `:nat-int` (and an
@@ -280,7 +386,10 @@
         (ensure-opaque!)
         (if-let [r (deref-registry f)]
           (schema->type-expr r)
-          (throw (ex-info (str "ansatz.malli: unsupported scalar schema " f) {:form f}))))
+          ;; a keyword malli itself resolves (a registry entry such as :acme/Location)
+          (if-let [s (try (m/schema f) (catch Exception _ nil))]
+            (schema->type-expr s)
+            (throw (ex-info (str "ansatz.malli: unsupported scalar schema " f) {:form f})))))
 
       (symbol? f)
       (case f
@@ -299,7 +408,11 @@
           (:sequential :vector) (klist (schema->type-expr (first more)))
           ;; a `:set` is a List with a declared no-duplicates invariant → the Nodup refinement carrier,
           ;; which licenses certified DISTINCT-removal downstream.
-          :set (ksubtype-nodup (schema->type-expr (first more)))
+          ;; The bundled Init tier has no List.Nodup (it is Mathlib/Batteries), so there a set
+          ;; is a plain List: the elements still type, only the no-duplicates proof is lost.
+          :set (if (env/lookup ((requiring-resolve 'ansatz.core/env)) (nm "List.Nodup"))
+                 (ksubtype-nodup (schema->type-expr (first more)))
+                 (klist (schema->type-expr (first more))))
           :maybe (koption (schema->type-expr (first more)))
           ;; regex-sequence element schemas: :* / :+ collect into a List (the :+ non-empty
           ;; invariant is not carried), :? is an Option — the natural type of a variadic tail.
@@ -345,10 +458,26 @@
                         :else        (ensure-opaque!)))
           :ref (if-let [r (deref-registry f)]
                  (schema->type-expr r)
-                 (throw (ex-info "ansatz.malli: unregistered [:ref …]" {:form f})))
-          (if-let [r (deref-registry f)]
-            (schema->type-expr r)
-            (throw (ex-info (str "ansatz.malli: unsupported schema " tag) {:form f})))))
+                 (if-let [s (try (m/schema f) (catch Exception _ nil))]
+                   (schema->type-expr s)
+                   (throw (ex-info "ansatz.malli: unregistered [:ref …]" {:form f}))))
+          ;; [:schema {:registry …} :k] — a local registry: let malli resolve it, then inline
+          :schema (schema->type-expr (m/schema f))
+          ;; [:or …]: a FHIR primitive types as parley types it, and branches that all
+          ;; translate to one type are that type. A union of different types has no kernel
+          ;; sum to map to (the runtime value carries no tag to dispatch on), so it throws.
+          :or (or (primitive-tag-type (:fhir/primitive props))
+                  (let [ts (map schema->type-expr more)]
+                    (if (apply = (map e/->string ts))
+                      (first ts)
+                      (throw (ex-info "ansatz.malli: [:or …] of different types has no kernel sum"
+                                      {:form f})))))
+          (cond
+            (deref-registry f) (schema->type-expr (deref-registry f))
+            ;; a scalar written with properties, e.g. [:decimal {:doc/kind "num"}] or
+            ;; [:nil {…}]: the properties annotate, the tag is the type
+            (and (empty? more) (or (keyword? tag) (symbol? tag))) (schema->type-expr tag)
+            :else (throw (ex-info (str "ansatz.malli: unsupported schema " tag) {:form f})))))
 
       :else (throw (ex-info "ansatz.malli: unsupported schema form" {:form f})))))
 
@@ -360,7 +489,7 @@
    Marker forms are pure data (embeddable in macroexpansion); the elaborator translates
    them via schema->type-expr."
   [schema]
-  (let [f (if (m/schema? schema) (m/form schema) schema)]
+  (let [f (if (m/schema? schema) (inline-schema schema) schema)]
     (when (and (vector? f) (= :=> (first f)) (vector? (second f)) (= :cat (first (second f))))
       {:param-types (mapv marker (rest (second f)))
        :ret-type (marker (nth f 2))})))
@@ -443,8 +572,12 @@
           ;; [:map [:k T] …] rides the synthesized record; a FIELDLESS map is the Opaque
           ;; carrier, which has no values to generate.
           :map (if (seq more)
+                 ;; an optional entry stays optional, so generated inputs include absent keys
                  (into [:map] (map (fn [entry]
-                                     [(first entry) (gen-schema (map-entry-schema entry))]))
+                                     (if (map-entry-optional? entry)
+                                       [(first entry) {:optional true}
+                                        (gen-schema (second (map-entry-schema entry)))]
+                                       [(first entry) (gen-schema (map-entry-schema entry))])))
                        more)
                  (throw (ex-info "differential lane: a fieldless [:map] carries as Opaque"
                                  {:form f})))
@@ -646,11 +779,14 @@
       (decode-val whnf (child) (nth as 1))
       ;; <MalliRec_…>.mk applied to its fields, in the schema's declared order
       (and hname (str/ends-with? hname ".mk") (vector? f) (= :map (first f)))
+      ;; an optional entry decoded as `none` is an ABSENT key, which is what the runtime
+      ;; record omits and what the [:map] schema validates
       (let [entries (unprop (rest f))]
-        (into {} (map-indexed (fn [i entry]
-                                [(first entry)
-                                 (decode-val whnf (map-entry-schema entry) (nth as i))])
-                              entries)))
+        (into {} (keep-indexed (fn [i entry]
+                                 (let [v (decode-val whnf (map-entry-schema entry) (nth as i))]
+                                   (when-not (and (nil? v) (map-entry-optional? entry))
+                                     [(first entry) v])))
+                               entries)))
       :else (undecodable x))))
 
 (declare check-verified-schema)
@@ -680,7 +816,7 @@
 (defn- check-verified-schema
   "The malli lane of `check-verified!`."
   [schema ns-sym fn-sym runs]
-  (let [f (if (m/schema? schema) (m/form schema) schema)
+  (let [f (if (m/schema? schema) (inline-schema schema) schema)
         ;; the DECLARED argument schemas type the kernel term; the clamped ones only
         ;; bound generation. They are not interchangeable: [:int {:min 0 :max 25}]
         ;; elaborates to a Subtype, while the function's signature was built from :int.

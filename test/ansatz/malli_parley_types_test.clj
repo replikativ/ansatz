@@ -1,0 +1,203 @@
+(ns ansatz.malli-parley-types-test
+  "Malli shapes beyond plain maps of scalars:
+   optional keys, namespaced keys, scalars written with properties, JVM date/decimal values,
+   local registries, recursive references and primitive-tagged unions."
+  (:require [clojure.test :refer [deftest testing is]]
+            [malli.core :as m]
+            [malli.registry :as mr]
+            [malli.experimental.time :as met]
+            [ansatz.core :as a]
+            [ansatz.malli :as am]
+            [ansatz.kernel.env :as env]
+            [ansatz.kernel.expr :as e]
+            [ansatz.kernel.name :as name])
+  (:import [java.time LocalDate OffsetDateTime ZoneOffset]))
+
+(defonce ^:private booted (delay (binding [a/*verbose* false] (a/load-init!))))
+
+(def ^:private time-registry
+  "The default schemas plus the java.time schemas and a :decimal (as the malli-decimal
+   library registers it), a registry of the kind real schemas are built with."
+  (mr/composite-registry (m/default-schemas) (met/schemas)
+                         {:decimal (m/-simple-schema {:type :decimal :pred decimal?})}))
+
+(defn- ->s [s] (e/->string (am/schema->type-expr s)))
+
+(defn- head [s]
+  (let [[h _] (e/get-app-fn-args (am/schema->type-expr s))]
+    (when (e/const? h) (name/->string (e/const-name h)))))
+
+(defn- define! [sym form]
+  (binding [a/*verbose* false
+            *ns* (find-ns 'ansatz.malli-parley-types-test)]
+    (when-not (env/lookup (a/env) (name/from-string (str sym)))
+      (eval form)))
+  @(ns-resolve 'ansatz.malli-parley-types-test sym))
+
+(defn- field-types
+  "The kernel types of a synthesized record's fields, in declared order."
+  [record-schema]
+  (let [t (am/schema->type-expr record-schema)
+        mk (env/lookup (a/env) (name/from-string (str (e/->string t) ".mk")))]
+    (loop [ty (.type mk) acc []]
+      (if (e/forall? ty)
+        (recur (e/forall-body ty) (conj acc (e/->string (e/forall-type ty))))
+        acc))))
+
+(deftest test-optional-keys-are-option-fields
+  @booted
+  (testing "{:optional true} makes the field Option T; a required field stays T"
+    (is (= ["String" "(Option.{0} String)"]
+           (field-types [:map [:code :string] [:display {:optional true} :string]]))))
+  (testing "an optional and a required entry of the same type are different records"
+    (is (not= (->s [:map [:k :string]]) (->s [:map [:k {:optional true} :string]]))))
+  (testing "entry properties other than :optional annotate only"
+    (is (= ["Int" "(Option.{0} String)"]
+           (field-types [:map [:Id {:doc/offset 1} [:int {:doc/kind "id"}]]
+                         [:Name {:doc/offset 2 :optional true} [:string {:doc/kind "text"}]]])))))
+
+(m/=> mpt-display [:=> [:cat [:map [:code :string] [:display {:optional true} :string]]] :string])
+(m/=> mpt-has-display [:=> [:cat [:map [:code :string] [:display {:optional true} :string]]] :boolean])
+(m/=> mpt-coding [:=> [:cat :string]
+                  [:map [:code :string] [:display {:optional true} :string]]])
+
+(deftest test-optional-keys-at-runtime
+  @booted
+  (testing "(:k m default) on an optional key is the default when the key is absent"
+    (let [f (define! 'mpt-display '(ansatz.core/defn mpt-display [c] (:display c (:code c))))]
+      (is (= "Widget" (f {:code "c-718" :display "Widget"})))
+      (is (= "c-718" (f {:code "c-718"})) "absent key reads as none")))
+  (testing "if-some over an optional key"
+    (let [f (define! 'mpt-has-display
+              '(ansatz.core/defn mpt-has-display [c] (if-some [d (:display c)] true false)))]
+      (is (true? (f {:code "x" :display "y"})))
+      (is (false? (f {:code "x"})))))
+  (testing "a built record omits an optional key whose value is none"
+    (let [f (define! 'mpt-coding
+              '(ansatz.core/defn mpt-coding [code] {:code code :display nil}))]
+      (is (= {:code "abc"} (f "abc")))
+      (is (m/validate [:map [:code :string] [:display {:optional true} :string]] (f "abc"))
+          "the result validates against the declared schema")))
+  (testing "the differential lane generates absent keys and agrees with the kernel"
+    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-display :runs 20))))
+    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-has-display :runs 20))))))
+
+(m/=> mpt-system [:=> [:cat [:map [:acme.code/code :string]
+                              [:acme.code/system {:optional true} :string]
+                              [:acme.element/type :string]]]
+                  :string])
+
+(deftest test-namespaced-keys
+  @booted
+  (testing "namespaced keys keep their namespace: two fields named `type` stay distinct"
+    (is (= ["String" "String"]
+           (field-types [:map [:acme.element/type :string] [:acme.code/type :string]]))))
+  (testing "keyword access with a namespaced key reads the right field at runtime"
+    (let [f (define! 'mpt-system
+              '(ansatz.core/defn mpt-system [c] (:acme.code/system c (:acme.element/type c))))]
+      (is (= "http://example.org/codes" (f {:acme.code/code "1" :acme.code/system "http://example.org/codes"
+                                    :acme.element/type "Code"})))
+      (is (= "Code" (f {:acme.code/code "1" :acme.element/type "Code"}))))))
+
+(deftest test-jvm-value-carriers
+  @booted
+  (testing "date, time and decimal schemas get their own carrier types"
+    (is (= "Decimal" (->s :decimal)))
+    (is (= "Decimal" (->s [:decimal {:doc/kind "num"}])) "a scalar with properties")
+    (is (= "Number" (->s 'number?)))
+    (is (= "LocalDate" (->s [:time/local-date {:doc/kind "date"}])))
+    (is (= "LocalDateTime" (->s [:time/local-date-time {:time/format "yyyyMMddHHmm"}])))
+    (is (= "OffsetDateTime" (->s :time/offset-date-time)))
+    (is (= "LocalTime" (->s :time/local-time)))
+    (is (= "Inst" (->s 'inst?)))
+    (is (= "URI" (->s 'uri?))))
+  (testing "carriers are distinct types, so a date cannot stand where a decimal is expected"
+    (is (not= (->s :decimal) (->s :time/local-date))))
+  (testing "scalars written with properties translate like the bare tag"
+    (is (= "Unit" (->s [:nil {:doc/kind "null"}])))
+    (is (= "Opaque" (->s [:any {:doc/kind "any"}])))
+    (is (= "Opaque" (->s [:uuid {:x 1}])))
+    (is (= "Bool" (->s [:boolean {:x 1}])))))
+
+(m/=> mpt-observed (m/schema [:=> [:cat [:map [:value :decimal]
+                                            [:date {:optional true} :time/local-date]
+                                            [:at :time/offset-date-time]]]
+                                [:map [:value :decimal] [:date {:optional true} :time/local-date]]]
+                               {:registry time-registry}))
+
+(deftest test-carriers-pass-through-at-runtime
+  @booted
+  (testing "a mapping carries JVM date and decimal values through unchanged"
+    (let [f (define! 'mpt-observed
+              '(ansatz.core/defn mpt-observed [o] {:value (:value o) :date (:date o)}))
+          at (OffsetDateTime/of 2026 12 4 10 0 0 0 ZoneOffset/UTC)]
+      (is (= {:value 12.5M :date (LocalDate/of 2026 12 4)}
+             (f {:value 12.5M :date (LocalDate/of 2026 12 4) :at at})))
+      (is (= {:value 1M} (f {:value 1M :at at})) "an absent optional date stays absent"))))
+
+(deftest test-registries-and-references
+  @booted
+  (testing "a Schema object built with a registry is inlined, so its references resolve"
+    (let [s (m/schema [:schema {:registry {::code [:map [:code :string]]}}
+                       [:map [:coding [:vector {:min 1} ::code]]]])]
+      (is (re-find #"List.*MalliRec_code" (first (field-types s))))))
+  (testing "a schema using registry-only types (:time/*) translates from its Schema object"
+    (let [s (m/schema [:map [:start :time/local-date] [:end {:optional true} :time/local-date]]
+                      {:registry time-registry})]
+      (is (= ["LocalDate" "(Option.{0} LocalDate)"] (field-types s)))))
+  (testing "a recursive reference carries as Opaque at the point of recursion"
+    (let [s (m/schema [:schema {:registry {::node [:map [:id :string]
+                                                   [:parent {:optional true} [:ref ::node]]]}}
+                       ::node])]
+      (is (= ["String" "(Option.{0} Opaque)"] (field-types s)))))
+  (testing ":closed and other map properties do not change the record"
+    (is (= (->s [:map [:a :string]]) (->s [:map {:closed true :doc/kind :record} [:a :string]])))))
+
+(deftest test-unions
+  @booted
+  (testing "a FHIR primitive union types as parley types it"
+    (is (= "LocalDateTime" (->s [:or {:fhir/primitive "dateTime"} :string :time/local-date-time])))
+    (is (= "Inst" (->s [:or {:fhir/primitive "instant"} :string 'inst?]))))
+  (testing "a union whose branches are one type is that type"
+    (is (= "String" (->s [:or :string [:string {:doc/table "t1"}] [:enum "a" "b"]]))))
+  (testing "a union of different types still throws"
+    (is (thrown? Exception (->s [:or :int :string])))))
+
+(deftest test-collections-with-bounds
+  @booted
+  (is (re-find #"List.*String" (->s [:vector {:min 1} :string])))
+  (is (re-find #"List.*String" (->s [:sequential {:min 1} :string])))
+  (testing "a set is a Nodup refinement where List.Nodup exists, else a plain List"
+    (is (re-find (if (env/lookup (a/env) (name/from-string "List.Nodup")) #"Nodup" #"^\(List.*String\)$")
+                 (->s [:set {:min 1} :string])))))
+
+(def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
+(def ^:private Reading [:map [:status :string] [:code Code]
+                            [:note {:optional true} :string]])
+
+(m/=> mpt-reading [:=> [:cat [:map [:test-code :string] [:final :boolean]
+                                  [:comment {:optional true} :string]]]
+                       Reading])
+(m/=> mpt-bad-key [:=> [:cat :string] Code])
+(m/=> mpt-missing [:=> [:cat :string] Code])
+
+(deftest test-building-records
+  @booted
+  (testing "nested map literals build nested records; branches of an if each build one"
+    (let [f (define! 'mpt-reading
+              '(ansatz.core/defn mpt-reading [r]
+                 {:status (if (:final r) "final" "preliminary")
+                  :code {:system "http://example.org/codes" :code (:test-code r)}
+                  :note (:comment r)}))]
+      (is (= {:status "final" :code {:system "http://example.org/codes" :code "c-718"}}
+             (f {:test-code "c-718" :final true})))
+      (is (= {:status "preliminary" :code {:system "http://example.org/codes" :code "1"} :note "late"}
+             (f {:test-code "1" :final false :comment "late"})))
+      (is (m/validate Reading (f {:test-code "1" :final false})))
+      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-reading :runs 20))))))
+  (testing "a key the record does not declare is refused"
+    (is (thrown? Exception
+                 (define! 'mpt-bad-key '(ansatz.core/defn mpt-bad-key [c] {:code c :display c})))))
+  (testing "a missing required key is refused"
+    (is (thrown? Exception
+                 (define! 'mpt-missing '(ansatz.core/defn mpt-missing [c] {:system c}))))))
