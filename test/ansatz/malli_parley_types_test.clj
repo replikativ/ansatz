@@ -201,3 +201,17 @@
   (testing "a missing required key is refused"
     (is (thrown? Exception
                  (define! 'mpt-missing '(ansatz.core/defn mpt-missing [c] {:system c}))))))
+
+(def ^:private Items [:map [:items [:sequential {:min 1} [:map [:a :string] [:b {:optional true} :string]]]]])
+
+(m/=> mpt-items [:=> [:cat [:map [:x :string] [:y {:optional true} :string]]] Items])
+
+(deftest test-list-of-record-literals
+  @booted
+  (testing "a vector literal at a list-of-records type builds each element as a record"
+    (let [f (define! 'mpt-items
+              '(ansatz.core/defn mpt-items [r] {:items [{:a "const"} {:a (:x r) :b (:y r)}]}))]
+      (is (= {:items [{:a "const"} {:a "X"}]} (f {:x "X"})))
+      (is (= {:items [{:a "const"} {:a "X" :b "Y"}]} (f {:x "X" :y "Y"})))
+      (is (m/validate Items (f {:x "X"})))
+      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-items :runs 20)))))))

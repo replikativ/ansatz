@@ -2382,20 +2382,33 @@
             ;; before it enters the local context, which every later unification zonks.
             ;; Without a known element type the nested conses stay (an untyped let tree
             ;; would carry unsolved numerals through every unification).
-            ret (when (and (= sexpr (:definition-body est))
-                           (>= (count sexpr) list-literal/split-threshold))
+            ;; At a declared `List T` (any size) each element is elaborated in a position of
+            ;; type T, as a definition body is, so an element that needs its type from its
+            ;; position (a map literal building a malli record) gets it.
+            ret (when (= sexpr (:definition-body est))
                   (some->> (:definition-ret est) (zonk est)))
             list-ty (when (and ret (not (.hasMVar ^Expr ret))
                                (let [[h as] (e/get-app-fn-args ret)]
                                  (and (e/const? h) (= "List" (name/->string (e/const-name h)))
                                       (= 1 (count as)))))
-                      ret)]
-        (elab-term est (if list-ty
-                         (let [elem-ty (first (e/get-app-args list-ty))]
-                           (list-literal/literal sexpr nil
-                                                 (fn [x acc] (list 'List.cons elem-ty x acc))
-                                                 (fn [y v body] (list 'let [y list-ty v] body))))
-                         (reduce (fn [acc x] (list 'cons x acc)) nil (rseq sexpr)))))
+                      ret)
+            elem-ty (when list-ty (first (e/get-app-args list-ty)))
+            elems (if (and elem-ty (some map? sexpr))
+                    (mapv (fn [x] (if (map? x)
+                                    (elab-term (assoc est :definition-body x :definition-ret elem-ty) x)
+                                    x))
+                          sexpr)
+                    sexpr)]
+        (elab-term est (cond
+                         (and list-ty (>= (count elems) list-literal/split-threshold))
+                         (list-literal/literal elems nil
+                                               (fn [x acc] (list 'List.cons elem-ty x acc))
+                                               (fn [y v body] (list 'let [y list-ty v] body)))
+                         (and list-ty (some map? sexpr))
+                         (reduce (fn [acc x] (list 'List.cons elem-ty x acc))
+                                 (list 'List.nil elem-ty) (rseq elems))
+                         :else
+                         (reduce (fn [acc x] (list 'cons x acc)) nil (rseq elems)))))
 
       :else
       (elab-error! (str "Unsupported form: " (pr-str sexpr)) {:form sexpr}))))
