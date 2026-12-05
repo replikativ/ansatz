@@ -1817,7 +1817,7 @@
               ;; a refined value at an unrefined field: its carrier
               (and xsp (not sp) (unify! est (first xsp) elt)) (some-of (subtype/val xsp x))
               ;; a computed collection at a bounded optional field is checked at runtime:
-              ;; outside the bound it is absent (parley drops an empty array)
+              ;; outside the bound it is absent, as a record mapper drops an empty array
               (and sp (unify! est xt B)) (checked (subtype/checked-option sp x) v)
               (and sp (unify! est xt (e/app (e/const' (name/from-string "Option") [lvl/zero]) B)))
               (checked (subtype/checked-bind sp x) v)
