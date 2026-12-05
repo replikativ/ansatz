@@ -3786,14 +3786,21 @@
         runtime-sym (symbol (str (ns-name *ns*)) (str runtime-name))]
     ;; the compiled fn carries its kernel constant name as metadata — runtimes use it
     ;; to find the definition from the VALUE (e.g. generative checkers)
-    (let [definition
+    (let [;; a malli signature's return is converted to the schema's shape (vector, set)
+          coerce (fn [form] (if msig
+                              `((requiring-resolve 'ansatz.malli/coerce-ret) ~form '~(ns-name *ns*) '~(symbol (name fn-name))
+                                                                 ;; a Schema object can't be embedded in code
+                                                                 '~(let [ms (:malli/schema (meta fn-name))]
+                                                                     (when (or (vector? ms) (keyword? ms) (symbol? ms)) ms)))
+                              form))
+          definition
           (cond
             partial?
-            `(def ~runtime-name (tag-kernel-name (define-partial '~nm '~params '~ret-type ~body-literal) '~nm '~runtime-sym))
+            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-partial '~nm '~params '~ret-type ~body-literal)) '~nm '~runtime-sym))
             (:termination-by opts)
-            `(def ~runtime-name (tag-kernel-name (define-verified-wf '~nm '~params '~ret-type ~body-literal '~(:termination-by opts)) '~nm '~runtime-sym))
+            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-verified-wf '~nm '~params '~ret-type ~body-literal '~(:termination-by opts))) '~nm '~runtime-sym))
             :else
-            `(def ~runtime-name (tag-kernel-name (define-verified '~nm '~params '~ret-type ~body-literal) '~nm '~runtime-sym)))]
+            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-verified '~nm '~params '~ret-type ~body-literal)) '~nm '~runtime-sym)))]
       ;; Qualified Clojure callers can already resolve dotted vars. Preserve
       ;; that spelling as an alias; generated references use the escaped name.
       ;; The quoted source is recorded for ansatz.clj-check (the Clojure reading of the body);
