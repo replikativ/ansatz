@@ -118,7 +118,7 @@
   (testing "scalars written with properties translate like the bare tag"
     (is (= "Unit" (->s [:nil {:doc/kind "null"}])))
     (is (= "Opaque" (->s [:any {:doc/kind "any"}])))
-    (is (= "Opaque" (->s [:uuid {:x 1}])))
+    (is (= "UUID" (->s [:uuid {:x 1}])))
     (is (= "Bool" (->s [:boolean {:x 1}])))))
 
 (m/=> mpt-observed (m/schema [:=> [:cat [:map [:value :decimal]
@@ -510,3 +510,15 @@
   (testing "a missing key is refused"
     (is (refused-with? #"leaves out the required key"
                        #(define! 'mpt-pair-short '(ansatz.core/defn mpt-pair-short [s] {:a s}))))))
+
+(m/=> mpt-uuid [:=> [:cat [:map [:id :uuid] [:label :string]]] :uuid])
+
+(deftest test-uuid-carrier
+  @booted
+  (testing ":uuid and uuid? are the UUID carrier"
+    (is (= "UUID" (->s :uuid)))
+    (is (= "UUID" (->s 'uuid?))))
+  (testing "a UUID passes through an a/defn unchanged"
+    (let [f (define! 'mpt-uuid '(ansatz.core/defn mpt-uuid [r] (:id r)))
+          id (java.util.UUID/randomUUID)]
+      (is (= id (f {:id id :label "x"}))))))

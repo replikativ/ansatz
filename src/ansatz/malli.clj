@@ -201,7 +201,8 @@
    :time/duration "Duration"
    :time/zone-id "ZoneId"
    'inst? "Inst"
-   'uri? "URI" :uri "URI"})
+   'uri? "URI" :uri "URI"
+   :uuid "UUID" 'uuid? "UUID"})
 
 (declare inline-schema)
 
