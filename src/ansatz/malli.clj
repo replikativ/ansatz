@@ -346,9 +346,12 @@
           :ref (if-let [r (deref-registry f)]
                  (schema->type-expr r)
                  (throw (ex-info "ansatz.malli: unregistered [:ref …]" {:form f})))
-          (if-let [r (deref-registry f)]
-            (schema->type-expr r)
-            (throw (ex-info (str "ansatz.malli: unsupported schema " tag) {:form f})))))
+          (cond
+            (deref-registry f) (schema->type-expr (deref-registry f))
+            ;; a scalar written with properties, e.g. [:decimal {:doc/kind "num"}] or
+            ;; [:nil {…}]: the properties annotate, the tag is the type
+            (and (empty? more) (or (keyword? tag) (symbol? tag))) (schema->type-expr tag)
+            :else (throw (ex-info (str "ansatz.malli: unsupported schema " tag) {:form f})))))
 
       :else (throw (ex-info "ansatz.malli: unsupported schema form" {:form f})))))
 
