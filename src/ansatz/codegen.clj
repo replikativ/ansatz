@@ -78,16 +78,33 @@
       {:kind :native-structure :rep (native/native-structure env parent)}
       (and structure (= nf (count (:fields structure))))
       (if (:map? structure)
-        {:kind :map :fields (:fields structure) :optional (:optional structure #{})}
+        {:kind :map :fields (:fields structure) :optional (:optional structure #{})
+         :collections (:collections structure {})}
         {:kind :record :ctor-sym (:ctor-sym structure)})
       (tagged-inductive? env parent) {:kind :tagged}
       (zero? nf) {:kind :enum}
       :else {:kind :vector})))
 
+(declare map-record-form*)
+
 (clojure.core/defn- map-record-form
   "The form building a malli [:map …] record from compiled field `values`. An optional field
    (an `Option` whose `none` is nil) is assoc'd only when present, so the record omits the key
-   rather than holding `:k nil`, which the [:map] schema would reject."
+   rather than holding `:k nil`, which the [:map] schema would reject. A [:vector]/[:set] field
+   is converted from the List's runtime seq, which those schemas reject."
+  [fields optional collections values]
+  (let [values (map (fn [field value]
+                      (if-let [into-fn ({:vector 'clojure.core/vec :set 'clojure.core/set}
+                                        (collections field))]
+                        (let [v (gensym "coll_")]
+                          (list 'clojure.core/let [v value]
+                                (list 'if (list 'clojure.core/sequential? v)
+                                      (list into-fn v) v)))
+                        value))
+                    fields values)]
+    (map-record-form* fields optional values)))
+
+(clojure.core/defn- map-record-form*
   [fields optional values]
   (if (empty? optional)
     (apply list 'clojure.core/array-map
@@ -117,7 +134,7 @@
         body (case kind
                :native-inductive ((:ctor rep) (.cidx ci) fields)
                :native-structure ((:ctor rep) fields)
-               :map (map-record-form (:fields crep) (:optional crep) fields)
+               :map (map-record-form (:fields crep) (:optional crep) (:collections crep) fields)
                :record (apply list (:ctor-sym crep) fields)
                :tagged (into [(.cidx ci)] fields)
                :enum (when-not (zero? (.cidx ci)) (.cidx ci))
