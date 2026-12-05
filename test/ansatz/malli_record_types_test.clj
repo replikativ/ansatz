@@ -44,6 +44,177 @@
         (recur (e/forall-body ty) (conj acc (e/->string (e/forall-type ty))))
         acc))))
 
+(deftest test-optional-keys-are-option-fields
+  @booted
+  (testing "{:optional true} makes the field Option T; a required field stays T"
+    (is (= ["String" "(Option.{0} String)"]
+           (field-types [:map [:code :string] [:display {:optional true} :string]]))))
+  (testing "an optional and a required entry of the same type are different records"
+    (is (not= (->s [:map [:k :string]]) (->s [:map [:k {:optional true} :string]]))))
+  (testing "entry properties other than :optional annotate only"
+    (is (= ["Int" "(Option.{0} String)"]
+           (field-types [:map [:Id {:doc/offset 1} [:int {:doc/kind "id"}]]
+                         [:Name {:doc/offset 2 :optional true} [:string {:doc/kind "text"}]]])))))
+
+(m/=> mpt-display [:=> [:cat [:map [:code :string] [:display {:optional true} :string]]] :string])
+
+(m/=> mpt-has-display [:=> [:cat [:map [:code :string] [:display {:optional true} :string]]] :boolean])
+
+(m/=> mpt-coding [:=> [:cat :string]
+                  [:map [:code :string] [:display {:optional true} :string]]])
+
+(deftest test-optional-keys-at-runtime
+  @booted
+  (testing "(:k m default) on an optional key is the default when the key is absent"
+    (let [f (define! 'mpt-display '(ansatz.core/defn mpt-display [c] (:display c (:code c))))]
+      (is (= "Widget" (f {:code "c-718" :display "Widget"})))
+      (is (= "c-718" (f {:code "c-718"})) "absent key reads as none")))
+  (testing "if-some over an optional key"
+    (let [f (define! 'mpt-has-display
+              '(ansatz.core/defn mpt-has-display [c] (if-some [d (:display c)] true false)))]
+      (is (true? (f {:code "x" :display "y"})))
+      (is (false? (f {:code "x"})))))
+  (testing "a built record omits an optional key whose value is none"
+    (let [f (define! 'mpt-coding
+              '(ansatz.core/defn mpt-coding [code] {:code code :display nil}))]
+      (is (= {:code "abc"} (f "abc")))
+      (is (m/validate [:map [:code :string] [:display {:optional true} :string]] (f "abc"))
+          "the result validates against the declared schema")))
+  (testing "the differential lane generates absent keys and agrees with the kernel"
+    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-display :runs 20))))
+    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-has-display :runs 20))))))
+
+(def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
+
+(def ^:private Reading [:map [:status :string] [:code Code]
+                            [:note {:optional true} :string]])
+
+(m/=> mpt-reading [:=> [:cat [:map [:test-code :string] [:final :boolean]
+                                  [:comment {:optional true} :string]]]
+                       Reading])
+
+(m/=> mpt-bad-key [:=> [:cat :string] Code])
+
+(m/=> mpt-missing [:=> [:cat :string] Code])
+
+(deftest test-building-records
+  @booted
+  (testing "nested map literals build nested records; branches of an if each build one"
+    (let [f (define! 'mpt-reading
+              '(ansatz.core/defn mpt-reading [r]
+                 {:status (if (:final r) "final" "preliminary")
+                  :code {:system "http://example.org/codes" :code (:test-code r)}
+                  :note (:comment r)}))]
+      (is (= {:status "final" :code {:system "http://example.org/codes" :code "c-718"}}
+             (f {:test-code "c-718" :final true})))
+      (is (= {:status "preliminary" :code {:system "http://example.org/codes" :code "1"} :note "late"}
+             (f {:test-code "1" :final false :comment "late"})))
+      (is (m/validate Reading (f {:test-code "1" :final false})))
+      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-reading :runs 20))))))
+  (testing "a key the record does not declare is refused"
+    (is (thrown? Exception
+                 (define! 'mpt-bad-key '(ansatz.core/defn mpt-bad-key [c] {:code c :display c})))))
+  (testing "a missing required key is refused"
+    (is (thrown? Exception
+                 (define! 'mpt-missing '(ansatz.core/defn mpt-missing [c] {:system c}))))))
+
+(def ^:private Items [:map [:items [:sequential {:min 1} [:map [:a :string] [:b {:optional true} :string]]]]])
+
+(m/=> mpt-items [:=> [:cat [:map [:x :string] [:y {:optional true} :string]]] Items])
+
+(deftest test-list-of-record-literals
+  @booted
+  (testing "a vector literal at a list-of-records type builds each element as a record"
+    (let [f (define! 'mpt-items
+              '(ansatz.core/defn mpt-items [r] {:items [{:a "const"} {:a (:x r) :b (:y r)}]}))]
+      (is (= {:items [{:a "const"} {:a "X"}]} (f {:x "X"})))
+      (is (= {:items [{:a "const"} {:a "X" :b "Y"}]} (f {:x "X" :y "Y"})))
+      (is (m/validate Items (f {:x "X"})))
+      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-items :runs 20)))))))
+
+(def ^:private OptIn [:map [:s :string] [:o {:optional true} :string] [:n :int] [:c :boolean]])
+
+(def ^:private OptOut [:map [:x {:optional true} :string] [:i {:optional true} :int]])
+
+(def ^:private optional-position-cases
+  "Body forms for an optional output field, and their results on two inputs."
+  [['mpt-op-lit '{:x "a"} [{:x "a"} {:x "a"}]]
+   ['mpt-op-req '{:x (:s r)} [{:x "S"} {:x "S"}]]
+   ['mpt-op-opt '{:x (:o r)} [{} {:x "O"}]]
+   ['mpt-op-if-lit '{:x (if (:c r) "a" "b")} [{:x "a"} {:x "b"}]]
+   ['mpt-op-if-opt '{:x (if (:c r) (:o r) nil)} [{} {}]]
+   ['mpt-op-if-one-arm '{:x (if (:c r) (:s r))} [{:x "S"} {}]]
+   ['mpt-op-when '{:x (when (:c r) (:s r))} [{:x "S"} {}]]
+   ['mpt-op-cond '{:x (cond (:c r) "c" (= (:s r) "T") "t")} [{:x "c"} {}]]
+   ['mpt-op-let '{:x (let [y (:s r)] y)} [{:x "S"} {:x "S"}]]
+   ['mpt-op-if-some '{:x (if-some [y (:o r)] y "none")} [{:x "none"} {:x "O"}]]
+   ['mpt-op-when-some '{:x (when-some [y (:o r)] y)} [{} {:x "O"}]]
+   ['mpt-op-num '{:i 3} [{:i 3} {:i 3}]]
+   ['mpt-op-num-if '{:i (if (:c r) 1 2)} [{:i 1} {:i 2}]]
+   ['mpt-op-int '{:i (:n r)} [{:i 4} {:i -1}]]])
+
+(doseq [sym (concat (map first optional-position-cases) '[mpt-op-bad mpt-op-unknown])]
+  (eval `(m/=> ~sym [:=> [:cat ~OptIn] ~OptOut])))
+
+(deftest test-optional-positions
+  @booted
+  (let [inputs [{:s "S" :n 4 :c true} {:s "S" :o "O" :n -1 :c false}]]
+    (doseq [[sym body expected] optional-position-cases]
+      (testing (pr-str body)
+        (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
+          (is (= expected (mapv f inputs)))
+          (is (every? (partial m/validate OptOut) (map f inputs)))
+          (is (= 15 (:ok (am/check-verified! 'ansatz.malli-record-types-test sym :runs 15))))))))
+  (testing "a value of another type is refused with both acceptable types named"
+    (is (thrown-with-msg? Exception #"optional position has type Int"
+                          (try (define! 'mpt-op-bad '(ansatz.core/defn mpt-op-bad [r] {:x (:n r)}))
+                               (catch Exception e (throw (or (ex-cause e) e)))))))
+  (testing "an error inside the value is the error reported, not a retry's"
+    (is (thrown-with-msg? Exception #"mpt-no-such-fn"
+                          (try (define! 'mpt-op-unknown
+                                 '(ansatz.core/defn mpt-op-unknown [r] {:x (mpt-no-such-fn r)}))
+                               (catch Exception e (throw (or (ex-cause e) e))))))))
+
+(def ^:private MaybeRec [:map [:k {:optional true} [:maybe :string]]])
+
+(m/=> mpt-maybe-pass [:=> [:cat MaybeRec] MaybeRec])
+
+(m/=> mpt-maybe-default [:=> [:cat MaybeRec] :string])
+
+(deftest test-maybe-under-optional
+  @booted
+  (testing "[:maybe T] under {:optional true} is one Option: absent and nil read the same"
+    (is (= ["(Option.{0} String)"] (field-types MaybeRec))))
+  (testing "it passes through, and a nil value comes out as an absent key"
+    (let [f (define! 'mpt-maybe-pass '(ansatz.core/defn mpt-maybe-pass [r] {:k (:k r)}))]
+      (is (= [{} {} {:k "a"}] (mapv f [{} {:k nil} {:k "a"}])))
+      (is (= 25 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-maybe-pass :runs 25))))))
+  (testing "a default applies to both"
+    (let [f (define! 'mpt-maybe-default '(ansatz.core/defn mpt-maybe-default [r] (:k r "d")))]
+      (is (= ["d" "d" "a"] (mapv f [{} {:k nil} {:k "a"}]))))))
+
+(def ^:private Item [:map [:a :string] [:b {:optional true} :string]])
+
+(def ^:private ItemsIn [:map [:items [:vector Item]] [:extra {:optional true} [:vector Item]]])
+
+(def ^:private ItemsOut [:map [:first {:optional true} Item] [:items [:vector Item]]
+                         [:extra {:optional true} [:vector Item]]])
+
+(m/=> mpt-items-pass [:=> [:cat ItemsIn] ItemsOut])
+
+(deftest test-optional-keys-in-records-in-lists
+  @booted
+  (testing "records with optional keys inside lists pass through; the differential lane
+            generates absent keys at every level"
+    (let [f (define! 'mpt-items-pass
+              '(ansatz.core/defn mpt-items-pass [r]
+                 {:first (List.head? (:items r)) :items (:items r) :extra (:extra r)}))]
+      (is (= {:first {:a "x"} :items [{:a "x"} {:a "y" :b "z"}]}
+             (f {:items [{:a "x"} {:a "y" :b "z"}]})))
+      (is (= {:items []} (f {:items []})))
+      (is (m/validate ItemsOut (f {:items [{:a "x"}] :extra [{:a "e" :b "f"}]})))
+      (is (= 30 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-items-pass :runs 30)))))))
+
 (deftest test-scalars-with-properties
   @booted
   (testing "a scalar written with properties translates like the bare tag"
@@ -90,3 +261,22 @@
   (testing "a missing key is refused"
     (is (refused-with? #"leaves out the required key"
                        #(define! 'mpt-pair-short '(ansatz.core/defn mpt-pair-short [s] {:a s}))))))
+
+(def ^:private RequiredMaybe [:map [:k [:maybe :string]]])
+
+(def ^:private required-maybe-cases
+  [['mpt-rm-literal '{:k "a"} [{:k "a"} {:k "a"}]]
+   ['mpt-rm-nil '{:k nil} [{:k nil} {:k nil}]]
+   ['mpt-rm-pass '{:k (:o r)} [{:k nil} {:k "o"}]]
+   ['mpt-rm-when '{:k (when (:c r) "w")} [{:k "w"} {:k nil}]]])
+
+(doseq [[sym] required-maybe-cases]
+  (eval `(m/=> ~sym [:=> [:cat [:map [:o {:optional true} :string] [:c :boolean]]] ~RequiredMaybe])))
+
+(deftest test-required-maybe-keys
+  @booted
+  (testing "a required [:maybe T] key takes what an optional key takes, and keeps :k nil"
+    (doseq [[sym body expected] required-maybe-cases]
+      (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
+        (is (= expected (mapv f [{:c true} {:o "o" :c false}])) (pr-str body))
+        (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test sym :runs 20))))))))

@@ -1646,12 +1646,73 @@
   (elab-term (cond-> est (= sexpr (:definition-body est)) (assoc :definition-body expanded))
              expanded))
 
+(def ^:private optional-value-marker
+  "Head of `(marker T v)`: elaborate v at an optional position of type T = `Option α`."
+  'ansatz.surface.elaborate/at-optional)
+
+(defn- optional-branches
+  "A control form whose value lands at an optional position, rewritten so each branch value is
+   elaborated there (an `Option` passes through, an α value becomes `some`, nil is `none`);
+   nil when `v` is not such a form. A branch Clojure leaves out (`when`, a one-armed `if`, a
+   `cond` without a catch-all) is nil, which at an optional position is `none`."
+  [T v]
+  (let [m (fn [x] (list optional-value-marker T x))
+        [head & args] v]
+    (case (str head)
+      "if" (when (<= 2 (count args) 3)
+             (let [[c a b] args] (list 'if c (m a) (m b))))
+      "if-not" (when (<= 2 (count args) 3)
+                 (let [[c a b] args] (list 'if c (m b) (m a))))
+      "when" (let [[c & body] args] (list 'if c (m (cons 'do body)) (m nil)))
+      "when-not" (let [[c & body] args] (list 'if c (m nil) (m (cons 'do body))))
+      "do" (when (= 1 (count args)) (m (first args)))
+      "let" (let [[bs & body] args]
+              (when (= 1 (count body)) (list 'let bs (m (first body)))))
+      ("if-some" "if-let") (when (<= 2 (count args) 3)
+                             (let [[bs a b] args] (list head bs (m a) (m b))))
+      ("when-some" "when-let") (let [[bs & body] args]
+                                 (list (symbol (str "if-" (subs (str head) 5))) bs
+                                       (m (cons 'do body)) (m nil)))
+      "cond" (when (even? (count args))
+               (let [clauses (partition 2 args)
+                     else? (some (fn [[t _]] (keyword? t)) clauses)]
+                 (cons 'cond (concat (mapcat (fn [[t x]] [t (m x)]) clauses)
+                                     (when-not else? [:else (m nil)])))))
+      nil)))
+
+(defn- elab-optional-value
+  "Elaborate `v` where an `Option α` (`T`) is expected, as a malli record's optional field: nil
+   is `none`; a literal is `some` of the literal at α; a control form is elaborated with each
+   branch here (optional-branches); any other form is elaborated once at α and is used as it is
+   when its type is T (an optional key read from the input passes through) or wrapped in
+   `some` when its type is α."
+  [est T v]
+  (let [elt (first (e/get-app-args T))
+        some-of (fn [x] (e/app* (e/const' (name/from-string "Option.some") [lvl/zero]) elt x))
+        at (fn [form ty] (elab-term (assoc est :definition-body form :definition-ret ty) form))
+        rewritten (when (and (seq? v) (symbol? (first v)) (not (contains? (:scope est) (first v))))
+                    (optional-branches T v))]
+    (cond
+      (nil? v) (e/app (e/const' (name/from-string "Option.none") [lvl/zero]) elt)
+      (or (map? v) (vector? v) (number? v) (string? v) (boolean? v) (char? v)) (some-of (at v elt))
+      rewritten (at rewritten T)
+      :else
+      (let [x (at v elt)
+            xt (infer-with-mvars est x)]
+        (cond (unify! est xt T) x
+              (unify! est xt elt) (some-of x)
+              :else (elab-error! (str "A value at an optional position has type " (e/->string (zonk est xt))
+                                      "; it must be " (e/->string (zonk est elt)) " or "
+                                      (e/->string (zonk est T)))
+                                 {:form v}))))))
+
 (defn- elab-map-literal
   "A map literal {:k v …} at a malli [:map …] record type: the record's constructor applied
    to its fields in declared order. The record type comes from the literal's position (the
    definition's return type, a branch of it, or an enclosing record's field), as a numeral's
    type does. Each value is elaborated in its field's position, so nested records nest.
-   Every field must be given, and a key the record does not declare is refused."
+   A required field must be given. An optional field (an `Option`) that is absent or nil is
+   `none`; any other value is `some v`. A key the record does not declare is refused."
   [est sexpr]
   (let [expected (when (and (:definition-ret est) (= sexpr (:definition-body est)))
                    (whnf-with-mvars est (zonk est (:definition-ret est))))
@@ -1663,6 +1724,7 @@
                         (when tn (str " (the expected type is " tn ")")))
                    {:form sexpr :expected (some-> expected e/->string)}))
     (let [fields (:fields sinfo)
+          optional (:optional sinfo #{})
           given (into {} (map (fn [[k v]] [(name k) v])) sexpr)
           unknown (remove (set fields) (keys given))
           mk-name (name/from-string (str tn ".mk"))
@@ -1676,13 +1738,20 @@
       (reduce
        (fn [acc [f T]]
          (let [v (get given f)
+               opt? (contains? optional f)
                elab-at (fn [form ty] (elab-term (assoc est :definition-body form :definition-ret ty) form))]
            (e/app acc
                   (cond
+                    ;; absent in, absent out: an optional key read from the input passes through
+                    opt? (elab-optional-value est T v)
                     (not (contains? given f))
                     (elab-error! (str "A map literal leaves out the required key " (keyword f))
                                  {:form sexpr :record tn})
-                    :else (elab-at v T)))))
+                    :else (let [Tw (whnf-with-mvars est T)]
+                            ;; a required [:maybe T] key: the key is there, its value optional
+                            (if (= "Option" (some-> (e/get-app-fn Tw) (#(when (e/const? %) (name/->string (e/const-name %))))))
+                              (elab-optional-value est T v)
+                              (elab-at v T)))))))
        (e/const' mk-name [])
        (map vector fields field-types)))))
 
@@ -1698,6 +1767,8 @@
     ;; splice Exprs into surface forms they hand back to elab (quotation with term holes)
       (instance? ansatz.kernel.Expr sexpr) sexpr
       (map? sexpr) (elab-map-literal est sexpr)
+      (and (seq? sexpr) (= optional-value-marker (first sexpr)))
+      (elab-optional-value est (second sexpr) (nth sexpr 2))
       ;; A numeral in definition position takes the declared type, as Lean elaborates `0`
       ;; against its expected type (OfNat): a match alternative or body `0` of an Int function.
       (integer? sexpr)
@@ -2282,6 +2353,12 @@
                       fidx (when sinfo (first (keep-indexed (fn [i f] (when (= f field-name) i))
                                                             (:fields sinfo))))]
                   (cond
+                    ;; an optional malli key is an Option field: the default is what an
+                    ;; absent key reads as
+                    (and fidx default? (contains? (:optional sinfo) field-name))
+                    (elab-term est (list 'Option.getD
+                                         (e/proj (name/from-string tn) fidx struct-expr)
+                                         (nth sexpr 2)))
                     ;; a structure field is always present: a default is unreachable
                     fidx (e/proj (name/from-string tn) fidx struct-expr)
                     (and default? (clj-surface? est))

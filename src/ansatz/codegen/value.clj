@@ -171,7 +171,10 @@
   (case (:kind rep)
     :native-inductive (throw (ex-info "codec: native inductive constructor" {:rep rep}))
     :native-structure ((:ctor (:rep rep)) fields)
-    :map (apply array-map (mapcat (fn [f v] [(keyword f) v]) (:fields rep) fields))
+    :map (let [optional (:optional rep #{})]
+           (into (array-map)
+                 (keep (fn [[f v]] (when-not (and (nil? v) (optional f)) [(keyword f) v])))
+                 (map vector (:fields rep) fields)))
     :record (apply @(requiring-resolve (:ctor-sym rep)) fields)
     :tagged (into [cidx] fields)
     :enum (when-not (zero? cidx) cidx)
@@ -180,10 +183,14 @@
 (defn struct-value
   "The runtime record of struct descriptor `d` from its field values in declared order."
   [d fields]
-  (let [[_ _ ctor-sym fds] d]
+  (let [[_ sname ctor-sym fds] d]
     (if ctor-sym
       (apply @(requiring-resolve ctor-sym) fields)
-      (apply array-map (mapcat (fn [[k _] v] [k v]) fds fields)))))
+      ;; a malli record omits an optional key whose value is `none` (nil)
+      (let [optional (get-in @ingest/structure-registry [sname :optional] #{})]
+        (into (array-map)
+              (keep (fn [[[k _] v]] (when-not (and (nil? v) (optional (name k))) [k v])))
+              (map vector fds fields))))))
 
 (defn runtime-ctor
   "Which constructor of inductive descriptor `d` built runtime value `v`, and its fields:
