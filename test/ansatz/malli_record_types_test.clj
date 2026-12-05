@@ -137,6 +137,24 @@
              (f {:value 12.5M :date (LocalDate/of 2026 12 4) :at at})))
       (is (= {:value 1M} (f {:value 1M :at at})) "an absent optional date stays absent"))))
 
+(deftest test-registries-and-references
+  @booted
+  (testing "a Schema object built with a registry is inlined, so its references resolve"
+    (let [s (m/schema [:schema {:registry {::code [:map [:code :string]]}}
+                       [:map [:coding [:vector {:min 1} ::code]]]])]
+      (is (re-find #"List.*MalliRec_code" (first (field-types s))))))
+  (testing "a schema using registry-only types (:time/*) translates from its Schema object"
+    (let [s (m/schema [:map [:start :time/local-date] [:end {:optional true} :time/local-date]]
+                      {:registry time-registry})]
+      (is (= ["LocalDate" "(Option.{0} LocalDate)"] (field-types s)))))
+  (testing "a recursive reference carries as Opaque at the point of recursion"
+    (let [s (m/schema [:schema {:registry {::node [:map [:id :string]
+                                                   [:parent {:optional true} [:ref ::node]]]}}
+                       ::node])]
+      (is (= ["String" "(Option.{0} Opaque)"] (field-types s)))))
+  (testing ":closed and other map properties do not change the record"
+    (is (= (->s [:map [:a :string]]) (->s [:map {:closed true :doc/kind :record} [:a :string]])))))
+
 (def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
 
 (def ^:private Reading [:map [:status :string] [:code Code]

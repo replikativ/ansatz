@@ -184,6 +184,49 @@
    'inst? "Inst"
    'uri? "URI" :uri "URI"})
 
+(declare inline-schema)
+
+(def ^:private reference-types #{:ref :schema ::m/schema})
+
+(defn inline-schema
+  "A malli Schema object as a self-contained form: references into a registry (the schema's
+   own or a local [:schema {:registry …}]) are replaced by what they name, and registry
+   properties are dropped, so the form means the same thing without the registry that built
+   it. `m/form` alone would keep the reference keywords, which name nothing once the registry
+   is gone.
+
+   A recursive reference — one met again while inlining itself — becomes :any (the Opaque
+   carrier): a structurally recursive record would need a recursive inductive, which the
+   record synthesis does not build."
+  ([schema] (inline-schema schema #{}))
+  ([schema in-progress]
+   (let [t (m/type schema)
+         props (dissoc (m/properties schema) :registry)
+         with-props (fn [tag children]
+                      (into (if (seq props) [tag props] [tag]) children))]
+     (cond
+       (reference-types t)
+       (let [f (m/form schema)
+             ;; [:ref ::node] and the registry reference ::node name the same schema
+             k (if (and (vector? f) (= :ref (first f))) (second f) f)]
+         (if (in-progress k)
+           :any
+           (inline-schema (m/deref schema) (conj in-progress k))))
+
+       (= :map t)
+       (with-props :map (map (fn [[k p v]]
+                               (if (seq p)
+                                 [k p (inline-schema v in-progress)]
+                                 [k (inline-schema v in-progress)]))
+                             (m/children schema)))
+
+       ;; a schema whose children are schemas: rebuild with inlined children
+       (some m/schema? (m/children schema))
+       (with-props t (map #(if (m/schema? %) (inline-schema % in-progress) %)
+                          (m/children schema)))
+
+       :else (m/form schema)))))
+
 (defn- enum-members
   "An [:enum …] form's members, with a leading property map dropped."
   [more]
@@ -319,7 +362,7 @@
    surface honestly at elaboration if the env lacks them; unsupported schema SHAPES throw
    here with the offending form."
   [schema]
-  (let [f (if (m/schema? schema) (m/form schema) schema)]
+  (let [f (if (m/schema? schema) (inline-schema schema) schema)]
     (cond
       (contains? carrier-schemas f) (ensure-carrier! (carrier-schemas f))
 
@@ -342,7 +385,10 @@
         (ensure-opaque!)
         (if-let [r (deref-registry f)]
           (schema->type-expr r)
-          (throw (ex-info (str "ansatz.malli: unsupported scalar schema " f) {:form f}))))
+          ;; a keyword malli itself resolves (a registry entry such as :acme/Location)
+          (if-let [s (try (m/schema f) (catch Exception _ nil))]
+            (schema->type-expr s)
+            (throw (ex-info (str "ansatz.malli: unsupported scalar schema " f) {:form f})))))
 
       (symbol? f)
       (case f
@@ -406,7 +452,11 @@
                         :else        (ensure-opaque!)))
           :ref (if-let [r (deref-registry f)]
                  (schema->type-expr r)
-                 (throw (ex-info "ansatz.malli: unregistered [:ref …]" {:form f})))
+                 (if-let [s (try (m/schema f) (catch Exception _ nil))]
+                   (schema->type-expr s)
+                   (throw (ex-info "ansatz.malli: unregistered [:ref …]" {:form f}))))
+          ;; [:schema {:registry …} :k] — a local registry: let malli resolve it, then inline
+          :schema (schema->type-expr (m/schema f))
           (cond
             (deref-registry f) (schema->type-expr (deref-registry f))
             ;; a scalar written with properties, e.g. [:decimal {:doc/kind "num"}] or
@@ -424,7 +474,7 @@
    Marker forms are pure data (embeddable in macroexpansion); the elaborator translates
    them via schema->type-expr."
   [schema]
-  (let [f (if (m/schema? schema) (m/form schema) schema)]
+  (let [f (if (m/schema? schema) (inline-schema schema) schema)]
     (when (and (vector? f) (= :=> (first f)) (vector? (second f)) (= :cat (first (second f))))
       {:param-types (mapv marker (rest (second f)))
        :ret-type (marker (nth f 2))})))
@@ -753,7 +803,7 @@
 (defn- check-verified-schema
   "The malli lane of `check-verified!`."
   [schema ns-sym fn-sym runs]
-  (let [f (if (m/schema? schema) (m/form schema) schema)
+  (let [f (if (m/schema? schema) (inline-schema schema) schema)
         ;; the DECLARED argument schemas type the kernel term; the clamped ones only
         ;; bound generation. They are not interchangeable: [:int {:min 0 :max 25}]
         ;; elaborates to a Subtype, while the function's signature was built from :int.
