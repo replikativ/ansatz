@@ -116,7 +116,7 @@
   (testing "scalars written with properties translate like the bare tag"
     (is (= "Unit" (->s [:nil {:doc/kind "null"}])))
     (is (= "Opaque" (->s [:any {:doc/kind "any"}])))
-    (is (= "Opaque" (->s [:uuid {:x 1}])))
+    (is (= "UUID" (->s [:uuid {:x 1}])))
     (is (= "Bool" (->s [:boolean {:x 1}])))))
 
 (m/=> mpt-observed (m/schema [:=> [:cat [:map [:value :decimal]

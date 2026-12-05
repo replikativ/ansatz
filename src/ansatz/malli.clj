@@ -201,7 +201,8 @@
    :time/duration "Duration"
    :time/zone-id "ZoneId"
    'inst? "Inst"
-   'uri? "URI" :uri "URI"})
+   'uri? "URI" :uri "URI"
+   :uuid "UUID" 'uuid? "UUID"})
 
 (declare inline-schema)
 
@@ -575,6 +576,53 @@
         (run! (fn [marker] (schema->type-expr (second marker)))
               (conj (:param-types sig) (:ret-type sig)))
         sig))))
+
+;; ── Return values at the schema's shape ──────────────────────────────────────────────────
+;; A kernel List runs as a seq (the empty one as nil) and `some x` of a nil-running x as a box.
+;; Record fields are converted where the record is built (codegen map-record-form); a value
+;; the schema wants as a vector or set anywhere else (the return itself, or inside a list) is
+;; converted here, once, on the way out of an a/defn.
+
+(defn value-coercer
+  "A fn turning a compiled value of `schema` into what the schema validates, or nil when the
+   runtime value already does."
+  ([schema] (value-coercer schema #{}))
+  ([schema seen]
+   (let [s (m/schema schema)
+         some-val @(requiring-resolve 'ansatz.codegen.lean-runtime/some-val)
+         child #(value-coercer % seen)]
+     (case (m/type s)
+       :vector (let [c (child (first (m/children s)))] (if c #(mapv c %) vec))
+       :set (let [c (child (first (m/children s)))] (if c #(set (map c %)) set))
+       :sequential (when-let [c (child (first (m/children s)))] #(doall (map c %)))
+       :maybe (let [x (first (m/children s))
+                    c (child x)]
+                ;; a present nil-running value (the empty list) runs boxed
+                (when (or c (#{:vector :set :sequential} (m/type x)))
+                  #(when (some? %) (let [u (some-val %)] (if c (c u) u)))))
+       :map (let [cs (into [] (keep (fn [[k _ v]] (when-let [c (child v)] [k c]))) (m/children s))]
+              (when (seq cs)
+                (fn [m] (reduce (fn [m [k c]] (if (contains? m k) (update m k c) m)) m cs))))
+       (:schema :ref :malli.core/schema)
+       (let [id (m/form s)]
+         (when-not (contains? seen id) (value-coercer (m/deref s) (conj seen id))))
+       nil))))
+
+(defn coerce-ret
+  "`f` with its return value coerced to the return type of the malli function schema
+   `signature-for` found: `meta-schema` (the name's :malli/schema), else the m/=> registration
+   of `fn-sym` in `ns-sym`. The schema is looked up again rather than
+   read from the signature's marker form, which has lost the registry its types may need.
+   Returns `f` unchanged when no coercion is needed."
+  ([f ns-sym fn-sym] (coerce-ret f ns-sym fn-sym nil))
+  ([f ns-sym fn-sym meta-schema]
+   (let [schema (or meta-schema (get-in (m/function-schemas) [ns-sym fn-sym :schema]))
+         c (when schema
+             (let [s (m/schema schema)]
+               (when (= :=> (m/type s)) (value-coercer (second (m/children s))))))]
+     (if c
+       (with-meta (fn [& args] (c (apply f args))) (meta f))
+       f))))
 
 ;; ── The generative differential lane ─────────────────────────────────────────────────────
 ;; The kernel checks TYPE-correctness, not source-faithfulness: a well-typed elaboration bug

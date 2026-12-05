@@ -145,7 +145,7 @@
     (let [opq? (fn [t] (= "Opaque" (let [[h _] (e/get-app-fn-args t)]
                                      (and (e/const? h) (name/->string (e/const-name h))))))]
       (testing "opaque scalars -> Opaque (was: throw 'unsupported scalar schema')"
-        (doseq [s [:keyword :uuid :symbol :any :some 'keyword? 'uuid? 'any?]]
+        (doseq [s [:keyword :symbol :any :some 'keyword? 'any?]]
           (is (opq? (ansatz.malli/schema->type-expr s)) (str s " -> Opaque"))))
       (testing "ensure-opaque! installs the axioms (idempotent)"
         (ansatz.malli/ensure-opaque!)
