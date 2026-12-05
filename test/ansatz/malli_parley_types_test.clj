@@ -215,3 +215,82 @@
       (is (= {:items [{:a "const"} {:a "X" :b "Y"}]} (f {:x "X" :y "Y"})))
       (is (m/validate Items (f {:x "X"})))
       (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-items :runs 20)))))))
+
+(def ^:private OptIn [:map [:s :string] [:o {:optional true} :string] [:n :int] [:c :boolean]])
+(def ^:private OptOut [:map [:x {:optional true} :string] [:i {:optional true} :int]])
+
+(def ^:private optional-position-cases
+  "Body forms for an optional output field, and their results on two inputs."
+  [['mpt-op-lit '{:x "a"} [{:x "a"} {:x "a"}]]
+   ['mpt-op-req '{:x (:s r)} [{:x "S"} {:x "S"}]]
+   ['mpt-op-opt '{:x (:o r)} [{} {:x "O"}]]
+   ['mpt-op-if-lit '{:x (if (:c r) "a" "b")} [{:x "a"} {:x "b"}]]
+   ['mpt-op-if-opt '{:x (if (:c r) (:o r) nil)} [{} {}]]
+   ['mpt-op-if-one-arm '{:x (if (:c r) (:s r))} [{:x "S"} {}]]
+   ['mpt-op-when '{:x (when (:c r) (:s r))} [{:x "S"} {}]]
+   ['mpt-op-cond '{:x (cond (:c r) "c" (= (:s r) "T") "t")} [{:x "c"} {}]]
+   ['mpt-op-let '{:x (let [y (:s r)] y)} [{:x "S"} {:x "S"}]]
+   ['mpt-op-if-some '{:x (if-some [y (:o r)] y "none")} [{:x "none"} {:x "O"}]]
+   ['mpt-op-when-some '{:x (when-some [y (:o r)] y)} [{} {:x "O"}]]
+   ['mpt-op-num '{:i 3} [{:i 3} {:i 3}]]
+   ['mpt-op-num-if '{:i (if (:c r) 1 2)} [{:i 1} {:i 2}]]
+   ['mpt-op-int '{:i (:n r)} [{:i 4} {:i -1}]]])
+
+(doseq [sym (concat (map first optional-position-cases) '[mpt-op-bad mpt-op-unknown])]
+  (eval `(m/=> ~sym [:=> [:cat ~OptIn] ~OptOut])))
+
+(deftest test-optional-positions
+  @booted
+  (let [inputs [{:s "S" :n 4 :c true} {:s "S" :o "O" :n -1 :c false}]]
+    (doseq [[sym body expected] optional-position-cases]
+      (testing (pr-str body)
+        (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
+          (is (= expected (mapv f inputs)))
+          (is (every? (partial m/validate OptOut) (map f inputs)))
+          (is (= 15 (:ok (am/check-verified! 'ansatz.malli-parley-types-test sym :runs 15))))))))
+  (testing "a value of another type is refused with both acceptable types named"
+    (is (thrown-with-msg? Exception #"optional position has type Int"
+                          (try (define! 'mpt-op-bad '(ansatz.core/defn mpt-op-bad [r] {:x (:n r)}))
+                               (catch Exception e (throw (or (ex-cause e) e)))))))
+  (testing "an error inside the value is the error reported, not a retry's"
+    (is (thrown-with-msg? Exception #"mpt-no-such-fn"
+                          (try (define! 'mpt-op-unknown
+                                 '(ansatz.core/defn mpt-op-unknown [r] {:x (mpt-no-such-fn r)}))
+                               (catch Exception e (throw (or (ex-cause e) e))))))))
+
+(def ^:private MaybeRec [:map [:k {:optional true} [:maybe :string]]])
+
+(m/=> mpt-maybe-pass [:=> [:cat MaybeRec] MaybeRec])
+(m/=> mpt-maybe-default [:=> [:cat MaybeRec] :string])
+
+(deftest test-maybe-under-optional
+  @booted
+  (testing "[:maybe T] under {:optional true} is one Option: absent and nil read the same"
+    (is (= ["(Option.{0} String)"] (field-types MaybeRec))))
+  (testing "it passes through, and a nil value comes out as an absent key"
+    (let [f (define! 'mpt-maybe-pass '(ansatz.core/defn mpt-maybe-pass [r] {:k (:k r)}))]
+      (is (= [{} {} {:k "a"}] (mapv f [{} {:k nil} {:k "a"}])))
+      (is (= 25 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-maybe-pass :runs 25))))))
+  (testing "a default applies to both"
+    (let [f (define! 'mpt-maybe-default '(ansatz.core/defn mpt-maybe-default [r] (:k r "d")))]
+      (is (= ["d" "d" "a"] (mapv f [{} {:k nil} {:k "a"}]))))))
+
+(def ^:private Item [:map [:a :string] [:b {:optional true} :string]])
+(def ^:private ItemsIn [:map [:items [:vector Item]] [:extra {:optional true} [:vector Item]]])
+(def ^:private ItemsOut [:map [:first {:optional true} Item] [:items [:vector Item]]
+                         [:extra {:optional true} [:vector Item]]])
+
+(m/=> mpt-items-pass [:=> [:cat ItemsIn] ItemsOut])
+
+(deftest test-optional-keys-in-records-in-lists
+  @booted
+  (testing "records with optional keys inside lists pass through; the differential lane
+            generates absent keys at every level"
+    (let [f (define! 'mpt-items-pass
+              '(ansatz.core/defn mpt-items-pass [r]
+                 {:first (List.head? (:items r)) :items (:items r) :extra (:extra r)}))]
+      (is (= {:first {:a "x"} :items [{:a "x"} {:a "y" :b "z"}]}
+             (f {:items [{:a "x"} {:a "y" :b "z"}]})))
+      (is (= {:items []} (f {:items []})))
+      (is (m/validate ItemsOut (f {:items [{:a "x"}] :extra [{:a "e" :b "f"}]})))
+      (is (= 30 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-items-pass :runs 30)))))))

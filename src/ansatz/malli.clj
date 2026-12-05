@@ -59,13 +59,20 @@
   [entry]
   (and (= 3 (count entry)) (true? (:optional (nth entry 1)))))
 
+(defn- maybe-schema?
+  "Whether a schema form is [:maybe …]."
+  [t]
+  (and (vector? t) (= :maybe (first t))))
+
 (defn- map-entry-schema
   "The value schema of a [:map …] entry, which is [k T] or [k props T]. An {:optional true}
    entry's value schema is [:maybe T]: the key may be absent, and an absent key reads as nil,
-   which is `none`. The record field is therefore an `Option T`."
+   which is `none`. The record field is therefore an `Option T`.
+   An optional entry that is already [:maybe T] stays [:maybe T], not Option (Option T): an
+   absent key and a nil value both read as nil, so the data cannot carry `some none`."
   [entry]
   (let [t (if (= 3 (count entry)) (nth entry 2) (nth entry 1))]
-    (if (map-entry-optional? entry) [:maybe t] t)))
+    (if (and (map-entry-optional? entry) (not (maybe-schema? t))) [:maybe t] t)))
 
 (defn- field-name
   "A [:map …] key as a field name: the keyword without its colon, namespace kept, so
@@ -575,8 +582,10 @@
                  ;; an optional entry stays optional, so generated inputs include absent keys
                  (into [:map] (map (fn [entry]
                                      (if (map-entry-optional? entry)
+                                       ;; the entry's own schema: an optional [:maybe T]
+                                       ;; also generates a present nil
                                        [(first entry) {:optional true}
-                                        (gen-schema (second (map-entry-schema entry)))]
+                                        (gen-schema (last entry))]
                                        [(first entry) (gen-schema (map-entry-schema entry))])))
                        more)
                  (throw (ex-info "differential lane: a fieldless [:map] carries as Opaque"
