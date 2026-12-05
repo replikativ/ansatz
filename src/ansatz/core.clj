@@ -3772,6 +3772,12 @@
         ;; a long explicit List.cons spine becomes Lean's balanced let tree here, before the
         ;; body is quoted: a deeply nested quoted constant overflows the Clojure compiler
         body (list-literal/shallow-spines body)
+        ;; a malli [:maybe T] return reads the body as an optional value, as a record's
+        ;; optional field does: nil is none, a T is some, branch forms branch by branch
+        body (if (and msig (seq? ret-type) (= :malli/schema (first ret-type))
+                      (vector? (second ret-type)) (= :maybe (first (second ret-type))))
+               (list 'the ret-type body)
+               body)
         ;; a large body is emitted as text read at load time (64 KB class-initializer limit)
         body-literal (large-form-literal body)
         ;; a malli signature can be as large as a body (a whole message schema)
