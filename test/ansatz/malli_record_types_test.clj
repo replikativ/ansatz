@@ -101,6 +101,42 @@
                                     :acme.element/type "Code"})))
       (is (= "Code" (f {:acme.code/code "1" :acme.element/type "Code"}))))))
 
+(deftest test-jvm-value-carriers
+  @booted
+  (testing "date, time and decimal schemas get their own carrier types"
+    (is (= "Decimal" (->s :decimal)))
+    (is (= "Decimal" (->s [:decimal {:doc/kind "num"}])) "a scalar with properties")
+    (is (= "Number" (->s 'number?)))
+    (is (= "LocalDate" (->s [:time/local-date {:doc/kind "date"}])))
+    (is (= "LocalDateTime" (->s [:time/local-date-time {:time/format "yyyyMMddHHmm"}])))
+    (is (= "OffsetDateTime" (->s :time/offset-date-time)))
+    (is (= "LocalTime" (->s :time/local-time)))
+    (is (= "Inst" (->s 'inst?)))
+    (is (= "URI" (->s 'uri?))))
+  (testing "carriers are distinct types, so a date cannot stand where a decimal is expected"
+    (is (not= (->s :decimal) (->s :time/local-date))))
+  (testing "scalars written with properties translate like the bare tag"
+    (is (= "Unit" (->s [:nil {:doc/kind "null"}])))
+    (is (= "Opaque" (->s [:any {:doc/kind "any"}])))
+    (is (= "Opaque" (->s [:uuid {:x 1}])))
+    (is (= "Bool" (->s [:boolean {:x 1}])))))
+
+(m/=> mpt-observed (m/schema [:=> [:cat [:map [:value :decimal]
+                                            [:date {:optional true} :time/local-date]
+                                            [:at :time/offset-date-time]]]
+                                [:map [:value :decimal] [:date {:optional true} :time/local-date]]]
+                               {:registry time-registry}))
+
+(deftest test-carriers-pass-through-at-runtime
+  @booted
+  (testing "a mapping carries JVM date and decimal values through unchanged"
+    (let [f (define! 'mpt-observed
+              '(ansatz.core/defn mpt-observed [o] {:value (:value o) :date (:date o)}))
+          at (OffsetDateTime/of 2026 12 4 10 0 0 0 ZoneOffset/UTC)]
+      (is (= {:value 12.5M :date (LocalDate/of 2026 12 4)}
+             (f {:value 12.5M :date (LocalDate/of 2026 12 4) :at at})))
+      (is (= {:value 1M} (f {:value 1M :at at})) "an absent optional date stays absent"))))
+
 (def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
 
 (def ^:private Reading [:map [:status :string] [:code Code]

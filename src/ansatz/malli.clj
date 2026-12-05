@@ -138,6 +138,8 @@
                             :map? true})))
     (kconst tname)))
 
+(declare ensure-carrier!)
+
 (defn ensure-opaque!
   "Idempotently install the OPAQUE carrier into the global env: `Opaque : Type` — an abstract type
    inhabited only by runtime boundary values (keywords, uuids, symbols, dates, any value a schema does not
@@ -149,13 +151,38 @@
    `Opaque` const Expr. (For wholesale dynamic EDN with conformance + dynamic ops, the separate Value lane
    `ansatz.surface.schema/schema->value-type` is the other pole.)"
   []
+  (ensure-carrier! "Opaque"))
+
+(defn ensure-carrier!
+  "Idempotently install a named opaque carrier `tname : Type` with `instDecidableEq<tname>`.
+   `Opaque` is the catch-all; the named carriers (`Decimal`, `LocalDate`, `Instant`, …) are the
+   same construction kept apart, so a date and a decimal are different kernel types even though
+   neither has kernel operations. Their runtime values are the JVM objects the schema validates;
+   operations on them enter as `a/foreign` axioms. Returns the carrier's const Expr."
+  [tname]
   (let [env0 ((requiring-resolve 'ansatz.core/env))]
-    (when-not (env/lookup env0 (nm "Opaque"))
-      (let [env1 (env/add-constant env0 (env/mk-axiom (nm "Opaque") [] (e/sort' u1)))
-            env2 (env/add-constant env1 (env/mk-axiom (nm "instDecidableEqOpaque") []
-                                                      (e/app (e/const' (nm "DecidableEq") [u1]) (kconst "Opaque"))))]
+    (when-not (env/lookup env0 (nm tname))
+      (let [env1 (env/add-constant env0 (env/mk-axiom (nm tname) [] (e/sort' u1)))
+            env2 (env/add-constant env1 (env/mk-axiom (nm (str "instDecidableEq" tname)) []
+                                                      (e/app (e/const' (nm "DecidableEq") [u1]) (kconst tname))))]
         (reset! (deref (requiring-resolve 'ansatz.core/ansatz-env)) env2))))
-  (kconst "Opaque"))
+  (kconst tname))
+
+(def carrier-schemas
+  "Scalar schemas with a JVM value the kernel does not model, mapped to their named carrier."
+  {:decimal "Decimal" 'decimal? "Decimal"
+   'number? "Number" :number "Number"
+   :time/local-date "LocalDate"
+   :time/local-date-time "LocalDateTime"
+   :time/local-time "LocalTime"
+   :time/offset-date-time "OffsetDateTime"
+   :time/offset-time "OffsetTime"
+   :time/zoned-date-time "ZonedDateTime"
+   :time/instant "Instant"
+   :time/duration "Duration"
+   :time/zone-id "ZoneId"
+   'inst? "Inst"
+   'uri? "URI" :uri "URI"})
 
 (defn- enum-members
   "An [:enum …] form's members, with a leading property map dropped."
@@ -294,6 +321,8 @@
   [schema]
   (let [f (if (m/schema? schema) (m/form schema) schema)]
     (cond
+      (contains? carrier-schemas f) (ensure-carrier! (carrier-schemas f))
+
       (keyword? f)
       (case f
         ;; a Clojure int is a long, negative values included: Int. `:nat-int` (and an
