@@ -1646,6 +1646,46 @@
   (elab-term (cond-> est (= sexpr (:definition-body est)) (assoc :definition-body expanded))
              expanded))
 
+(defn- elab-map-literal
+  "A map literal {:k v …} at a malli [:map …] record type: the record's constructor applied
+   to its fields in declared order. The record type comes from the literal's position (the
+   definition's return type, a branch of it, or an enclosing record's field), as a numeral's
+   type does. Each value is elaborated in its field's position, so nested records nest.
+   Every field must be given, and a key the record does not declare is refused."
+  [est sexpr]
+  (let [expected (when (and (:definition-ret est) (= sexpr (:definition-body est)))
+                   (whnf-with-mvars est (zonk est (:definition-ret est))))
+        [th _] (when expected (e/get-app-fn-args expected))
+        tn (when (and th (e/const? th)) (name/->string (e/const-name th)))
+        sinfo (when tn (get @ingest/structure-registry tn))]
+    (when-not (:map? sinfo)
+      (elab-error! (str "A map literal is a malli [:map …] record, and its position gives no record type"
+                        (when tn (str " (the expected type is " tn ")")))
+                   {:form sexpr :expected (some-> expected e/->string)}))
+    (let [fields (:fields sinfo)
+          given (into {} (map (fn [[k v]] [(name k) v])) sexpr)
+          unknown (remove (set fields) (keys given))
+          mk-name (name/from-string (str tn ".mk"))
+          ^ansatz.kernel.ConstantInfo mk (env/lookup (elab-env est) mk-name)
+          field-types (loop [ty (.type mk) acc []]
+                        (if (e/forall? ty) (recur (e/forall-body ty) (conj acc (e/forall-type ty))) acc))]
+      (when (seq unknown)
+        (elab-error! (str "A map literal names keys its record does not declare: "
+                          (pr-str (mapv keyword unknown)))
+                     {:form sexpr :record tn :fields fields}))
+      (reduce
+       (fn [acc [f T]]
+         (let [v (get given f)
+               elab-at (fn [form ty] (elab-term (assoc est :definition-body form :definition-ret ty) form))]
+           (e/app acc
+                  (cond
+                    (not (contains? given f))
+                    (elab-error! (str "A map literal leaves out the required key " (keyword f))
+                                 {:form sexpr :record tn})
+                    :else (elab-at v T)))))
+       (e/const' mk-name [])
+       (map vector fields field-types)))))
+
 (defn- elab-term
   "Recursively elaborate an s-expression into a Ansatz Expr."
   [est sexpr]
@@ -1657,6 +1697,7 @@
     ;; an already-elaborated kernel Expr passes through — term elaborators (elab_rules)
     ;; splice Exprs into surface forms they hand back to elab (quotation with term holes)
       (instance? ansatz.kernel.Expr sexpr) sexpr
+      (map? sexpr) (elab-map-literal est sexpr)
       ;; A numeral in definition position takes the declared type, as Lean elaborates `0`
       ;; against its expected type (OfNat): a match alternative or body `0` of an Int function.
       (integer? sexpr)
@@ -2318,20 +2359,33 @@
             ;; before it enters the local context, which every later unification zonks.
             ;; Without a known element type the nested conses stay (an untyped let tree
             ;; would carry unsolved numerals through every unification).
-            ret (when (and (= sexpr (:definition-body est))
-                           (>= (count sexpr) list-literal/split-threshold))
+            ;; At a declared `List T` (any size) each element is elaborated in a position of
+            ;; type T, as a definition body is, so an element that needs its type from its
+            ;; position (a map literal building a malli record) gets it.
+            ret (when (= sexpr (:definition-body est))
                   (some->> (:definition-ret est) (zonk est)))
             list-ty (when (and ret (not (.hasMVar ^Expr ret))
                                (let [[h as] (e/get-app-fn-args ret)]
                                  (and (e/const? h) (= "List" (name/->string (e/const-name h)))
                                       (= 1 (count as)))))
-                      ret)]
-        (elab-term est (if list-ty
-                         (let [elem-ty (first (e/get-app-args list-ty))]
-                           (list-literal/literal sexpr nil
-                                                 (fn [x acc] (list 'List.cons elem-ty x acc))
-                                                 (fn [y v body] (list 'let [y list-ty v] body))))
-                         (reduce (fn [acc x] (list 'cons x acc)) nil (rseq sexpr)))))
+                      ret)
+            elem-ty (when list-ty (first (e/get-app-args list-ty)))
+            elems (if (and elem-ty (some map? sexpr))
+                    (mapv (fn [x] (if (map? x)
+                                    (elab-term (assoc est :definition-body x :definition-ret elem-ty) x)
+                                    x))
+                          sexpr)
+                    sexpr)]
+        (elab-term est (cond
+                         (and list-ty (>= (count elems) list-literal/split-threshold))
+                         (list-literal/literal elems nil
+                                               (fn [x acc] (list 'List.cons elem-ty x acc))
+                                               (fn [y v body] (list 'let [y list-ty v] body)))
+                         (and list-ty (some map? sexpr))
+                         (reduce (fn [acc x] (list 'List.cons elem-ty x acc))
+                                 (list 'List.nil elem-ty) (rseq elems))
+                         :else
+                         (reduce (fn [acc x] (list 'cons x acc)) nil (rseq elems)))))
 
       :else
       (elab-error! (str "Unsupported form: " (pr-str sexpr)) {:form sexpr}))))
