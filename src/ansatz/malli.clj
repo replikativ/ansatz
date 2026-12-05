@@ -227,6 +227,14 @@
 
        :else (m/form schema)))))
 
+(defn- primitive-tag-type
+  "The type of a primitive-tagged union [:or {:fhir/primitive p} …]: the parsed value it holds at runtime."
+  [p]
+  (case p
+    "dateTime" (ensure-carrier! "LocalDateTime")
+    "instant" (ensure-carrier! "Inst")
+    nil))
+
 (defn- enum-members
   "An [:enum …] form's members, with a leading property map dropped."
   [more]
@@ -457,6 +465,15 @@
                    (throw (ex-info "ansatz.malli: unregistered [:ref …]" {:form f}))))
           ;; [:schema {:registry …} :k] — a local registry: let malli resolve it, then inline
           :schema (schema->type-expr (m/schema f))
+          ;; [:or …]: a primitive-tagged union types as its parsed value, and branches that all
+          ;; translate to one type are that type. A union of different types has no kernel
+          ;; sum to map to (the runtime value carries no tag to dispatch on), so it throws.
+          :or (or (primitive-tag-type (:fhir/primitive props))
+                  (let [ts (map schema->type-expr more)]
+                    (if (apply = (map e/->string ts))
+                      (first ts)
+                      (throw (ex-info "ansatz.malli: [:or …] of different types has no kernel sum"
+                                      {:form f})))))
           (cond
             (deref-registry f) (schema->type-expr (deref-registry f))
             ;; a scalar written with properties, e.g. [:decimal {:doc/kind "num"}] or

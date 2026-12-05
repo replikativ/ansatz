@@ -155,6 +155,16 @@
   (testing ":closed and other map properties do not change the record"
     (is (= (->s [:map [:a :string]]) (->s [:map {:closed true :doc/kind :record} [:a :string]])))))
 
+(deftest test-unions
+  @booted
+  (testing "a primitive-tagged union types as its parsed value"
+    (is (= "LocalDateTime" (->s [:or {:fhir/primitive "dateTime"} :string :time/local-date-time])))
+    (is (= "Inst" (->s [:or {:fhir/primitive "instant"} :string 'inst?]))))
+  (testing "a union whose branches are one type is that type"
+    (is (= "String" (->s [:or :string [:string {:doc/table "t1"}] [:enum "a" "b"]]))))
+  (testing "a union of different types still throws"
+    (is (thrown? Exception (->s [:or :int :string])))))
+
 (def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
 
 (def ^:private Reading [:map [:status :string] [:code Code]
