@@ -618,7 +618,10 @@
   ([f ns-sym fn-sym meta-schema]
    (let [schema (or meta-schema (get-in (m/function-schemas) [ns-sym fn-sym :schema]))
          c (when schema
-             (let [s (m/schema schema)]
+             ;; a metadata form whose types need a registry it doesn't carry: no coercion
+             (when-let [s (try (m/schema schema)
+                               (catch clojure.lang.ExceptionInfo e
+                                 (when-not (= ::m/invalid-schema (:type (ex-data e))) (throw e))))]
                (when (= :=> (m/type s)) (value-coercer (second (m/children s))))))]
      (if c
        (with-meta (fn [& args] (c (apply f args))) (meta f))

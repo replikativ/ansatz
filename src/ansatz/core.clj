@@ -3792,7 +3792,9 @@
     (let [;; a malli signature's return is converted to the schema's shape (vector, set)
           coerce (fn [form] (if msig
                               `((requiring-resolve 'ansatz.malli/coerce-ret) ~form '~(ns-name *ns*) '~(symbol (name fn-name))
-                                                                 '~(:malli/schema (meta fn-name)))
+                                                                 ;; a Schema object can't be embedded in code
+                                                                 '~(let [ms (:malli/schema (meta fn-name))]
+                                                                     (when (or (vector? ms) (keyword? ms) (symbol? ms)) ms)))
                               form))
           definition
           (cond
