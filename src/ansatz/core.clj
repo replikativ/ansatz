@@ -3774,6 +3774,9 @@
         body (list-literal/shallow-spines body)
         ;; a large body is emitted as text read at load time (64 KB class-initializer limit)
         body-literal (large-form-literal body)
+        ;; a malli signature can be as large as a body (a whole message schema)
+        params-literal (large-form-literal params)
+        ret-literal (large-form-literal ret-type)
         partial? (:partial (meta fn-name))
         check? (:check (meta fn-name))
         ;; Surface mode: the name's :lean wins, else the namespace's :ansatz/lean
@@ -3796,16 +3799,16 @@
           definition
           (cond
             partial?
-            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-partial '~nm '~params '~ret-type ~body-literal)) '~nm '~runtime-sym))
+            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-partial '~nm ~params-literal ~ret-literal ~body-literal)) '~nm '~runtime-sym))
             (:termination-by opts)
-            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-verified-wf '~nm '~params '~ret-type ~body-literal '~(:termination-by opts))) '~nm '~runtime-sym))
+            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-verified-wf '~nm ~params-literal ~ret-literal ~body-literal '~(:termination-by opts))) '~nm '~runtime-sym))
             :else
-            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-verified '~nm '~params '~ret-type ~body-literal)) '~nm '~runtime-sym)))]
+            `(def ~runtime-name (tag-kernel-name ~(coerce `(define-verified '~nm ~params-literal ~ret-literal ~body-literal)) '~nm '~runtime-sym)))]
       ;; Qualified Clojure callers can already resolve dotted vars. Preserve
       ;; that spelling as an alias; generated references use the escaped name.
       ;; The quoted source is recorded for ansatz.clj-check (the Clojure reading of the body);
       ;; ^:check on the name runs check-clojure! once the definition is in place.
-      `(do (ingest/record-source! '~nm {:ns '~(ns-name *ns*) :params '~params :ret '~ret-type
+      `(do (ingest/record-source! '~nm {:ns '~(ns-name *ns*) :params ~params-literal :ret ~ret-literal
                                         :body ~body-literal :raw-name '~nm})
            ~@(let [definition (if (some? clj-surface)
                                 ;; false: a Lean-style body (Nat truncation, …), not Clojure
