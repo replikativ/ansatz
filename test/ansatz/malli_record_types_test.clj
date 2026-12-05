@@ -374,3 +374,37 @@
       (is (= #{"x" "y"} (:st out)))
       (is (m/validate CollOut out))
       (is (= 25 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-collection-kinds :runs 25)))))))
+
+(def ^:private IntIn [:map [:n [:int {:min 1}]] [:on {:optional true} [:int {:min 1 :max 9}]]
+                      [:z {:optional true} [:int {:min -5 :max 5}]] [:k :int]])
+(def ^:private IntOut [:map [:a {:optional true} [:int {:min 1 :max 9}]] [:b [:int {:min 1}]]
+                       [:z {:optional true} [:int {:min -5 :max 5}]]])
+
+(def ^:private bounded-int-cases
+  [['mpt-i-pass '{:a (:on r) :b (:n r) :z (:z r)} [{:b 1} {:a 2 :b 9 :z -1}]]
+   ['mpt-i-literal '{:a 3 :b 5 :z -2} [{:a 3 :b 5 :z -2} {:a 3 :b 5 :z -2}]]
+   ['mpt-i-default '{:b (:n r) :a (:on r 4)} [{:a 4 :b 1} {:a 2 :b 9}]]
+   ['mpt-i-computed '{:b (:n r) :a (+ (:n r) 1) :z (:k r)} [{:a 2 :b 1 :z 3} {:b 9}]]])
+
+(doseq [sym (concat (map first bounded-int-cases) '[mpt-i-bad-literal mpt-i-int-into-nat])]
+  (eval `(m/=> ~sym [:=> [:cat ~IntIn] ~IntOut])))
+
+(deftest test-bounded-ints-under-optional-keys
+  @booted
+  (let [inputs [{:n 1 :k 3} {:n 9 :on 2 :z -1 :k -7}]]
+    (doseq [[sym body expected] bounded-int-cases]
+      (testing (pr-str body)
+        (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
+          (is (= expected (mapv f inputs)))
+          (is (every? (partial m/validate IntOut) (map f inputs)))))))
+  (testing "a computed value outside an optional field's range is absent"
+    (is (= {:b 9} ((deref (ns-resolve 'ansatz.malli-record-types-test 'mpt-i-computed)) {:n 9 :k 6}))))
+  (testing "a literal outside the range, and an Int at a Nat range, are refused"
+    (is (thrown-with-msg? Exception #"The literal 7 does not satisfy"
+                          (try (define! 'mpt-i-bad-literal
+                                 '(ansatz.core/defn mpt-i-bad-literal [r] {:b 1 :z 7}))
+                               (catch Exception e (throw (or (ex-cause e) e))))))
+    (is (thrown-with-msg? Exception #"optional position has type Int"
+                          (try (define! 'mpt-i-int-into-nat
+                                 '(ansatz.core/defn mpt-i-int-into-nat [r] {:b 1 :a (:k r)}))
+                               (catch Exception e (throw (or (ex-cause e) e))))))))

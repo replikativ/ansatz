@@ -664,6 +664,14 @@
     (obligations/mark-nat-sub form expr)
     expr))
 
+(defn- refined->carrier
+  "`x` read through `Subtype.val` when its type is a `Subtype B P` (a bounded record field),
+   else `x`: arithmetic operates on the carrier."
+  [est x]
+  (if-let [sp (subtype/parts (whnf-with-mvars est (zonk est (infer-with-mvars est x))))]
+    (subtype/val sp x)
+    x))
+
 (defn- elab-arith-operand
   "Propagate the selected carrier into arithmetic subtrees, as Lean's binop%
    toExpr does. An all-numeral subtree must not independently default to Nat."
@@ -676,7 +684,7 @@
           r (elab-arith-at-type* est (case (str (first form)) "+" "add" "-" "sub" "*" "mul")
                                  T (rest form))]
       (if (= '- (first form)) (nat-sub-obligation est tn form r) r))
-    (let [x (num-lit-at-type est T tn (elab-term est form))]
+    (let [x (num-lit-at-type est T tn (refined->carrier est (elab-term est form)))]
       (if (= tn "Int") (coerce-nat-to-int est x) x))))
 
 (defn- concrete-arith
@@ -736,7 +744,9 @@
   ([est sexpr expected]
    (let [leaf-type (fn [leaf]
                      (when-not (integer? leaf)
-                       (try (let [ty (zonk est (infer-with-mvars est (elab-term est leaf)))]
+                       (try (let [ty (zonk est (infer-with-mvars est (elab-term est leaf)))
+                                  ;; a refined leaf (a bounded record field) is its carrier
+                                  ty (or (some-> (subtype/parts (whnf-with-mvars est ty)) first) ty)]
                               ;; A local carrier is a free variable, so it has no constant
                               ;; head name. It still determines the arithmetic type.
                               (when-not (e/mvar? ty) [ty (type-head-name est ty)]))
@@ -1687,7 +1697,7 @@
                                      (when-not else? [:else (m nil)])))))
       nil)))
 
-(declare check-expected!)
+(declare check-expected! solve-instance-mvars!)
 
 (defn- elab-at-type
   "Elaborate `v` with `T` as its expected type. An empty vector literal at `List X` is
@@ -1701,12 +1711,19 @@
 (defn- decides-true?
   "Whether `prop` (decidable by construction) holds, by evaluating its decision."
   [est prop inst]
-  (let [b (whnf-with-mvars est (subtype/decide prop inst))]
+  ;; a numeral's OfNat/Neg instances may still be pending; the decision needs them
+  (solve-instance-mvars! est)
+  (let [b (whnf-with-mvars est (zonk est (subtype/decide prop inst)))]
     (and (e/const? b) (= "Bool.true" (name/->string (e/const-name b))))))
 
+(defn- refined-literal?
+  "Whether `v` is a literal a refinement can be decided on at elaboration time."
+  [v]
+  (or (vector? v) (integer? v) (string? v)))
+
 (defn- refined-literal
-  "A vector literal `v` at `Subtype B P`: its list with a proof by evaluation when P holds of
-   it, else nil."
+  "A literal `v` (refined-literal?) at `Subtype B P`: the value with a proof by evaluation when
+   P holds of it, else nil."
   [est sp v]
   (let [[B P] sp
         l (elab-at-type est B v)
@@ -1720,7 +1737,7 @@
    that satisfies P carries a proof by evaluation; a value of type T passes through. A computed
    B cannot: nothing proves the bound, and a check could only throw where it fails."
   [est T sp v]
-  (if (vector? v)
+  (if (refined-literal? v)
     (or (refined-literal est sp v)
         (elab-error! (str "The literal " (pr-str v) " does not satisfy " (e/->string T))
                      {:form v :expected T}))
@@ -1751,19 +1768,28 @@
                     (optional-branches T v))]
     (cond
       (nil? v) (e/app (e/const' (name/from-string "Option.none") [lvl/zero]) elt)
-      ;; a literal outside a bounded collection's bound is absent, as a computed one is
-      (and sp (vector? v))
+      ;; a collection literal outside its bound is absent, as a computed one is; a scalar
+      ;; literal outside its bound is a mistake
+      (and sp (refined-literal? v))
       (if-let [x (refined-literal est sp v)]
         (some-of x)
-        (e/app (e/const' (name/from-string "Option.none") [lvl/zero]) elt))
+        (if (vector? v)
+          (e/app (e/const' (name/from-string "Option.none") [lvl/zero]) elt)
+          (elab-error! (str "The literal " (pr-str v) " does not satisfy " (e/->string elt))
+                       {:form v :expected elt})))
       (or (map? v) (vector? v) (number? v) (string? v) (boolean? v) (char? v)) (some-of (at v elt))
       rewritten (at rewritten T)
       :else
-      (let [x (at v elt)
+      (let [[B] sp
+            ;; a refined position elaborates its value at the carrier, where arithmetic and
+            ;; literals have their meaning
+            x (at v (or B elt))
             xt (infer-with-mvars est x)
-            [B] sp]
+            xsp (when sp (subtype/parts (whnf-with-mvars est (zonk est xt))))]
         (cond (unify! est xt T) x
               (unify! est xt elt) (some-of x)
+              ;; another refinement of the same carrier: checked like the carrier
+              (and xsp (unify! est (first xsp) B)) (subtype/checked-option sp (subtype/val xsp x))
               ;; a computed collection at a bounded optional field is checked at runtime:
               ;; outside the bound it is absent (parley drops an empty array)
               (and sp (unify! est xt B)) (subtype/checked-option sp x)
@@ -2423,9 +2449,19 @@
                     ;; an optional malli key is an Option field: the default is what an
                     ;; absent key reads as
                     (and fidx default? (contains? (:optional sinfo) field-name))
-                    (elab-term est (list 'Option.getD
-                                         (e/proj (name/from-string tn) fidx struct-expr)
-                                         (nth sexpr 2)))
+                    (let [proj (e/proj (name/from-string tn) fidx struct-expr)
+                          dflt (nth sexpr 2)
+                          elt (first (e/get-app-args
+                                      (whnf-with-mvars est (infer-with-mvars est proj))))
+                          sp (when elt (subtype/parts (whnf-with-mvars est elt)))]
+                      ;; at a refined field a literal default carries its proof
+                      (elab-term est (list 'Option.getD proj
+                                           (if (and sp (refined-literal? dflt))
+                                             (or (refined-literal est sp dflt)
+                                                 (elab-error! (str "The default " (pr-str dflt)
+                                                                   " does not satisfy " (e/->string elt))
+                                                              {:form sexpr}))
+                                             dflt))))
                     ;; a structure field is always present: a default is unreachable
                     fidx (e/proj (name/from-string tn) fidx struct-expr)
                     (and default? (clj-surface? est))

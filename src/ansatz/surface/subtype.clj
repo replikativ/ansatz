@@ -1,7 +1,7 @@
 (ns ansatz.surface.subtype
   "Kernel terms for `Subtype B P` refinements whose predicate is decidable by construction: a
-   conjunction of `≤`/`<` comparisons between Nat terms, which is what `ansatz.malli` builds for
-   a bounded collection or string. One shape serves the type, the proof of a literal, the
+   conjunction of `≤`/`<` comparisons between Nat or Int terms, which is what `ansatz.malli`
+   builds for a bounded collection, string or int. One shape serves the type, the proof of a literal, the
    runtime check of a computed value and the differential codec, so they cannot drift apart."
   (:require [ansatz.kernel.expr :as e]
             [ansatz.kernel.level :as lvl]
@@ -27,7 +27,7 @@
   (if (e/lam? P) (e/instantiate1 (e/lam-body P) v) (e/app P v)))
 
 (defn decidable
-  "A `Decidable prop` instance for a conjunction of Nat `≤`/`<` comparisons, or nil."
+  "A `Decidable prop` instance for a conjunction of Nat or Int `≤`/`<` comparisons, or nil."
   [prop]
   (let [args (e/get-app-args prop)]
     (case (head-name prop)
@@ -35,10 +35,10 @@
                   dp (decidable p)
                   dq (decidable q)]
               (when (and dp dq) (e/app* (e/const' (nm "instDecidableAnd") []) p q dp dq)))
-      "LE.le" (when (= "Nat" (head-name (first args)))
-                (e/app* (e/const' (nm "Nat.decLe") []) (nth args 2) (nth args 3)))
-      "LT.lt" (when (= "Nat" (head-name (first args)))
-                (e/app* (e/const' (nm "Nat.decLt") []) (nth args 2) (nth args 3)))
+      "LE.le" (when-let [t (#{"Nat" "Int"} (head-name (first args)))]
+                (e/app* (e/const' (nm (str t ".decLe")) []) (nth args 2) (nth args 3)))
+      "LT.lt" (when-let [t (#{"Nat" "Int"} (head-name (first args)))]
+                (e/app* (e/const' (nm (str t ".decLt")) []) (nth args 2) (nth args 3)))
       nil)))
 
 (defn decide
