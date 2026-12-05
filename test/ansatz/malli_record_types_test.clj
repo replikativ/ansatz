@@ -408,3 +408,46 @@
                           (try (define! 'mpt-i-int-into-nat
                                  '(ansatz.core/defn mpt-i-int-into-nat [r] {:b 1 :a (:k r)}))
                                (catch Exception e (throw (or (ex-cause e) e))))))))
+
+(def ^:private WIn [:map [:ys [:vector :string]] [:ne [:vector {:min 1} :string]]
+                    [:one {:optional true} [:vector {:min 1} :string]]])
+(def ^:private WOut [:map [:pr [:vector :string]] [:plain {:optional true} [:vector :string]]])
+
+(def ^:private widening-cases
+  [['mpt-w-required '{:pr (:ne r)} [{:pr ["n"]} {:pr ["n" "m"]}]]
+   ['mpt-w-optional '{:pr [] :plain (:ne r)} [{:pr [] :plain ["n"]} {:pr [] :plain ["n" "m"]}]]
+   ['mpt-w-optional-optional '{:pr [] :plain (:one r)} [{:pr []} {:pr [] :plain ["o"]}]]
+   ['mpt-w-empty '{:pr (List.filter (fn [s :- String] (= s "zz")) (:ys r)) :plain []}
+    [{:pr [] :plain []} {:pr [] :plain []}]]])
+
+(doseq [[sym] widening-cases] (eval `(m/=> ~sym [:=> [:cat ~WIn] ~WOut])))
+
+(deftest test-bounded-into-unbounded-and-empty-collections
+  @booted
+  (let [inputs [{:ys ["a"] :ne ["n"]} {:ys [] :ne ["n" "m"] :one ["o"]}]]
+    (doseq [[sym body expected] widening-cases]
+      (testing (str "a bounded value reads as its list at an unbounded field; an empty list is []: "
+                    (pr-str body))
+        (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
+          (is (= expected (mapv f inputs)))
+          (is (every? (partial m/validate WOut) (map f inputs)))
+          (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test sym :runs 20)))))))))
+
+(def ^:private RequiredMaybe [:map [:k [:maybe :string]]])
+
+(def ^:private required-maybe-cases
+  [['mpt-rm-literal '{:k "a"} [{:k "a"} {:k "a"}]]
+   ['mpt-rm-nil '{:k nil} [{:k nil} {:k nil}]]
+   ['mpt-rm-pass '{:k (:o r)} [{:k nil} {:k "o"}]]
+   ['mpt-rm-when '{:k (when (:c r) "w")} [{:k "w"} {:k nil}]]])
+
+(doseq [[sym] required-maybe-cases]
+  (eval `(m/=> ~sym [:=> [:cat [:map [:o {:optional true} :string] [:c :boolean]]] ~RequiredMaybe])))
+
+(deftest test-required-maybe-keys
+  @booted
+  (testing "a required [:maybe T] key takes what an optional key takes, and keeps :k nil"
+    (doseq [[sym body expected] required-maybe-cases]
+      (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
+        (is (= expected (mapv f [{:c true} {:o "o" :c false}])) (pr-str body))
+        (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test sym :runs 20))))))))

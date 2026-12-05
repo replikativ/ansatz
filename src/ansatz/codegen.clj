@@ -93,14 +93,21 @@
    rather than holding `:k nil`, which the [:map] schema would reject. A [:vector]/[:set] field
    is converted from the List's runtime seq, which those schemas reject."
   [fields optional collections values]
-  (let [values (map (fn [field value]
-                      (if-let [into-fn ({:vector 'clojure.core/vec :set 'clojure.core/set}
-                                        (collections field))]
-                        (let [v (gensym "coll_")]
+  (let [some-val 'ansatz.codegen.lean-runtime/some-val
+        values (map (fn [field value]
+                      (let [[kind option?] (collections field)
+                            into-fn ({:vector 'clojure.core/vec :set 'clojure.core/set} kind)
+                            v (gensym "field_value_")]
+                        (cond
+                          ;; `some []` runs as a box around nil: the present empty collection
+                          (and into-fn option?)
                           (list 'clojure.core/let [v value]
-                                (list 'if (list 'clojure.core/sequential? v)
-                                      (list into-fn v) v)))
-                        value))
+                                (list 'clojure.core/when (list 'clojure.core/some? v)
+                                      (list into-fn (list some-val v))))
+                          ;; the empty list runs as nil, which a [:vector] rejects
+                          into-fn (list into-fn value)
+                          (optional field) (list some-val value)
+                          :else value)))
                     fields values)]
     (map-record-form* fields optional values)))
 
