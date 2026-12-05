@@ -1,4 +1,4 @@
-(ns ansatz.malli-parley-types-test
+(ns ansatz.malli-record-types-test
   "Malli shapes beyond plain maps of scalars:
    optional keys, namespaced keys, scalars written with properties, JVM date/decimal values,
    local registries, recursive references and primitive-tagged unions."
@@ -29,10 +29,10 @@
 
 (defn- define! [sym form]
   (binding [a/*verbose* false
-            *ns* (find-ns 'ansatz.malli-parley-types-test)]
+            *ns* (find-ns 'ansatz.malli-record-types-test)]
     (when-not (env/lookup (a/env) (name/from-string (str sym)))
       (eval form)))
-  @(ns-resolve 'ansatz.malli-parley-types-test sym))
+  @(ns-resolve 'ansatz.malli-record-types-test sym))
 
 (defn- field-types
   "The kernel types of a synthesized record's fields, in declared order."
@@ -79,8 +79,8 @@
       (is (m/validate [:map [:code :string] [:display {:optional true} :string]] (f "abc"))
           "the result validates against the declared schema")))
   (testing "the differential lane generates absent keys and agrees with the kernel"
-    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-display :runs 20))))
-    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-has-display :runs 20))))))
+    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-display :runs 20))))
+    (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-has-display :runs 20))))))
 
 (m/=> mpt-system [:=> [:cat [:map [:acme.code/code :string]
                               [:acme.code/system {:optional true} :string]
@@ -155,7 +155,7 @@
 
 (deftest test-unions
   @booted
-  (testing "a FHIR primitive union types as parley types it"
+  (testing "a primitive-tagged union types as its parsed value"
     (is (= "LocalDateTime" (->s [:or {:fhir/primitive "dateTime"} :string :time/local-date-time])))
     (is (= "Inst" (->s [:or {:fhir/primitive "instant"} :string 'inst?]))))
   (testing "a union whose branches are one type is that type"
@@ -194,7 +194,7 @@
       (is (= {:status "preliminary" :code {:system "http://example.org/codes" :code "1"} :note "late"}
              (f {:test-code "1" :final false :comment "late"})))
       (is (m/validate Reading (f {:test-code "1" :final false})))
-      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-reading :runs 20))))))
+      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-reading :runs 20))))))
   (testing "a key the record does not declare is refused"
     (is (thrown? Exception
                  (define! 'mpt-bad-key '(ansatz.core/defn mpt-bad-key [c] {:code c :display c})))))
@@ -214,7 +214,7 @@
       (is (= {:items [{:a "const"} {:a "X"}]} (f {:x "X"})))
       (is (= {:items [{:a "const"} {:a "X" :b "Y"}]} (f {:x "X" :y "Y"})))
       (is (m/validate Items (f {:x "X"})))
-      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-items :runs 20)))))))
+      (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-items :runs 20)))))))
 
 (def ^:private OptIn [:map [:s :string] [:o {:optional true} :string] [:n :int] [:c :boolean]])
 (def ^:private OptOut [:map [:x {:optional true} :string] [:i {:optional true} :int]])
@@ -247,7 +247,7 @@
         (let [f (define! sym (list 'ansatz.core/defn sym '[r] body))]
           (is (= expected (mapv f inputs)))
           (is (every? (partial m/validate OptOut) (map f inputs)))
-          (is (= 15 (:ok (am/check-verified! 'ansatz.malli-parley-types-test sym :runs 15))))))))
+          (is (= 15 (:ok (am/check-verified! 'ansatz.malli-record-types-test sym :runs 15))))))))
   (testing "a value of another type is refused with both acceptable types named"
     (is (thrown-with-msg? Exception #"optional position has type Int"
                           (try (define! 'mpt-op-bad '(ansatz.core/defn mpt-op-bad [r] {:x (:n r)}))
@@ -270,7 +270,7 @@
   (testing "it passes through, and a nil value comes out as an absent key"
     (let [f (define! 'mpt-maybe-pass '(ansatz.core/defn mpt-maybe-pass [r] {:k (:k r)}))]
       (is (= [{} {} {:k "a"}] (mapv f [{} {:k nil} {:k "a"}])))
-      (is (= 25 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-maybe-pass :runs 25))))))
+      (is (= 25 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-maybe-pass :runs 25))))))
   (testing "a default applies to both"
     (let [f (define! 'mpt-maybe-default '(ansatz.core/defn mpt-maybe-default [r] (:k r "d")))]
       (is (= ["d" "d" "a"] (mapv f [{} {:k nil} {:k "a"}]))))))
@@ -293,4 +293,4 @@
              (f {:items [{:a "x"} {:a "y" :b "z"}]})))
       (is (= {:items []} (f {:items []})))
       (is (m/validate ItemsOut (f {:items [{:a "x"}] :extra [{:a "e" :b "f"}]})))
-      (is (= 30 (:ok (am/check-verified! 'ansatz.malli-parley-types-test 'mpt-items-pass :runs 30)))))))
+      (is (= 30 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-items-pass :runs 30)))))))
