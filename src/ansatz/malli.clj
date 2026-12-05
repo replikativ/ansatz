@@ -27,6 +27,7 @@
             [ansatz.kernel.env :as env]
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.level :as lvl]
+            [ansatz.surface.subtype :as subtype]
             [ansatz.kernel.name :as name]
             [ansatz.meta :as meta]
             [ansatz.kernel.tc :as tc]))
@@ -80,15 +81,25 @@
   [k]
   (subs (str k) 1))
 
+(defn- collection-kind
+  "Which Clojure collection a field's schema validates: :vector or :set (a List at runtime is a
+   seq, which neither accepts), else nil."
+  [t]
+  (let [t (if (maybe-schema? t) (last t) t)
+        t (if (m/schema? t) (m/form t) t)]
+    (when (vector? t) (#{:vector :set} (first t)))))
+
 (defn- record-entries
-  "[:map …] entries as `ensure-record!` wants them: [[field-name field-type-Expr optional?] …].
+  "[:map …] entries as `ensure-record!` wants them:
+   [[field-name field-type-Expr optional? collection-kind] …].
 
    One definition: the type layer synthesizes the record from this, and the differential
    codec names its constructor from this, so the two cannot disagree about field order."
   [more]
   (mapv (fn [entry] [(field-name (first entry))
                      (schema->type-expr (map-entry-schema entry))
-                     (map-entry-optional? entry)])
+                     (map-entry-optional? entry)
+                     (collection-kind (map-entry-schema entry))])
         more))
 
 (defn- kernel-field-name
@@ -104,7 +115,9 @@
   [entries]
   (str "MalliRec_" (str/join "_" (map (comp kernel-field-name first) (take 4 entries)))
        (when (< 4 (count entries)) (str "_and" (- (count entries) 4)))
-       "_" (format "%x" (bit-and (hash (mapv (fn [[f t opt?]] [f (e/->string t) opt?]) entries))
+       "_" (format "%x" (bit-and (hash (mapv (fn [[f t opt? coll]]
+                                                    (cond-> [f (e/->string t) opt?] coll (conj coll)))
+                                                  entries))
                                  0xffffffff))))
 
 (defn ensure-record!
@@ -135,6 +148,8 @@
         (swap! (deref (requiring-resolve 'ansatz.core/structure-registry))
                assoc tname {:fields (mapv first entries)
                             :optional (into #{} (keep (fn [[f _ opt?]] (when opt? f))) entries)
+                            :collections (into {} (keep (fn [[f _ _ coll]] (when coll [f coll])))
+                                               entries)
                             :map? true})))
     (kconst tname)))
 
@@ -311,7 +326,7 @@
       (e/app* (e/const' (nm "Subtype") [u1]) (kconst "Int")
               (e/lam "v" (kconst "Int") body :default)))))
 
-(declare ksubtype-nat)
+(declare ksubtype-nat ksubtype-string*)
 
 (defn- int-range-type
   "The carrier of an int range: Nat (a Subtype Nat refinement when bounded) when the lower
@@ -340,9 +355,39 @@
     (e/app* (e/const' (nm "Subtype") [u1]) (kconst "Nat")
             (e/lam "v" (kconst "Nat") body :default))))
 
+(defn- length-bound-body
+  "`min ≤ len [∧ len ≤ max]` over a Nat `len`, nil without a bound. A length is a Nat: a
+   :min of 0 or below holds always and is dropped, a negative :max never holds."
+  [mn mx len]
+  (let [lo (when (and mn (pos? mn)) (nat-le (e/lit-nat mn) len))
+        hi (when mx (if (neg? mx)
+                      (nat-lt len (e/lit-nat 0))
+                      (nat-le len (e/lit-nat mx))))]
+    (cond (and lo hi) (kand lo hi) lo lo hi hi :else nil)))
+
+(defn- ksubtype-list
+  "`Subtype (List X) (fun l => min ≤ l.length [∧ l.length ≤ max])` for a collection with
+   {:min …}/{:max …}; nil without a bound. Erased at runtime: the value is the plain list.
+   ansatz.surface.subtype builds the decision, the literal proof and the runtime check from
+   this same predicate."
+  [X mn mx]
+  (when-let [body (length-bound-body mn mx (e/app* (e/const' (nm "List.length") [lvl/zero])
+                                                   X (e/bvar 0)))]
+    (e/app* (e/const' (nm "Subtype") [u1]) (klist X)
+            (e/lam "l" (klist X) body :default))))
+
 (defn- ksubtype-string
   "`Subtype String (fun s => min ≤ s.length [∧ s.length ≤ max])`; nil if no length bound.
-   The refinement is carried in the TYPE and erased at runtime (a plain String value)."
+   The refinement is carried in the TYPE and erased at runtime (a plain String value).
+   nil also where the environment has no String.length (the bundled Init tier): the bound is
+   then not carried, as a :set is a plain List where List.Nodup is absent."
+  [mn mx]
+  ;; without an environment yet (translation alone), the bound is carried as before
+  (let [env0 @@(requiring-resolve 'ansatz.core/ansatz-env)]
+    (when (or (nil? env0) (env/lookup env0 (nm "String.length")))
+      (ksubtype-string* mn mx))))
+
+(defn- ksubtype-string*
   [mn mx]
   (let [len (e/app (e/const' (nm "String.length") []) (e/bvar 0))
         ;; a length is a Nat: a negative :min holds always, a negative :max never
@@ -412,10 +457,18 @@
       (let [[tag & more] f
             [props more] (if (map? (first more)) [(first more) (rest more)] [nil more])]
         (case tag
-          (:sequential :vector) (klist (schema->type-expr (first more)))
+          ;; {:min …}/{:max …} on a collection is a Subtype on its length
+          (:sequential :vector) (let [X (schema->type-expr (first more))]
+                                  (or (ksubtype-list X (:min props) (:max props)) (klist X)))
           ;; a `:set` is a List with a declared no-duplicates invariant → the Nodup refinement carrier,
           ;; which licenses certified DISTINCT-removal downstream.
-          :set (ksubtype-nodup (schema->type-expr (first more)))
+          ;; The bundled Init tier has no List.Nodup (it is Mathlib/Batteries), so there a set
+          ;; is a plain List: the elements still type, only the no-duplicates proof is lost.
+          ;; With List.Nodup the no-duplicates refinement is kept and a length bound is not.
+          :set (let [X (schema->type-expr (first more))]
+                 (if (env/lookup ((requiring-resolve 'ansatz.core/env)) (nm "List.Nodup"))
+                   (ksubtype-nodup X)
+                   (or (ksubtype-list X (:min props) (:max props)) (klist X))))
           :maybe (koption (schema->type-expr (first more)))
           ;; regex-sequence element schemas: :* / :+ collect into a List (the :+ non-empty
           ;; invariant is not carried), :? is an Option — the natural type of a variadic tail.
@@ -547,7 +600,11 @@
       (let [[tag & more] f
             [props more] (if (map? (first more)) [(first more) (rest more)] [nil more])]
         (case tag
-          (:sequential :vector) [:sequential {:max 6} (gen-schema (first more))]
+          ;; short lists, within the schema's own length bound
+          (:sequential :vector)
+          (let [mn (max 0 (or (:min props) 0))
+                mx (min (or (:max props) 6) (max mn 6))]
+            [:sequential {:min mn :max (max mn mx)} (gen-schema (first more))])
           :int (cond
                  (or (some? (:max props)) (pos? (or (:min props) 0)) (neg? (or (:min props) 0)))
                  (throw (ex-info "differential lane: bounded :int requires a Subtype value codec"
@@ -619,11 +676,16 @@
 
           (:sequential :vector)
           (let [el (first more)
-                elt (schema->type-expr el)]
-            (reduce (fn [acc x]
-                      (e/app* (e/const' (nm "List.cons") [lvl/zero]) elt (encode-val el x) acc))
-                    (e/app (e/const' (nm "List.nil") [lvl/zero]) elt)
-                    (reverse v)))
+                elt (schema->type-expr el)
+                l (reduce (fn [acc x]
+                            (e/app* (e/const' (nm "List.cons") [lvl/zero]) elt (encode-val el x) acc))
+                          (e/app (e/const' (nm "List.nil") [lvl/zero]) elt)
+                          (reverse v))]
+            ;; a bounded collection is a Subtype: the list with its bound proved by evaluation
+            (if-let [sp (some-> (ksubtype-list elt (:min props) (:max props)) subtype/parts)]
+              (let [prop (subtype/prop-at (second sp) l)]
+                (subtype/mk sp l (subtype/decide-proof prop (subtype/decidable prop))))
+              l))
 
           :maybe
           (let [el (first more)
@@ -719,6 +781,9 @@
                                             {:form f :value (e/->string t)})))]
     (cond
       ;; ── schema-decided shapes, checked before the term-directed cases ───────────────
+      ;; a [:vector]/[:set] field is built as that collection (codegen map-record-form)
+      (#{:vector :set} tag)
+      ((if (= :set tag) set vec) (decode-val whnf (into [:sequential] (rest f)) x))
       ;; [:tuple A B …] rides a right-nested Prod.mk; a 1-tuple IS its component.
       (= :tuple tag)
       (let [ss (vec (unprop (rest f)))]
@@ -768,6 +833,8 @@
           (undecodable x)))
 
       ;; ── term-directed cases ────────────────────────────────────────────────────────
+      ;; a refined value is its carrier
+      (and (= "Subtype.mk" hname) (= 4 (count as))) (decode-val whnf f (nth as 2))
       (e/lit-nat? x) (e/lit-nat-val x)
       (e/lit-str? x) (e/lit-str-val x)
       ;; Int values: Int.ofNat n / Int.negSucc n (−n−1)

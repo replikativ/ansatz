@@ -165,6 +165,20 @@
   (testing "a union of different types still throws"
     (is (thrown? Exception (->s [:or :int :string])))))
 
+(deftest test-collections-with-bounds
+  @booted
+  (testing "{:min …}/{:max …} on a collection is a Subtype on its length"
+    (is (re-find #"^\(Subtype.*List.*String.*LE\.le.*1 \(List\.length" (->s [:vector {:min 1} :string])))
+    (is (re-find #"^\(Subtype.*LE\.le.*List\.length.*2\)" (->s [:sequential {:max 2} :string])))
+    (is (re-find #"And" (->s [:vector {:min 1 :max 1} :string])))
+    (is (= "(List.{0} String)" (->s [:vector {:min 0} :string])) "{:min 0} is no bound"))
+  (testing "a set is a Nodup refinement where List.Nodup exists, else a bounded List"
+    (is (re-find (if (env/lookup (a/env) (name/from-string "List.Nodup")) #"Nodup" #"^\(Subtype.*List.*String")
+                 (->s [:set {:min 1} :string]))))
+  (testing "a string length bound needs String.length, which the bundled Init lacks"
+    (when-not (env/lookup (a/env) (name/from-string "String.length"))
+      (is (= "String" (->s [:string {:min 1}]))))))
+
 (def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
 
 (def ^:private Reading [:map [:status :string] [:code Code]
@@ -295,6 +309,81 @@
       (is (= {:items []} (f {:items []})))
       (is (m/validate ItemsOut (f {:items [{:a "x"}] :extra [{:a "e" :b "f"}]})))
       (is (= 30 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-items-pass :runs 30)))))))
+
+(def ^:private BIn [:map [:ys [:vector :string]] [:ne [:vector {:min 1} :string]]
+                    [:oy {:optional true} [:vector :string]]])
+
+(def ^:private BOut [:map [:req [:vector {:min 1} :string]]
+                     [:opt {:optional true} [:vector {:min 1} :string]]
+                     [:two {:optional true} [:vector {:max 2} :string]]])
+
+(def ^:private bounded-cases
+  [['mpt-b-lit '{:req ["a"]}]
+   ['mpt-b-pass '{:req (:ne r) :opt (:ne r)}]
+   ['mpt-b-computed-optional '{:req ["k"] :opt (:ys r) :two (:ys r)}]
+   ['mpt-b-optional-input '{:req ["k"] :opt (:oy r)}]
+   ['mpt-b-empty-literal '{:req ["k"] :opt []}]
+   ['mpt-b-branches '{:req ["k"] :opt (if (List.isEmpty (:ys r)) (:ne r) (:ys r))}]
+   ['mpt-b-read '{:req ["k"] :opt (if-some [h (List.head? (:ne r))] [h] nil)}]])
+
+(doseq [sym (concat (map first bounded-cases) '[mpt-b-required-computed mpt-b-required-empty])]
+  (eval `(m/=> ~sym [:=> [:cat ~BIn] ~BOut])))
+
+(deftest test-bounded-collections
+  @booted
+  (let [fs (into {} (map (fn [[sym body]] [sym (define! sym (list 'ansatz.core/defn sym '[r] body))]))
+                 bounded-cases)
+        empty-in {:ys [] :ne ["n"]}
+        three-in {:ys ["a" "b" "c"] :ne ["n" "m"] :oy []}
+        one-in {:ys ["a"] :ne ["n"] :oy ["o"]}]
+    (testing "a literal carries its bound by evaluation"
+      (is (= {:req ["a"]} ((fs 'mpt-b-lit) empty-in))))
+    (testing "a bounded input passes through to a bounded output"
+      (is (= {:req ["n" "m"] :opt ["n" "m"]} ((fs 'mpt-b-pass) three-in))))
+    (testing "a computed list at an optional bounded field is checked: outside the bound it is absent"
+      (is (= {:req ["k"] :two []} ((fs 'mpt-b-computed-optional) empty-in)) "empty: no :opt (min 1)")
+      (is (= {:req ["k"] :opt ["a" "b" "c"]} ((fs 'mpt-b-computed-optional) three-in)) "three: no :two (max 2)")
+      (is (= {:req ["k"] :opt ["a"] :two ["a"]} ((fs 'mpt-b-computed-optional) one-in))))
+    (testing "an optional unbounded input is checked through Option.bind"
+      (is (= [{:req ["k"]} {:req ["k"]} {:req ["k"] :opt ["o"]}]
+             (mapv (fs 'mpt-b-optional-input) [empty-in three-in one-in]))))
+    (testing "an empty literal at an optional {:min 1} field is absent"
+      (is (= {:req ["k"]} ((fs 'mpt-b-empty-literal) one-in))))
+    (testing "branches of either kind meet at the bounded type"
+      (is (= {:req ["k"] :opt ["n"]} ((fs 'mpt-b-branches) empty-in))))
+    (testing "a bounded value reads as its list where a list is expected"
+      (is (= {:req ["k"] :opt ["n"]} ((fs 'mpt-b-read) three-in))))
+    (testing "outputs validate against the schema, [:vector] fields as vectors"
+      (doseq [[sym] bounded-cases, x [empty-in three-in one-in]]
+        (is (m/validate BOut ((fs sym) x)) (str sym " " x))))
+    (testing "the differential lane generates within the bounds and agrees with the kernel"
+      (doseq [[sym] bounded-cases]
+        (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test sym :runs 20))) (str sym)))))
+  (testing "a required bounded field refuses what it cannot prove"
+    (is (thrown-with-msg? Exception #"has no proof of its bound"
+                          (try (define! 'mpt-b-required-computed
+                                 '(ansatz.core/defn mpt-b-required-computed [r] {:req (:ys r)}))
+                               (catch Exception e (throw (or (ex-cause e) e))))))
+    (is (thrown-with-msg? Exception #"The literal \[\] does not satisfy"
+                          (try (define! 'mpt-b-required-empty
+                                 '(ansatz.core/defn mpt-b-required-empty [r] {:req []}))
+                               (catch Exception e (throw (or (ex-cause e) e))))))))
+
+(def ^:private CollOut [:map [:v [:vector :string]] [:st {:optional true} [:set :string]]
+                        [:sq [:sequential :string]]])
+
+(m/=> mpt-collection-kinds [:=> [:cat [:map [:ys [:vector :string]]]] CollOut])
+
+(deftest test-built-collections-match-their-schema
+  @booted
+  (testing "a built [:vector] is a vector and a built [:set] a set; [:sequential] accepts the seq"
+    (let [f (define! 'mpt-collection-kinds
+              '(ansatz.core/defn mpt-collection-kinds [r] {:v ["a" "b"] :st (:ys r) :sq ["c"]}))
+          out (f {:ys ["x" "y" "x"]})]
+      (is (vector? (:v out)))
+      (is (= #{"x" "y"} (:st out)))
+      (is (m/validate CollOut out))
+      (is (= 25 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-collection-kinds :runs 25)))))))
 
 (deftest test-scalars-with-properties
   @booted

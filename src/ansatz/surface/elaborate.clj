@@ -27,6 +27,7 @@
             [ansatz.kernel.name :as name]
             [ansatz.kernel.reduce :as red]
             [ansatz.kernel.tc :as tc]
+            [ansatz.surface.subtype :as subtype]
             [ansatz.config :as config]
             [ansatz.codegen.native :as native]
             [ansatz.meta :as meta]
@@ -871,11 +872,17 @@
                                (num-lit-at-type est d (type-head-name est d) arg-expr))
                              arg-expr)
                   ;; Unify arg type with expected domain
-                  arg-type (infer-with-mvars est arg-expr)]
-              (when-not (unify! est arg-type dom-type)
-                (elab-error! (app-type-mismatch-message est expr arg-expr arg-type dom-type)
-                             {:fn head-sexpr :argument arg-sexpr
-                              :expected dom-type :inferred arg-type}))
+                  arg-type (infer-with-mvars est arg-expr)
+                  ;; a refined value (`Subtype B P`, e.g. a bounded collection read from a
+                  ;; record) where its carrier B is expected reads as `Subtype.val`
+                  arg-expr (if (unify! est arg-type dom-type)
+                             arg-expr
+                             (let [sp (subtype/parts (whnf-with-mvars est (zonk est arg-type)))]
+                               (if (and sp (unify! est (first sp) dom-type))
+                                 (subtype/val sp arg-expr)
+                                 (elab-error! (app-type-mismatch-message est expr arg-expr arg-type dom-type)
+                                              {:fn head-sexpr :argument arg-sexpr
+                                               :expected dom-type :inferred arg-type}))))]
               (let [expr' (e/app expr arg-expr)
                     body-inst (e/instantiate1 (e/forall-body ty) arg-expr)
                     ty' (whnf-with-mvars est body-inst)]
@@ -1680,6 +1687,55 @@
                                      (when-not else? [:else (m nil)])))))
       nil)))
 
+(declare check-expected!)
+
+(defn- elab-at-type
+  "Elaborate `v` with `T` as its expected type. An empty vector literal at `List X` is
+   `List.nil X`: the literal alone carries no element type."
+  [est T v]
+  (let [[h args] (e/get-app-fn-args (whnf-with-mvars est T))]
+    (if (and (vector? v) (empty? v) (e/const? h) (= "List" (name/->string (e/const-name h))))
+      (e/app (e/const' (name/from-string "List.nil") (vec (e/const-levels h))) (first args))
+      (elab-term (assoc est :definition-body v :definition-ret T) v))))
+
+(defn- decides-true?
+  "Whether `prop` (decidable by construction) holds, by evaluating its decision."
+  [est prop inst]
+  (let [b (whnf-with-mvars est (subtype/decide prop inst))]
+    (and (e/const? b) (= "Bool.true" (name/->string (e/const-name b))))))
+
+(defn- refined-literal
+  "A vector literal `v` at `Subtype B P`: its list with a proof by evaluation when P holds of
+   it, else nil."
+  [est sp v]
+  (let [[B P] sp
+        l (elab-at-type est B v)
+        prop (subtype/prop-at P l)
+        inst (subtype/decidable prop)]
+    (when (and inst (decides-true? est prop inst))
+      (subtype/mk sp l (subtype/decide-proof prop inst)))))
+
+(defn- elab-refined-value
+  "Elaborate `v` where `T` = `Subtype B P` is required (a bounded collection field). A literal
+   that satisfies P carries a proof by evaluation; a value of type T passes through. A computed
+   B cannot: nothing proves the bound, and a check could only throw where it fails."
+  [est T sp v]
+  (if (vector? v)
+    (or (refined-literal est sp v)
+        (elab-error! (str "The literal " (pr-str v) " does not satisfy " (e/->string T))
+                     {:form v :expected T}))
+    (let [x (elab-term (assoc est :definition-body v :definition-ret T) v)
+          xt (infer-with-mvars est x)]
+      (cond
+        (unify! est xt T) x
+        (unify! est xt (first sp))
+        (elab-error! (str "A computed value at the bounded type " (e/->string T)
+                          " has no proof of its bound. Make the key optional (a value outside"
+                          " the bound is then absent), pass a bounded input value through, or"
+                          " write a literal.")
+                     {:form v :expected T})
+        :else (elab-error! "Type mismatch" {:form v :expected T :inferred xt})))))
+
 (defn- elab-optional-value
   "Elaborate `v` where an `Option α` (`T`) is expected, as a malli record's optional field: nil
    is `none`; a literal is `some` of the literal at α; a control form is elaborated with each
@@ -1688,19 +1744,31 @@
    `some` when its type is α."
   [est T v]
   (let [elt (first (e/get-app-args T))
+        sp (subtype/parts (whnf-with-mvars est elt))
         some-of (fn [x] (e/app* (e/const' (name/from-string "Option.some") [lvl/zero]) elt x))
-        at (fn [form ty] (elab-term (assoc est :definition-body form :definition-ret ty) form))
+        at (fn [form ty] (elab-at-type est ty form))
         rewritten (when (and (seq? v) (symbol? (first v)) (not (contains? (:scope est) (first v))))
                     (optional-branches T v))]
     (cond
       (nil? v) (e/app (e/const' (name/from-string "Option.none") [lvl/zero]) elt)
+      ;; a literal outside a bounded collection's bound is absent, as a computed one is
+      (and sp (vector? v))
+      (if-let [x (refined-literal est sp v)]
+        (some-of x)
+        (e/app (e/const' (name/from-string "Option.none") [lvl/zero]) elt))
       (or (map? v) (vector? v) (number? v) (string? v) (boolean? v) (char? v)) (some-of (at v elt))
       rewritten (at rewritten T)
       :else
       (let [x (at v elt)
-            xt (infer-with-mvars est x)]
+            xt (infer-with-mvars est x)
+            [B] sp]
         (cond (unify! est xt T) x
               (unify! est xt elt) (some-of x)
+              ;; a computed collection at a bounded optional field is checked at runtime:
+              ;; outside the bound it is absent, as a record mapper drops an empty array
+              (and sp (unify! est xt B)) (subtype/checked-option sp x)
+              (and sp (unify! est xt (e/app (e/const' (name/from-string "Option") [lvl/zero]) B)))
+              (subtype/checked-bind sp x)
               :else (elab-error! (str "A value at an optional position has type " (e/->string (zonk est xt))
                                       "; it must be " (e/->string (zonk est elt)) " or "
                                       (e/->string (zonk est T)))
@@ -1748,10 +1816,12 @@
                     (elab-error! (str "A map literal leaves out the required key " (keyword f))
                                  {:form sexpr :record tn})
                     :else (let [Tw (whnf-with-mvars est T)]
-                            ;; a required [:maybe T] key: the key is there, its value optional
-                            (if (= "Option" (some-> (e/get-app-fn Tw) (#(when (e/const? %) (name/->string (e/const-name %))))))
-                              (elab-optional-value est T v)
-                              (elab-at v T)))))))
+                            (if-let [sp (subtype/parts Tw)]
+                              (elab-refined-value est T sp v)
+                              ;; a required [:maybe T] key: the key is there, its value optional
+                              (if (= "Option" (some-> (e/get-app-fn Tw) (#(when (e/const? %) (name/->string (e/const-name %))))))
+                                (elab-optional-value est T v)
+                                (check-expected! est (elab-at-type est T v) T))))))))
        (e/const' mk-name [])
        (map vector fields field-types)))))
 
