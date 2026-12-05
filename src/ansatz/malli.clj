@@ -148,7 +148,11 @@
         (swap! (deref (requiring-resolve 'ansatz.core/structure-registry))
                assoc tname {:fields (mapv first entries)
                             :optional (into #{} (keep (fn [[f _ opt?]] (when opt? f))) entries)
-                            :collections (into {} (keep (fn [[f _ _ coll]] (when coll [f coll])))
+                            ;; {field [kind option?]}: built as that collection, an Option
+                            ;; field's `some []` as the empty collection
+                            :collections (into {} (keep (fn [[f t _ coll]]
+                                                          (when coll
+                                                            [f [coll (= "Option" (some-> (e/get-app-fn t) e/const-name name/->string))]])))
                                                entries)
                             :map? true})))
     (kconst tname)))
@@ -781,9 +785,6 @@
                                             {:form f :value (e/->string t)})))]
     (cond
       ;; ── schema-decided shapes, checked before the term-directed cases ───────────────
-      ;; a [:vector]/[:set] field is built as that collection (codegen map-record-form)
-      (#{:vector :set} tag)
-      ((if (= :set tag) set vec) (decode-val whnf (into [:sequential] (rest f)) x))
       ;; [:tuple A B …] rides a right-nested Prod.mk; a 1-tuple IS its component.
       (= :tuple tag)
       (let [ss (vec (unprop (rest f)))]
@@ -852,10 +853,17 @@
       (and hname (str/ends-with? hname ".mk") (vector? f) (= :map (first f)))
       ;; an optional entry decoded as `none` is an ABSENT key, which is what the runtime
       ;; record omits and what the [:map] schema validates
+      ;; a [:vector]/[:set] field is that collection, as codegen's map-record-form builds it
       (let [entries (unprop (rest f))]
         (into {} (keep-indexed (fn [i entry]
-                                 (let [v (decode-val whnf (map-entry-schema entry) (nth as i))]
-                                   (when-not (and (nil? v) (map-entry-optional? entry))
+                                 (let [schema (map-entry-schema entry)
+                                       v (decode-val whnf schema (nth as i))
+                                       absent? (and (nil? v) (or (map-entry-optional? entry)
+                                                                 (maybe-schema? schema)))
+                                       v (if-let [k (when-not absent? (collection-kind schema))]
+                                           ((if (= :set k) set vec) v)
+                                           v)]
+                                   (when-not (and absent? (map-entry-optional? entry))
                                      [(first entry) v])))
                                entries)))
       :else (undecodable x))))

@@ -1728,9 +1728,16 @@
   (let [[B P] sp
         l (elab-at-type est B v)
         prop (subtype/prop-at P l)
-        inst (subtype/decidable prop)]
-    (when (and inst (decides-true? est prop inst))
+        inst (or (subtype/decidable prop)
+                 (elab-error! (str "No decision for the refinement " (e/->string prop)) {:form v}))]
+    (when (decides-true? est prop inst)
       (subtype/mk sp l (subtype/decide-proof prop inst)))))
+
+(defn- checked
+  "A runtime check from ansatz.surface.subtype, or an error when the refinement has no decision."
+  [x form]
+  (or x (elab-error! "No runtime check for this refinement: its predicate has no decision"
+                     {:form form})))
 
 (defn- elab-refined-value
   "Elaborate `v` where `T` = `Subtype B P` is required (a bounded collection field). A literal
@@ -1752,6 +1759,23 @@
                           " write a literal.")
                      {:form v :expected T})
         :else (elab-error! "Type mismatch" {:form v :expected T :inferred xt})))))
+
+(defn- option-of-refined
+  "The parts of `Subtype B P` when `xt` is `Option (Subtype B P)` with B unifying with `elt`."
+  [est xt elt]
+  (let [[h args] (e/get-app-fn-args (whnf-with-mvars est (zonk est xt)))]
+    (when (and (e/const? h) (= "Option" (name/->string (e/const-name h))) (= 1 (count args)))
+      (let [sp (subtype/parts (whnf-with-mvars est (first args)))]
+        (when (and sp (unify! est (first sp) elt)) sp)))))
+
+(defn- option-map-val
+  "`Option.map Subtype.val x`: an optional refined value read as its carrier."
+  [est xt elt x]
+  (let [[B P levels :as sp] (option-of-refined est xt elt)
+        S (e/app* (e/const' (name/from-string "Subtype") levels) B P)]
+    (e/app* (e/const' (name/from-string "Option.map") [lvl/zero lvl/zero]) S B
+            (e/lam "x" S (subtype/val sp (e/bvar 0)) :default)
+            x)))
 
 (defn- elab-optional-value
   "Elaborate `v` where an `Option α` (`T`) is expected, as a malli record's optional field: nil
@@ -1785,16 +1809,20 @@
             ;; literals have their meaning
             x (at v (or B elt))
             xt (infer-with-mvars est x)
-            xsp (when sp (subtype/parts (whnf-with-mvars est (zonk est xt))))]
+            xsp (subtype/parts (whnf-with-mvars est (zonk est xt)))]
         (cond (unify! est xt T) x
               (unify! est xt elt) (some-of x)
               ;; another refinement of the same carrier: checked like the carrier
-              (and xsp (unify! est (first xsp) B)) (subtype/checked-option sp (subtype/val xsp x))
+              (and xsp sp (unify! est (first xsp) B)) (checked (subtype/checked-option sp (subtype/val xsp x)) v)
+              ;; a refined value at an unrefined field: its carrier
+              (and xsp (not sp) (unify! est (first xsp) elt)) (some-of (subtype/val xsp x))
               ;; a computed collection at a bounded optional field is checked at runtime:
               ;; outside the bound it is absent, as a record mapper drops an empty array
-              (and sp (unify! est xt B)) (subtype/checked-option sp x)
+              (and sp (unify! est xt B)) (checked (subtype/checked-option sp x) v)
               (and sp (unify! est xt (e/app (e/const' (name/from-string "Option") [lvl/zero]) B)))
-              (subtype/checked-bind sp x)
+              (checked (subtype/checked-bind sp x) v)
+              ;; an optional refined value at an unrefined optional field: Option.map Subtype.val
+              (option-of-refined est xt elt) (option-map-val est xt elt x)
               :else (elab-error! (str "A value at an optional position has type " (e/->string (zonk est xt))
                                       "; it must be " (e/->string (zonk est elt)) " or "
                                       (e/->string (zonk est T)))
@@ -2719,6 +2747,11 @@
     (let [inferred (infer-with-mvars est expr)]
       (cond
         (unify! est inferred expected) expr
+        ;; a refined value where its carrier is expected (a bounded input into an
+        ;; unbounded field) reads as Subtype.val
+        (when-let [sp (subtype/parts (whnf-with-mvars est (zonk est inferred)))]
+          (unify! est (first sp) expected))
+        (subtype/val (subtype/parts (whnf-with-mvars est (zonk est inferred))) expr)
         (and (= "Nat" (type-head-name est (zonk est inferred)))
              (= "Int" (type-head-name est (zonk est expected))))
         (coerce-nat-to-int est expr)
