@@ -1,4 +1,6 @@
 {:paths ["src" "classes" "resources"]
+ ;; a git dependency on ansatz compiles the Java kernel into classes/ with `clj -X:deps prep`
+ :deps/prep-lib {:alias :build :fn javac :ensure "classes"}
  :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}
  :deps {org.clojure/clojure {:mvn/version "1.12.0"}
         org.clojure/data.json {:mvn/version "2.5.1"}
