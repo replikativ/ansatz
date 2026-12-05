@@ -1506,6 +1506,14 @@
             t0 (elab-term (at est-x t-form) t-form)
             e0 (when has-else? (elab-term (at est e-form) e-form))
             T (zonk est (or declared (infer-with-mvars est-x (if (and e0 (numeral? t0)) e0 t0))))
+            ;; the then branch's type is inferred with x in scope: an `if` there types as
+            ;; `(fun _ => R) test`, which names x until it is beta-reduced. The motive is outside
+            ;; x's scope, so reduce, and refuse a result type that really depends on x.
+            mentions-x? #(e/has-loose-bvars? (e/abstract1 % fid))
+            T (if (mentions-x? T) (zonk est (whnf-with-mvars est-x T)) T)
+            _ (when (mentions-x? T)
+                (elab-error! (str "the result type of " head " depends on its bound value " x)
+                             {:form sexpr :type (e/->string T)}))
             tn (type-head-name est T)
             t1 (num-lit-at-type est-x T tn t0)
             e1 (if has-else? (num-lit-at-type est T tn e0) (nil-at-type est sexpr T))
@@ -1893,6 +1901,23 @@
       (map? sexpr) (elab-map-literal est sexpr)
       (and (seq? sexpr) (= optional-value-marker (first sexpr)))
       (elab-optional-value est (second sexpr) (nth sexpr 2))
+      ;; (the T e): Lean's (e : T), with the meaning a malli record field of type T gives its
+      ;; value: at an Option, nil is none and a plain value is some (branch forms branch by
+      ;; branch); at a bounded type a literal is proved and a value passes through; otherwise e
+      ;; is elaborated in definition position at T, so a map literal or a numeral takes T.
+      (and (seq? sexpr) (= 'the (first sexpr)) (not (bound-name? est 'the)))
+      (let [[_ t v & more] sexpr]
+        (when (or (= 2 (count sexpr)) (seq more))
+          (elab-error! "(the T e) takes a type and a value" {:form sexpr}))
+        (let [T (elab-term est t)
+              Tw (whnf-with-mvars est (zonk est T))
+              h (e/get-app-fn Tw)]
+          (cond
+            (and (e/const? h) (= "Option" (name/->string (e/const-name h))))
+            (elab-optional-value est T v)
+            (subtype/parts Tw) (elab-refined-value est T (subtype/parts Tw) v)
+            :else
+            (check-expected! est (elab-term (assoc est :definition-body v :definition-ret T) v) T))))
       ;; A numeral in definition position takes the declared type, as Lean elaborates `0`
       ;; against its expected type (OfNat): a match alternative or body `0` of an Int function.
       (integer? sexpr)
