@@ -74,23 +74,36 @@
   (let [t (if (= 3 (count entry)) (nth entry 2) (nth entry 1))]
     (if (and (map-entry-optional? entry) (not (maybe-schema? t))) [:maybe t] t)))
 
+(defn- field-name
+  "A [:map …] key as a field name: the keyword without its colon, namespace kept, so
+   :acme.code/system and :acme.code/code stay distinct and compile back to themselves."
+  [k]
+  (subs (str k) 1))
+
 (defn- record-entries
   "[:map …] entries as `ensure-record!` wants them: [[field-name field-type-Expr optional?] …].
 
    One definition: the type layer synthesizes the record from this, and the differential
    codec names its constructor from this, so the two cannot disagree about field order."
   [more]
-  (mapv (fn [entry] [(name (first entry))
+  (mapv (fn [entry] [(field-name (first entry))
                      (schema->type-expr (map-entry-schema entry))
                      (map-entry-optional? entry)])
         more))
+
+(defn- kernel-field-name
+  "A field name usable as a kernel name component: a namespaced or dotted key
+   (acme.code/system) would otherwise split into a hierarchical name."
+  [f]
+  (str/replace f #"[^A-Za-z0-9_']" "_"))
 
 (defn- record-type-name
   "Deterministic structure name for [:map …] entries [[field-name type-Expr] …]: field
    names for readability + a short hash of the field types for collision safety, so the
    same schema always names the same kernel type (idempotent synthesis)."
   [entries]
-  (str "MalliRec_" (str/join "_" (map first entries))
+  (str "MalliRec_" (str/join "_" (map (comp kernel-field-name first) (take 4 entries)))
+       (when (< 4 (count entries)) (str "_and" (- (count entries) 4)))
        "_" (format "%x" (bit-and (hash (mapv (fn [[f t opt?]] [f (e/->string t) opt?]) entries))
                                  0xffffffff))))
 
@@ -106,11 +119,11 @@
         kname (nm tname)
         env0 ((requiring-resolve 'ansatz.core/env))]
     (when-not (env/lookup env0 kname)
-      (let [flat (vec (mapcat (fn [[f t]] [(symbol f) t]) entries))
+      (let [flat (vec (mapcat (fn [[f t]] [(symbol (kernel-field-name f)) t]) entries))
             env1 (inductive/define-inductive env0 tname [] [['mk flat]])
             ind (kconst tname)
             env2 (reduce (fn [acc-env [idx [f _]]]
-                           (let [proj-name (nm (str tname "." f))
+                           (let [proj-name (nm (str tname "." (kernel-field-name f)))
                                  pv (e/lam "self" ind (e/proj kname idx (e/bvar 0)) :default)
                                  pt (tc/infer-type (tc/mk-tc-state acc-env) pv)]
                              ;; a structure projection: reducible (Lean mkProjections)

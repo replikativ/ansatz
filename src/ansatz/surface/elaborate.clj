@@ -1725,7 +1725,7 @@
                    {:form sexpr :expected (some-> expected e/->string)}))
     (let [fields (:fields sinfo)
           optional (:optional sinfo #{})
-          given (into {} (map (fn [[k v]] [(name k) v])) sexpr)
+          given (into {} (map (fn [[k v]] [(subs (str k) 1) v])) sexpr)
           unknown (remove (set fields) (keys given))
           mk-name (name/from-string (str tn ".mk"))
           ^ansatz.kernel.ConstantInfo mk (env/lookup (elab-env est) mk-name)
@@ -2342,7 +2342,8 @@
                 ((requiring-resolve 'ansatz.malli/schema->type-expr) (second sexpr))
           ;; (:field struct) → structure projection
                 (keyword? head)
-                (let [field-name (name head)
+                (let [;; the full key, namespace kept: malli records name fields :ns/k
+                      field-name (subs (str head) 1)
                       default? (= 3 (count sexpr))
                       struct-expr (elab-term est (second sexpr))
                       struct-type (whnf-with-mvars est (infer-with-mvars est struct-expr))

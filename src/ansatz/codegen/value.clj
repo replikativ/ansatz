@@ -189,7 +189,7 @@
       ;; a malli record omits an optional key whose value is `none` (nil)
       (let [optional (get-in @ingest/structure-registry [sname :optional] #{})]
         (into (array-map)
-              (keep (fn [[[k _] v]] (when-not (and (nil? v) (optional (name k))) [k v])))
+              (keep (fn [[[k _] v]] (when-not (and (nil? v) (optional (subs (str k) 1))) [k v])))
               (map vector fds fields))))))
 
 (defn runtime-ctor

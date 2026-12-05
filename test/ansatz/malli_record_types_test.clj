@@ -84,6 +84,23 @@
     (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-display :runs 20))))
     (is (= 20 (:ok (am/check-verified! 'ansatz.malli-record-types-test 'mpt-has-display :runs 20))))))
 
+(m/=> mpt-system [:=> [:cat [:map [:acme.code/code :string]
+                              [:acme.code/system {:optional true} :string]
+                              [:acme.element/type :string]]]
+                  :string])
+
+(deftest test-namespaced-keys
+  @booted
+  (testing "namespaced keys keep their namespace: two fields named `type` stay distinct"
+    (is (= ["String" "String"]
+           (field-types [:map [:acme.element/type :string] [:acme.code/type :string]]))))
+  (testing "keyword access with a namespaced key reads the right field at runtime"
+    (let [f (define! 'mpt-system
+              '(ansatz.core/defn mpt-system [c] (:acme.code/system c (:acme.element/type c))))]
+      (is (= "http://example.org/codes" (f {:acme.code/code "1" :acme.code/system "http://example.org/codes"
+                                    :acme.element/type "Code"})))
+      (is (= "Code" (f {:acme.code/code "1" :acme.element/type "Code"}))))))
+
 (def ^:private Code [:map [:system {:optional true} :string] [:code :string]])
 
 (def ^:private Reading [:map [:status :string] [:code Code]
