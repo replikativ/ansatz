@@ -1489,6 +1489,8 @@
             t0 (elab-term (at est-x t-form) t-form)
             e0 (when has-else? (elab-term (at est e-form) e-form))
             T (zonk est (or declared (infer-with-mvars est-x (if (and e0 (numeral? t0)) e0 t0))))
+            ;; an else branch that is nil or [] takes its element type from the result type
+            _ (when (and e0 (not (numeral? e0))) (unify! est (infer-with-mvars est e0) T))
             tn (type-head-name est T)
             t1 (num-lit-at-type est-x T tn t0)
             e1 (if has-else? (num-lit-at-type est T tn e0) (nil-at-type est sexpr T))
