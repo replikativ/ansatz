@@ -63,3 +63,20 @@
     (is (true? ((run-fn 'et-neg-cmp) 0))))
   (testing "at Nat it is an error, not a literal"
     (is (thrown? Exception (a/defn et-neg-nat [x :- Nat] Nat -1)))))
+
+(deftest numeral-only-operator-takes-the-comparison-type
+  ;; Lean: `((1 + 2 : Int) < 4)`. binop% analyses the operands with the expected type, so an
+  ;; operator whose operands are all numerals runs at the comparison's carrier, as a bare
+  ;; numeral there does; it does not default to Nat on its own.
+  (testing "an explicit-type comparison"
+    (is (proves '[x :- Int] '(< Int (+ 1 2) 4) '[(omega)]))
+    (is (proves '[x :- Int] '(=> (>= Int x (- 0 3)) (> Int (+ x 4) 0)) '[(intro h0) (omega)])
+        "Int subtraction, not truncated Nat subtraction")
+    (is (proves '[x :- Int] '(=> (>= Int x (* -1 3)) (> Int (+ x 4) 0)) '[(intro h0) (omega)])
+        "a negative numeral under the operator is an Int, not a Nat literal")
+    (is (proves '[x :- Int] '(=> (>= Int x -3) (> Int (+ x 4) 0)) '[(intro h0) (omega)])
+        "a bare negative numeral, as before"))
+  (testing "Nat stays the default where nothing fixes a type"
+    (is (proves '[] '(< Nat (+ 1 2) 4) '[(decide)]))
+    (is (proves '[] '(= Nat (- 2 3) 0) '[(rfl)]) "truncated Nat subtraction")
+    (is (thrown? Exception (proves '[] '(< Nat (* -1 3) 4) '[(decide)])))))
