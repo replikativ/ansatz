@@ -39,7 +39,7 @@
       (try
         (spit (.toFile temp) contents :encoding "UTF-8")
         (Files/move temp path (into-array CopyOption [StandardCopyOption/ATOMIC_MOVE
-                                                     StandardCopyOption/REPLACE_EXISTING]))
+                                                      StandardCopyOption/REPLACE_EXISTING]))
         (finally (Files/deleteIfExists temp))))
     ;; An unavailable cache leaves the checked result usable.
     (catch IOException _ nil)

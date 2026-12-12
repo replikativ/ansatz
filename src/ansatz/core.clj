@@ -311,7 +311,7 @@
           true (:env (replay/replay decls :stop-on-error? true))
           :cached (:env (replay/replay decls :verify? false :stop-on-error? true))
           false (let [^Env loaded (:env (replay/replay-from-env (Env/trustedPrimitiveBootstrap) decls
-                                                              :verify? false :stop-on-error? true))]
+                                                                :verify? false :stop-on-error? true))]
                   (.withTrustedPrimitiveBindings loaded)))))))
 
 (clojure.core/defn- activate-bundled-medium! [verify? verification-cache]
