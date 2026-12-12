@@ -1606,7 +1606,7 @@
 
 (def ^:private identity-keys
   "What a checkpoint's verdicts are about; any difference refuses a resume."
-  [:admission-rules :store-roots :order-digest :settings])
+  [:admission-rules :primitive-reference :store-roots :order-digest :settings])
 
 (defn- checkpoint-identity
   "What a checkpoint's verdicts are about: the kernel's admission rules, the branch's
@@ -1616,6 +1616,7 @@
   (let [meta (:branch-meta snapshot)]
     {:branch (:branch snapshot) :workers workers :total total
      :admission-rules TypeChecker/ADMISSION_RULES
+     :primitive-reference ((requiring-resolve 'ansatz.kernel.primitives/reference-digest))
      :store-roots (mapv #(some-> (get meta %) str) [:env-root :exprs-root :names-root :levels-root])
      :order-digest (:order-digest snapshot)
      :settings (select-keys meta [:quot-enabled :name-order :dag-storage?])}))

@@ -1029,7 +1029,7 @@ public final class Reducer {
         if (e.tag != Expr.APP) return null;
         Expr f = (Expr) e.o0;
         if (f.tag != Expr.APP) {
-            if (!isNatSuccConst(f)) return null;
+            if (!isNatSuccConst(f) || !env.supportsPrimitive(Name.NAT)) return null;
             BigInteger v = natLitExt(whnf((Expr) e.o1));
             if (v == null) return null;
             final BigInteger pred = v;
@@ -1046,6 +1046,8 @@ public final class Reducer {
         if (a == null) return null;
         BigInteger b = natLitExt(whnf((Expr) e.o1));
         if (b == null) return null;
+        if (!env.supportsPrimitive(n) || !env.supportsPrimitive(Name.NAT)) return null;
+        if ((n == Name.NAT_BEQ || n == Name.NAT_BLE) && !PrimitiveBindings.supportsBool(env)) return null;
         checkFuel();
         return natBinop(n, a, b);
     }
@@ -1148,9 +1150,15 @@ public final class Reducer {
         Expr major = recArgs[majorIdx];
         if (rec.isK && inferFn != null) major = toCnstrWhenK(rec, major, cheapRec, cheapProj);
         major = recWhnf(major, cheapRec, cheapProj);
-        if (major.tag == Expr.LIT_NAT) major = natLitToConstructor((BigInteger) major.o0);
-        else if (major.tag == Expr.LIT_STR) major = recWhnf(stringLitToConstructor(major), cheapRec, cheapProj);
-        else if (inferFn != null) major = toCnstrWhenStructure(getMajorInductName(rec), major, cheapRec, cheapProj);
+        if (major.tag == Expr.LIT_NAT) {
+            if (!env.supportsPrimitive(Name.NAT)) return null;
+            major = natLitToConstructor((BigInteger) major.o0);
+        } else if (major.tag == Expr.LIT_STR) {
+            if (!PrimitiveBindings.supportsStringExpansion(env)) return null;
+            major = recWhnf(stringLitToConstructor(major), cheapRec, cheapProj);
+        } else if (inferFn != null) {
+            major = toCnstrWhenStructure(getMajorInductName(rec), major, cheapRec, cheapProj);
+        }
         Expr ctor = getAppFn(major);
         if (ctor.tag != Expr.CONST) return null;
         ConstantInfo.RecursorRule rule = null;
@@ -1284,7 +1292,10 @@ public final class Reducer {
     /** Lean's reduce_proj_core: field `idx` of a constructor of structure `sname` (a string
      *  literal is expanded first). Null when `c` is no such constructor application. */
     public Expr reduceProjCore(Expr c, Name sname, long idx) {
-        if (c.tag == Expr.LIT_STR) c = whnf(stringLitToConstructor(c));
+        if (c.tag == Expr.LIT_STR) {
+            if (!PrimitiveBindings.supportsStringExpansion(env)) return null;
+            c = whnf(stringLitToConstructor(c));
+        }
         Object[] fa = getAppFnArgs(c);
         Expr mk = (Expr) fa[0];
         if (mk.tag != Expr.CONST) return null;

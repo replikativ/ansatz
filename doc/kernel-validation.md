@@ -28,6 +28,34 @@ The standard suite includes targeted checks for:
 - Trace and phased-trace declaration checking entry points.
 - Kernel trace comparison and curation utilities.
 
+## Reusing Local Verification
+
+```clojure
+(a/load-init! :verify? true :verification-cache "/path/to/local-cache")
+(a/load-export! "library.ndjson" :verification-cache "/path/to/local-cache")
+```
+
+The cache records successful kernel replays under the input SHA-256, the
+admission rules, and the shipped primitive reference digest. Use a directory
+whose contents you trust. For an export file, the loader confirms that the
+bytes it parsed match the cached identity before activating the environment.
+A missing entry triggers verification. A cache that cannot be written leaves
+the verified result usable for the current call. Default Init startup uses the
+shipped bundle without needing a cache directory.
+
+For checked imports, the kernel enables native reductions only when the
+declarations they depend on match the shipped primitive reference. Other
+definitions use ordinary kernel reduction. When updating the bundled Lean
+prelude, regenerate the reference after installing the new bundle.
+
+```bash
+clojure -T:build javac
+clojure -M scripts/export-kernel-primitives.clj resources/ansatz/kernel-primitives.ndjson.gz
+```
+
+The Lean 4.33.1 reference was generated from the Init bundle at `fa751eda`
+for imports from that release, including the older Mathlib tier.
+
 ## Full Mathlib Verification
 
 Use the PSS-backed imported store for the authoritative full-corpus check. The

@@ -298,7 +298,7 @@
       (is (= (e/lit-nat 0) (red/whnf (Env.) zero-const)))))
 
   (testing "Nat.succ(lit 3) = lit 4"
-    (let [r (mk-reducer)
+    (let [r (mk-reducer (Env/trustedPrimitiveBootstrap))
           succ-const (e/const' Name/NAT_SUCC [])
           result (.whnf r (e/app succ-const (e/lit-nat 3)))]
       (is (= (e/lit-nat 4) result)))))
@@ -308,7 +308,7 @@
 ;; ============================================================
 
 (deftest nat-binop-test
-  (let [env (Env.)
+  (let [env (Env/trustedPrimitiveBootstrap)
         r (mk-reducer env)]
     (testing "Nat.add 2 3 = 5"
       (let [add (e/const' Name/NAT_ADD [])
@@ -352,9 +352,16 @@
         (is (some? result))
         (is (= Name/BOOL_FALSE (.o0 ^Expr result)))))))
 
+(deftest checked-reduction-requires-primitive-bindings
+  (let [r (mk-reducer)
+        add (e/const' Name/NAT_ADD [])
+        term (e/app (e/app add (e/lit-nat 2)) (e/lit-nat 3))]
+    (is (nil? (.reduceNat r term)))
+    (is (= term (.whnf r term)))))
+
 (deftest nat-pow-exponent-bound-test
   (testing "native Nat.pow / shiftLeft are bounded by the RESULT size (lean4#14849), estimated before evaluating"
-    (let [r (mk-reducer (Env.))
+    (let [r (mk-reducer (Env/trustedPrimitiveBootstrap))
           pow (e/const' Name/NAT_POW [])
           reduce-pow (fn [base exp]
                        (.reduceNat r (e/app (e/app pow (e/lit-nat base)) (e/lit-nat exp))))]

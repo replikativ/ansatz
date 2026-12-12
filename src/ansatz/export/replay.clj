@@ -308,7 +308,7 @@
         :error "inductive bundle member encountered outside bundle head"})
 
       :else
-      (let [[env' result] (replay-one (:env state) ci)]
+      (let [[env' result] (replay-one (:env state) ci (:check-bodies? state))]
         (record-stream-result (assoc state :env env') result)))))
 
 (defn- flush-stream-quotients
@@ -334,7 +334,7 @@
     (:deferred-non-safe-tail state)
     (update state :deferred-non-safe-tail conj ci)
 
-    (non-safe/non-safe-definition? ci)
+    (and (:check-bodies? state) (non-safe/non-safe-definition? ci))
     (let [state (flush-stream-bundle state)
           tail (conj (or (:pending-quotient-decls state) []) ci)]
       (-> state
@@ -373,16 +373,18 @@
    input with a missing primitive may therefore retain the remaining stream.
    From the first non-safe DEF, retain the remaining suffix until EOF and replay
    it through the same SCC engine as vector replay. Memory is proportional to
-   that suffix; files containing only safe definitions remain streaming."
-  [path & {:keys [verbose?] :or {verbose? false}}]
+   that suffix; files containing only safe definitions remain streaming.
+   With `:check-bodies? false`, skip ordinary declaration checking and still
+   reconstruct inductive and quotient packages. The caller must trust the input."
+  [path & {:keys [verbose? check-bodies? source-label] :or {verbose? false check-bodies? true}}]
   (run-with-large-stack
    (fn []
-     (println "Streaming replay of" path "...")
+     (println "Streaming replay of" (or source-label path) "...")
      (let [start-time (System/currentTimeMillis)
            env (env/empty-env)
            result (parser/parse-ndjson-file-streaming
                    path
-                   {:env env :ok 0 :errors 0 :error-names []}
+                   {:env env :ok 0 :errors 0 :error-names [] :check-bodies? check-bodies?}
                    (fn [state ci]
                      (let [state' (process-stream-decl state ci)
                            result (:last-result state')]
