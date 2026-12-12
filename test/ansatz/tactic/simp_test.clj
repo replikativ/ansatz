@@ -20,9 +20,13 @@
       (throw (ex-info "bundled Init unavailable" {}))))
 
 (defn- mk-nat-pow-expr [base exponent]
-  (let [nat (e/const' (name/from-string "Nat") [])]
+  (let [nat (e/const' (name/from-string "Nat") [])
+        nat-pow (e/app* (e/const' (name/from-string "instHPow") [lvl/zero lvl/zero])
+                        nat nat
+                        (e/app* (e/const' (name/from-string "instPowNat") [lvl/zero])
+                                nat (e/const' (name/from-string "instNatPowNat") [])))]
     (e/app* (e/const' (name/from-string "HPow.hPow") [lvl/zero lvl/zero lvl/zero])
-            nat nat nat nat (e/lit-nat base) (e/lit-nat exponent))))
+            nat nat nat nat-pow (e/lit-nat base) (e/lit-nat exponent))))
 
 (deftest test-nat-reduce-pow-exponent-bound
   (let [env (require-env)
