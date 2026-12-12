@@ -19,6 +19,25 @@
   (or @init-medium-env
       (throw (ex-info "bundled Init unavailable" {}))))
 
+(defn- mk-nat-pow-expr [base exponent]
+  (let [nat (e/const' (name/from-string "Nat") [])]
+    (e/app* (e/const' (name/from-string "HPow.hPow") [lvl/zero lvl/zero lvl/zero])
+            nat nat nat nat (e/lit-nat base) (e/lit-nat exponent))))
+
+(deftest test-nat-reduce-pow-exponent-bound
+  (let [env (require-env)
+        st (tc/mk-tc-state env)
+        reduce-pow (fn [exponent]
+                     (#'simp/try-hpow-reduce st (mk-nat-pow-expr 2 exponent) {}))]
+    (testing "Nat.reducePow still reduces exponents below the threshold"
+      (let [result (reduce-pow 10)]
+        (is (some? result))
+        (is (= 1024 (e/lit-nat-val (:expr result))))))
+    (testing "the inclusive exponent threshold remains reducible"
+      (is (some? (reduce-pow 256))))
+    (testing "exponents above the default threshold are not evaluated"
+      (is (nil? (reduce-pow 257))))))
+
 (deftest test-simp-succeeds-when-target-is-unchanged
   (let [nat (e/const' (name/from-string "Nat") [])
         goal-type (e/forall' "n" nat
