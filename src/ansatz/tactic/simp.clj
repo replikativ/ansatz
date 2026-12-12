@@ -2295,7 +2295,9 @@
             b (get-nat-value? st (nth args 5))]
         (when (and a b (= (first args) (e/const' nat-name [])))
           (cond
-            (and (= hname hpow-name) (simproc-enabled? config "Nat.reducePow"))
+            (and (= hname hpow-name)
+                 (simproc-enabled? config "Nat.reducePow")
+                 (<= b 256))
             (mk-result (e/lit-nat (.pow (biginteger a) (int b))))
             (and (= hname hdiv-name) (simproc-enabled? config "Nat.reduceDiv"))
             (when (pos? b) (mk-result (e/lit-nat (quot a b))))
