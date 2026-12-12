@@ -36,9 +36,9 @@ The standard suite includes targeted checks for:
 ```
 
 The cache records successful kernel replays under the input SHA-256, the
-admission rules, and the shipped primitive reference digest. Use a directory
-whose contents you trust. For an export file, the loader confirms that the
-bytes it parsed match the cached identity before activating the environment.
+admission rules, the kernel's numeral size limit, and the shipped primitive
+reference digest. Use a directory whose contents you trust. The export loader
+confirms the parsed bytes match the cached identity before activating the environment.
 A missing entry triggers verification. A cache that cannot be written leaves
 the verified result usable for the current call. Default Init startup uses the
 shipped bundle without needing a cache directory.

@@ -39,10 +39,11 @@
                            (swap! checks conj check-bodies?)
                            (original source options))]
              (io/copy (io/file "test-data/Nat.add_succ.ndjson") path)
-             (dotimes [_ 2]
+             (binding [*print-length* 1 *print-level* 1]
+               (dotimes [_ 2]
+                 (is (= 32 (:declarations (a/load-export! path :verification-cache cache-dir)))))
+               (spit path "\n" :append true)
                (is (= 32 (:declarations (a/load-export! path :verification-cache cache-dir)))))
-             (spit path "\n" :append true)
-             (is (= 32 (:declarations (a/load-export! path :verification-cache cache-dir))))
              (let [before (a/env)]
                (with-redefs [replay/replay-file-streaming
                              (fn [source & options]

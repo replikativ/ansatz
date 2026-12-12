@@ -31,7 +31,7 @@
             [ansatz.export.evidence :as evidence]
             [ansatz.export.parser :as parser]
             [ansatz.export.types])
-  (:import [ansatz.kernel Name Level Expr ConstantInfo ConstantInfo$RecursorRule Env ExprStore TypeChecker InductiveBundle]
+  (:import [ansatz.kernel Name Level Expr ConstantInfo ConstantInfo$RecursorRule Env ExprStore Reducer TypeChecker InductiveBundle]
            [ansatz.export.types CIShell]
            [org.replikativ.persistent_sorted_set PersistentSortedSet IStorage Leaf Branch Settings RefType]
            [java.security MessageDigest]
@@ -1606,7 +1606,7 @@
 
 (def ^:private identity-keys
   "What a checkpoint's verdicts are about; any difference refuses a resume."
-  [:admission-rules :primitive-reference :store-roots :order-digest :settings])
+  [:admission-rules :primitive-reference :nat-max-bytes :store-roots :order-digest :settings])
 
 (defn- checkpoint-identity
   "What a checkpoint's verdicts are about: the kernel's admission rules, the branch's
@@ -1617,6 +1617,7 @@
     {:branch (:branch snapshot) :workers workers :total total
      :admission-rules TypeChecker/ADMISSION_RULES
      :primitive-reference ((requiring-resolve 'ansatz.kernel.primitives/reference-digest))
+     :nat-max-bytes Reducer/NAT_MAX_BYTES
      :store-roots (mapv #(some-> (get meta %) str) [:env-root :exprs-root :names-root :levels-root])
      :order-digest (:order-digest snapshot)
      :settings (select-keys meta [:quot-enabled :name-order :dag-storage?])}))

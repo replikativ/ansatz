@@ -3,7 +3,7 @@
   (:require [ansatz.export.replay :as replay]
             [ansatz.kernel.primitives :as primitives]
             [clojure.java.io :as io])
-  (:import [ansatz.kernel TypeChecker]
+  (:import [ansatz.kernel Reducer TypeChecker]
            [java.io IOException OutputStream]
            [java.math BigInteger]
            [java.nio.charset StandardCharsets]
@@ -17,11 +17,11 @@
 (defn- hex [^bytes digest] (format "%064x" (BigInteger. 1 digest)))
 
 (defn- receipt [directory mode input]
-  (let [identity [:ansatz-verification/v1 mode TypeChecker/ADMISSION_RULES
-                  (primitives/reference-digest) input]
-        contents (pr-str identity)
+  (let [contents (str "ansatz-verification/v2\n" (name mode) "\n" TypeChecker/ADMISSION_RULES "\n"
+                      (Long/toUnsignedString Reducer/NAT_MAX_BYTES) "\n"
+                      (primitives/reference-digest) "\n" input "\n")
         key (hex (.digest (sha256) (.getBytes contents StandardCharsets/UTF_8)))]
-    [(.toPath (io/file directory (str key ".edn"))) contents]))
+    [(.toPath (io/file directory (str key ".receipt"))) contents]))
 
 (defn- recorded? [[^Path path ^String contents]]
   (try
