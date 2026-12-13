@@ -70,23 +70,33 @@
    explicit (implicit and instance arguments), so `@id (Id Nat) x` and `@id Nat x` share it.
    Lean hashes; the key here is the data itself. Proof arguments stay in the key."
   [st e]
-  (case (e/tag e)
-    :app (let [[f args] (e/get-app-fn-args e)
-               infos (loop [t (try (tc/infer-type st f) (catch clojure.lang.ExceptionInfo _ nil))
-                            acc []]
-                       (if (and t (e/forall? t) (< (count acc) (count args)))
-                         (recur (e/forall-body t) (conj acc (e/forall-info t)))
-                         acc))]
-           (into [(or (when (e/const? f) (canon-arith-heads (e/const-name f))) (canon-key st f))]
-                 (keep-indexed (fn [i a] (when (= :default (get infos i :default)) (canon-key st a))))
-                 args))
-    :const (e/const-name e)
-    :mdata (canon-key st (e/mdata-expr e))
-    :lam [:lam (canon-key st (e/lam-type e)) (canon-key st (e/lam-body e))]
-    :forall [:forall (canon-key st (e/forall-type e)) (canon-key st (e/forall-body e))]
-    :let [:let (canon-key st (e/let-value e)) (canon-key st (e/let-body e))]
-    :proj [:proj (e/proj-idx e) (canon-key st (e/proj-struct e))]
-    e))
+  ;; A shared arithmetic DAG can be exponentially larger when walked as a tree.
+  ;; Cache only during this traversal, under the same typing context.
+  (let [seen (java.util.IdentityHashMap.)]
+    (letfn [(visit [x]
+              (or (.get seen x)
+                  (let [key (build x)]
+                    (.put seen x key)
+                    key)))
+            (build [e]
+              (case (e/tag e)
+                :app (let [[f args] (e/get-app-fn-args e)
+                           infos (loop [t (try (tc/infer-type st f) (catch clojure.lang.ExceptionInfo _ nil))
+                                        acc []]
+                                   (if (and t (e/forall? t) (< (count acc) (count args)))
+                                     (recur (e/forall-body t) (conj acc (e/forall-info t)))
+                                     acc))]
+                       (into [(or (when (e/const? f) (canon-arith-heads (e/const-name f))) (visit f))]
+                             (keep-indexed (fn [i a] (when (= :default (get infos i :default)) (visit a))))
+                             args))
+                :const (e/const-name e)
+                :mdata (visit (e/mdata-expr e))
+                :lam [:lam (visit (e/lam-type e)) (visit (e/lam-body e))]
+                :forall [:forall (visit (e/forall-type e)) (visit (e/forall-body e))]
+                :let [:let (visit (e/let-value e)) (visit (e/let-body e))]
+                :proj [:proj (e/proj-idx e) (visit (e/proj-struct e))]
+                e))]
+      (visit e))))
 
 (defn- intern-atom
   "Intern an expression as an atom. Returns [table' idx].

@@ -805,3 +805,10 @@
                            (= Nat (ite (= Nat 1 2) a b) b) (simp))))
   (is (proves? '(a/theorem ite-simp-all [x :- Nat, a :- Nat, b :- Nat, h :- (= Nat (ite (= Nat x x) a b) b)]
                            (= Nat a b) (simp_all)))))
+
+(deftest repeated-registration-replaces-priority-in-place
+  (let [prio (atom 0)
+        result (ansatz.tactic.simp.simp-theorems/replay-set
+                ["first" "second" "first"]
+                (fn [entry] {:theorems [(assoc entry :prio (swap! prio inc))]}))]
+    (is (= [["first" 3] ["second" 2]] (mapv (juxt :name :prio) (:entries result))))))
