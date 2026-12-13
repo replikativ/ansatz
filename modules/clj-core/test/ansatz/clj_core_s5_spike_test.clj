@@ -72,5 +72,6 @@
         (println "S5 real-evaluator probe:" (mapv (juxt :form :ms) rows)
                  "total" (Math/round (/ (- (System/nanoTime) t0) 1e6)) "ms"))
       (doseq [n ["CljCore.S5spike.ev_val" "CljCore.S5spike.lift_let"
-                 "CljCore.S5spike.lift_bound_next" "CljCore.S5spike.ev_let_val"]]
+                 "CljCore.S5spike.lift_bound_next" "CljCore.S5spike.ev_let_val"
+                 "CljCore.S5spike.example_two" "CljCore.S5spike.example_three"]]
         (is (theorem-ok? n) n)))))

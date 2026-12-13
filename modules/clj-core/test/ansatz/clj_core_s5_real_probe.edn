@@ -67,3 +67,26 @@
                                      v :- CljCore.Tm, b :- CljCore.Tm, hv :- (= Bool (CljCore.isVal v) true)]
   (= CljCore.Out (CljCore.ev H orc w h dyn qt a q (CljCore.Tm.let_ v b)) (CljCore.Out.next a q (CljCore.subst 0 v b)))
   (simp [CljCore.ev (CljCore.S5spike.ev_val v hv H orc w h dyn qt a q)]))
+
+;; The worked example in doc/semantics.md, after lowering. No assumptions on
+;; the profile, oracle or initial store. Count the final observation separately.
+(a/defn CljCore.S5spike.example [] CljCore.Tm
+  (CljCore.Tm.let_ CljCore.nilTm
+    (CljCore.Tm.if_ (CljCore.Tm.var 0) (CljCore.Tm.throw_ CljCore.nilTm)
+      (CljCore.Tm.lit (CljCore.Atom.bool true)))))
+
+(a/theorem CljCore.S5spike.example_two
+  [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, s :- Nat,
+   h :- CljCore.Heap, a :- Nat, q :- Nat, out :- (List CljCore.Tm)]
+  (= CljCore.Result
+     (CljCore.run H orc 2 (CljCore.Config.mk w s h a q out CljCore.S5spike.example))
+     CljCore.Result.exhausted)
+  (rfl))
+
+(a/theorem CljCore.S5spike.example_three
+  [H :- CljCore.Host, orc :- CljCore.Oracle, w :- CljCore.World, s :- Nat,
+   h :- CljCore.Heap, a :- Nat, q :- Nat, out :- (List CljCore.Tm)]
+  (= CljCore.Result
+     (CljCore.run H orc 3 (CljCore.Config.mk w s h a q out CljCore.S5spike.example))
+     (CljCore.Result.val (CljCore.Tm.lit (CljCore.Atom.bool true))))
+  (rfl))

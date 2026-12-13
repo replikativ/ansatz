@@ -4,6 +4,10 @@
      Public License 1.0 (see ../LICENSE and ../NOTICE). Paths in this document are relative to the
      repository root; CljCore's own files live under modules/clj-core/. -->
 
+**Start with [How does a Clojure expression get its value?](semantics.md)** for a
+worked example, the two sets of rules and a guide to what has been proved.
+This file records engineering decisions and proof plans.
+
 **Status: design proposal for review, revision 3. Step S1a (the representation spike) is done: variant M, the mutual block (§3.1, §8). S1b (types, syntax, embeddings), S2 (the evaluator, loader and front end for the pure special forms) and S3 (state and the oracle) are built, completing M1a; "S2 as built" and "S3 as built" in §8 list where they refine this note. S4 (the library and the five host profiles on the full M0 corpus) is built in two stages, "S4, stage 1 as built" and "S4, stage 2 as built" in §8. S4b (real laziness, §10) is built: §10.13. No-claim causes, the fragment boundary and the
 library additions of D23–D26 are built: §11. S5 (the clocked big-step relation, its equivalence with
 `run`, and the metatheory) is planned in §12, for review, backed by a kernel-checked spike (§12.9).**
@@ -1234,10 +1238,10 @@ Every step leaves these passing: `clojure -M:formal:test-formal`, `clojure -M:te
 
 - It is executable under a fixed oracle.
 - The harness checks it against the real hosts.
-- Klara's CEK machine is checked against it (through λK and Theorem A).
-- The other styles are proved equivalent to it, never the other way round.
+- The proposed Klara bridge would check its CEK machine against this reference.
+- Equivalence with the other styles is a proof goal.
 
-**Big-step, clocked.**
+**Big-step, clocked (proposed, see §12).**
 
 - An inductive relation `c ⇓[or] o` (a configuration evaluates to an outcome, for oracle `or`),
   and a fuel-indexed evaluator `eval n c`. This is clocked semantics in the style of Owens et al.,
@@ -1253,7 +1257,7 @@ Every step leaves these passing: `clojure -M:formal:test-formal`, `clojure -M:te
 - The rules are written as Clojure readers expect: one rule per special form, premises for
   subterms.
 
-**Denotational.**
+**Denotational (future work).**
 
 - A monadic translation `⟦·⟧ : Tm → Env → M Outcome` into Lean's own type theory, in Moggi's style
   (a shallow embedding).
@@ -1286,7 +1290,9 @@ Every step leaves these passing: `clojure -M:formal:test-formal`, `clojure -M:te
 
 ### 5.2 Rendering from the mechanization
 
-Figures are generated from the kernel definitions, not written by hand:
+The [sample figures](semantics.md) are hand-written. The eventual renderer should
+generate the formal rules from kernel definitions. The surrounding exposition can
+introduce one concept at a time.
 
 - each constructor of an inductive relation becomes an inference rule: Prop arguments are premises,
   the index is the conclusion;
@@ -1294,9 +1300,10 @@ Figures are generated from the kernel definitions, not written by hand:
 - names are recovered from de Bruijn indices (by binder hints, as λK's term data names binders by
   depth, `lk/prim.clj` ns doc).
 
-The output is LaTeX and Markdown. The figures in a paper are therefore exactly what is checked. The
-approach is Ott-like, but the source is the mechanization, not a separate specification. Typed
-children (§3.1) are what make the rules read as Clojure rather than as an encoding.
+The intended outputs are LaTeX and Markdown. An inference rule printed directly
+from a constructor, a proved consequence and an informal simplification should
+be distinguishable. A hand-written figure is an illustration until its connection
+to the definitions has been checked.
 
 ### 5.3 Public target: "Clojure Core Semantics"
 
@@ -2762,14 +2769,20 @@ of 112 s was taken under other load; these runs are the comparison.
 
 ## 12. S5: clocked big-step and metatheory — plan
 
-**Status: proposal for review** (the same flow as S4b: this plan is reviewed, then built). The
-decisions it proposes are D27–D35 (§12.10); the questions for review are Q23–Q27. A feasibility
-spike, kernel-checked, backs it (§12.9: the module test `clj-core-s5-spike-test`).
+**What is implemented?** CljCore already runs programs by small steps. This PR
+adds a [paper-style example](semantics.md) and proof experiments (§12.9).
+The big-step proof experiment uses a miniature language. The tests on CljCore
+itself concern its existing small-step evaluator.
+
+**What is proposed?** §§12.1–12.8 describe work still to do. The goal is a complete
+big-step semantics for CljCore together with a readable account of both semantics.
+The theorem table is a work list. T0 already exists. The equivalence in §12.3 is
+the main open proof obligation. Decisions and open questions are in §12.10.
 
 This section refines §5.1 (the styles), §8's S5 row and §10.9 (what S4b adds). Where it differs
 from them, it replaces them.
 
-### 12.1 What S5 delivers
+### 12.1 What S5 would deliver
 
 1. **The big-step relation** `Eval`, written `⟨σ, t⟩ ⇓ₖ ⟨σ', r⟩`, over the whole mutual block of
    §3.3 and §10.2: one rule per special form and runtime form, the primitive layer through the
@@ -3100,7 +3113,23 @@ spike's density is the basis (§12.9).
 
 ### 12.6 What the renderer needs (§5.2)
 
-The relation is written so that the renderer can read the figures off the kernel definitions:
+Present each feature with a Clojure program, a small-step trace and a big-step
+derivation of the same result. The [sample](semantics.md) sketches two sections.
+Introduce state when a program can observe it. Keep costs on the machine trace
+and in the formal appendix when they distract from the language rule.
+
+| Figure | Source of the rule | What needs checking |
+|---|---|---|
+| Small-step | Equations for `ev`, the relevant frame handlers and `settle` | Prove the displayed contraction or context law for `move` under its stated conditions. A local `ev` outcome alone may still be handled by a parent. |
+| Big-step | Constructors of `Eval` and its auxiliary judgments | Include every constructor in the reference, even if the paper groups cases. |
+| Simplified or combined rule | A theorem naming the original rules and the assumptions used | For example, justify combining binding entry and exit for a read-only body returning a value. |
+| Worked example | A closed core term shared by both presentations | Check the trace and the derivation independently, then compare their results and costs. |
+
+For the first implementation milestone, use the `let`/`if` example as a test
+of the whole path. The small-step budget checks already exist. Add the actual
+CljCore derivation, check the clocked evaluator on it and render both figures
+before extending the presentation to effects. Use the same full judgments for
+later features. The following conventions would support rendering big-step rules.
 
 - **One constructor per rule**, named after the form and the case (`Eval.let_`, `Eval.letA`,
   `EvalO.pub`); the name is the rule's label. Abort rules end in `A`/`B` (or carry a marker) so
@@ -3126,7 +3155,8 @@ The relation is written so that the renderer can read the figures off the kernel
 **Version 1 of the generated document** ("Clojure Core Semantics", §5.3), once S5.1–S5.4 are in:
 
 - core syntax: `Tm` and the fragment boundary (§11.2), values, the state;
-- the big-step rules: special forms, application (derived readable rules), exceptions and
+- small-step reductions, evaluation contexts and effect handlers paired with
+  the big-step rules for special forms, application (derived readable rules), exceptions and
   `finally`, vars and dynamic binding, atoms and volatiles, laziness (demands, forcing, chunking
   through the producers' ports), under the exception convention, with their move costs;
 - the primitive layer by reference: per primitive its host column and whether it is CljM through
@@ -3211,6 +3241,10 @@ arms through `simp_all`) in 5.2 s (REPL) and 6.2 s (test JVM); `lift_let` (the l
 `let_`), `lift_bound_next` (through `bound`, which extends `dyn`) and `ev_let_val` together in
 under 1 s. So proofs that
 unfold `ev` arm by arm are cheap; the cost of S5 is in the number of cases, not in `ev`'s size.
+
+The real probe also checks `example_two` and `example_three` by reduction on
+`CljCore.run` for the [worked example](semantics.md). Neither depends on
+the miniature language.
 
 **Not in the spike**: the expansion lemma for every redex (T6b), `eval`'s monotonicity and
 completeness (T7), effect outcomes with continuations (the spike has no `pub`/`store`, so T4 is
