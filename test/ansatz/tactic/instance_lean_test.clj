@@ -296,3 +296,12 @@
     (binding [config/*synth-max-steps* 5]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"resource bound"
                             (synth env registry (e/app (c "Ch") (nth (iterate #(e/app (c "List" lvl/zero) %) (c "Nat")) 10))))))))
+
+(deftest local-instance-cache-follows-the-environment
+  (let [[env _] (with-decls [["LocalClass" type0]] #{"LocalClass"} [])
+        ctx {:env env :index {} :class? #{(nm "LocalClass")}}
+        st (tc/mk-tc-state-with-locals env {100 {:name "i" :type (c "LocalClass")}})
+        locals (fn [env] (#'inst/local-instances (assoc ctx :env env) (assoc st :env env)))]
+    (is (= [[(nm "LocalClass") 100]] (locals env)))
+    (is (empty? (locals (base))))
+    (is (= [[(nm "LocalClass") 100]] (locals env)))))
