@@ -533,7 +533,7 @@
   (if (and (identical? f (e/app-fn app)) (identical? a (e/app-arg app)))
     app (e/app f a)))
 
-(defn- visit-unary-app [mctx go app f a]
+(defn- finish-app [mctx go app f a]
   (let [rebuilt (update-app app f a)
         [d left] (delayed-spine mctx f)]
     (if (= left 1) (try-expand-delayed go rebuilt d) rebuilt)))
@@ -628,11 +628,14 @@
                                      ;; Lean v4.33.1 library/instantiate_mvars.cpp:
                                      ;; instantiate_direct_fn::visit_app_beta.
                                      (beta-rev (go h) (mapv go (e/get-app-args expr)))
-                                     ;; Keep the recursive argument visit in go's own
-                                     ;; frame for deeply right-nested unary applications.
-                                     (if (identical? h (e/app-fn expr))
-                                       (visit-unary-app mctx go expr (go h) (go (e/app-arg expr)))
-                                       (visit-app-prefixes mctx go cache expr))))
+                                     ;; Visit the outer argument in go's own stack frame,
+                                     ;; even for deeply right-nested multi-argument calls.
+                                     (let [f (e/app-fn expr)]
+                                       (finish-app mctx go expr
+                                                   (if (and (e/app? f) (.hasMVar f) (not (.containsKey cache f)))
+                                                     (visit-app-prefixes mctx go cache f)
+                                                     (go f))
+                                                   (go (e/app-arg expr))))))
                             :lam (let [t (go (e/lam-type expr))
                                        b (go (e/lam-body expr))]
                                    (if (and (identical? t (e/lam-type expr))
