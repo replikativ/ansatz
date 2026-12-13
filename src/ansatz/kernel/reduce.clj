@@ -360,6 +360,24 @@
       (when (neg? remaining)
         (throw (ex-info "WHNF reduction fuel exhausted" {:cause :fuel-exhausted}))))))
 
+(defn- apply-beta
+  "Consume consecutive lambdas in one instantiateRev, in application order.
+   Continue if substitution exposes another lambda. Only simp's betaRev
+   looks through metadata, and only while arguments remain."
+  [f args strip-mdata?]
+  (let [args (vec args)
+        n (count args)]
+    (loop [f f start 0 i 0]
+      (cond
+        (and (< i n) (e/lam? f)) (recur (e/lam-body f) start (inc i))
+        (and strip-mdata? (< i n) (e/mdata? f)) (recur (e/mdata-expr f) start i)
+        (< start i) (let [body (if (= (inc start) i)
+                                 (e/instantiate1 f (nth args start))
+                                 (e/instantiate f (subvec args start i)))]
+                      (recur body i i))
+        (= i n) f
+        :else (reduce e/app f (subvec args i))))))
+
 (defn- whnf-core
   "Reduce to WHNF without delta unfolding."
   [env e lctx opts]
@@ -385,12 +403,7 @@
            (cond
              (e/lam? head')
              (do (check-fuel!)
-                 (let [result (loop [f head' args args]
-                                (if (and (e/lam? f) (seq args))
-                                  (recur (e/instantiate1 (e/lam-body f) (first args))
-                                         (rest args))
-                                  (reduce e/app f args)))]
-                   (recur env result lctx opts)))
+                 (recur env (apply-beta head' args false) lctx opts))
              :else
              (if-let [reduced (or (try-reduce-recursor env head' args nil nil nil opts)
                                   (try-reduce-quot env head' args (or (:proj-whnf-fn opts) (fn [env e] (whnf env e lctx opts)))))]

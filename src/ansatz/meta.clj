@@ -1611,10 +1611,7 @@
   [env x]
   (let [[h args] (e/get-app-fn-args x)]
     (when-let [body (#'red/try-unfold-def env h)]
-      (loop [f body args (seq args)]
-        (if (and args (e/lam? f))
-          (recur (e/instantiate1 (e/lam-body f) (first args)) (next args))
-          (reduce e/app f args))))))
+      (#'red/apply-beta body args false))))
 
 (defn- unfold-proj-inst
   "Lean's `unfoldProjInst?` (WHNF.lean): at `.instances` or `.implicit` a class projection
