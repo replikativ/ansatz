@@ -548,7 +548,7 @@
    (defm 'CljM.caseIn '[[x CljM.V] [cs CljM.V]] OV (bindB '(CljM.memC x cs) ['q] (boolV 'q)))
    (defm 'CljM.invoke3 '[[f CljM.V] [x CljM.V] [d CljM.V]] OV
      (vm 'f OV noneV {'vkw [['s] '(CljM.get3 x f d)] 'vsym [['s] '(CljM.get3 x f d)]
-                      'vmap [['e] '(CljM.get3 f x d)] 'vset [['e] '(CljM.get3 f x d)]}))])
+                      'vmap [['e] '(CljM.get3 f x d)]}))])
 
 (defn model-forms
   "The G2 model forms, in dependency order (after ansatz.clj-model's G1 forms)."

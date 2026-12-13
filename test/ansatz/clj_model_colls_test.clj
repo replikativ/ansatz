@@ -47,6 +47,13 @@
 
 (defn- big-map [] (zipmap (map #(keyword (str "k" %)) (range 10)) (range 10)))
 
+(deftest set-invocation-has-no-default-arity
+  (is (thrown? clojure.lang.ArityException (apply #{1} [1 2])))
+  (is (= 1 (run-op "CljM.invoke" #{1} 1)))
+  (is (= :none (run-op "CljM.invoke3" #{1} 1 2)))
+  (is (= :none (run-op "CljM.invoke3" #{1} 0 2)))
+  (is (= 2 (run-op "CljM.invoke3" {1 3} 0 2))))
+
 (deftest ops-at-runtime
   (doseq [[k args expected]
           [["CljM.seq" [[]] nil] ["CljM.seq" ['(1 2)] '(1 2)] ["CljM.first" [{:a 1}] [:a 1]]

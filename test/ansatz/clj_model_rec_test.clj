@@ -220,3 +220,8 @@
     (is (= reason (:reason (try (tr/translate form 'ansatz.clj-model-rec-test nil) nil
                                 (catch clojure.lang.ExceptionInfo ex (ex-data ex)))))
         (pr-str form))))
+
+(deftest literal-fuel-does-not-drive-symbolic-reduction
+  (is (= '(+ (+ 7 (CljM.weight x)) 1) (tr/default-fuel '[x x] 7)))
+  (is (= '(+ (+ (CljM.weight x) (CljM.weight y)) 1) (tr/default-fuel '[x y] 0)))
+  (is (= '(+ 7 1) (tr/default-fuel [] 7))))
