@@ -650,14 +650,37 @@
 ;; a/defmodel groups). The group's functional binds `self`, `tag` and k value parameters
 ;; (k = the most any member takes); member i reads the first ones.
 
-(defn- refers?
-  "Does `sym` occur in `form` (outside quote)?"
-  [form sym]
-  (cond (= form sym) true
-        (and (seq? form) (= 'quote (first form))) false
-        (map? form) (boolean (some #(refers? % sym) (mapcat identity form)))
-        (coll? form) (boolean (some #(refers? % sym) form))
-        :else false))
+(defn- fn-references
+  "Scan the bodies, not the name of the function being defined. Its own name
+   counts when used, unless a nested function or a local binding shadows it."
+  [arities]
+  (letfn [(bodies [bound arities]
+            (mapcat (fn [{:keys [params rest body]}]
+                      (walk (cond-> (into bound params) rest (conj rest)) body))
+                    arities))
+          (walk [bound x]
+            ;; A macro can contain syntax the translator never visits. Keep the
+            ;; conservative scan there, leaving refusals to actual translation.
+            (try (scan bound x)
+                 (catch clojure.lang.ExceptionInfo ex
+                   (if (= :clj/refused (:kind (ex-data ex)))
+                     (mapcat #(walk bound %) x)
+                     (throw ex)))))
+          (scan [bound x]
+            (cond
+              (symbol? x) (when-not (bound x) [x])
+              (and (seq? x) (= 'quote (first x))) nil
+              (and (seq? x) (not (bound (first x))) (#{'fn 'fn* 'clojure.core/fn} (first x)))
+              (let [{:keys [self arities]} (parse-fn x)]
+                (bodies (cond-> bound self (conj self)) arities))
+              (and (seq? x) (not (bound (first x)))
+                   (#{'let 'let* 'loop 'loop* 'clojure.core/let 'clojure.core/loop} (first x)))
+              (let [[scope refs] (reduce (fn [[scope refs] [sym init]]
+                                           [(conj scope sym) (into refs (walk scope init))])
+                                         [bound []] (partition 2 (destructure-bindings x (second x))))]
+                (into refs (mapcat #(walk scope %)) (nnext x)))
+              (coll? x) (mapcat #(walk bound %) x)))]
+    (bodies #{} arities)))
 
 (def ^:private recur-targets
   '#{fn fn* loop loop* letfn letfn* clojure.core/fn clojure.core/loop clojure.core/letfn})
@@ -677,7 +700,8 @@
 (defn recursive?
   "Does a parsed fn ({:self :arities}) call itself by name or `recur`?"
   [{:keys [self arities]}]
-  (boolean (some (fn [{:keys [body]}] (or (and self (refers? body self)) (recurs? body))) arities)))
+  (boolean (or (some (comp recurs? :body) arities)
+               (and self (some #{self} (fn-references arities))))))
 
 (defn int-weight
   "The magnitudes of the integer literals in `forms` (outside quote), at most Long/MAX_VALUE: a
