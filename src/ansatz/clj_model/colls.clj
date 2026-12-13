@@ -194,13 +194,6 @@
    (defm 'CljM.vec '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV (c 'vvec 'it))))
    (defm 'CljM.set '[[v CljM.V]] OV (bindV '(CljM.elems v) ['it] (bindV '(CljM.dedupO (CljM.ord v) it) ['r] (someV (c 'vset 'r)))))
    (defm 'CljM.reverse '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV (c 'vlist '(CljM.revC it CljM.V.vnil)))))
-   ;; keys/vals of any empty seqable are nil; of a non-empty non-map they throw
-   (defm 'CljM.keys '[[m CljM.V]] OV
-     (vm 'm OV (bindV '(CljM.elems m) ['it] (list 'if '(CljM.isNil it) (someV vnil*) noneV))
-         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.keysC e))))]}))
-   (defm 'CljM.vals '[[m CljM.V]] OV
-     (vm 'm OV (bindV '(CljM.elems m) ['it] (list 'if '(CljM.isNil it) (someV vnil*) noneV))
-         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.valsC e))))]}))
    ;; take/drop: lazy seqs; of a hash-ordered seq only the whole or nothing is known.
    ;; drop on a vector (clojure.lang.IDrop) is () when nothing remains; on another seq it may
    ;; be () or an empty lazy seq: no claim
@@ -520,6 +513,18 @@
    ;; key and val of a map entry; of anything else they throw (a vector is no Map.Entry)
    (defm 'CljM.key '[[e CljM.V]] OV (vm 'e OV noneV {'vment [['k 'w] (someV 'k)]}))
    (defm 'CljM.val '[[e CljM.V]] OV (vm 'e OV noneV {'vment [['k 'w] (someV 'w)]}))
+   ;; RT.keys/vals also project a seq of Map.Entry. Keep nil for an empty
+   ;; input and make no claim if any element fails the entry projection.
+   (defm 'CljM.keys '[[m CljM.V]] OV
+     (vm 'm OV (bindV '(CljM.elems m) ['it]
+                      (list 'if '(CljM.isNil it) (someV vnil*)
+                            (bindV '(CljM.mapC CljM.key it) ['r] (someV '(CljM.mkSeq (CljM.ord m) r)))))
+         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.keysC e))))]}))
+   (defm 'CljM.vals '[[m CljM.V]] OV
+     (vm 'm OV (bindV '(CljM.elems m) ['it]
+                      (list 'if '(CljM.isNil it) (someV vnil*)
+                            (bindV '(CljM.mapC CljM.val it) ['r] (someV '(CljM.mkSeq (CljM.ord m) r)))))
+         {'vmap [['e] (list 'if '(CljM.isNil e) (someV vnil*) (someV '(CljM.mkSeq (<= (CljM.clen e) 8) (CljM.valsC e))))]}))
    ;; (empty coll): the empty collection of coll's kind (a seq's is ()); nil for nil, a map
    ;; entry and anything that is not a collection
    (defm 'CljM.empty '[[v CljM.V]] OV

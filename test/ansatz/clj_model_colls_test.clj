@@ -158,3 +158,15 @@
     (is (some #(= "java.lang.ArithmeticException" (get-in % [:clojure :threw])) witnesses)))
   (is (= [1 2 2 0] (mapv code ["a" "b" "c" "z"])))
   (is (= :conforming (:status (cc/check-model! 'code :runs 30)))))
+
+(deftest keys-and-vals-project-entry-seqs
+  (let [m (array-map :a 3 :b 1 :c 2)
+        entries (reverse (sort-by val m))]
+    (doseq [[op project] [["CljM.keys" keys] ["CljM.vals" vals]]]
+      (doseq [input [m (seq m) entries (take 1 entries) () nil]]
+        (is (= (project input) (run-op op input))))
+      (is (= :none (run-op op [[1 2]])))
+      (is (= :none (run-op op (list (first entries) [:not :entry]))))
+      (let [unordered (assoc (m/edn->cljv (seq m)) 1 false)
+            result (:some (m/opt-value ((m/model-fn op) unordered)))]
+        (is (false? (second result)))))))
