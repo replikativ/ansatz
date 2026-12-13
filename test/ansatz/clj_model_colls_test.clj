@@ -151,7 +151,7 @@
 
 (deftest opaque-bind-continuations-preserve-sequence-values
   (let [hook (fn [& _] (fn [[s]] (list 'Option.bind (list 'Option.some s) 'opaqueModel)))
-        body (:body (tr/translate '(fn [x] (let [s (seq x)] (opaque-call s)))
+        body (:body (tr/translate '(fn [x] (let [s (seq x)] (run-op s)))
                                   'ansatz.clj-model-colls-test nil {:call-var hook}))]
     (is (= 'CljM.seq (first (second body))))
     (is (= 'opaqueModel (last (last (last body)))))))

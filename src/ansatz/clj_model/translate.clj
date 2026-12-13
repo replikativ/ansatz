@@ -219,6 +219,9 @@
   (let [test-only? (and (seq? term) (= 'CljM.seq (first term))
                         (seq? body) (= 'if (first body))
                         (= (list 'CljM.truthy x) (second body))
+                        ;; and/or return their operand on one branch. Check
+                        ;; that branch before walking the rest of a long chain.
+                        (not-any? #(= (list 'Option.some x) %) (drop 2 body))
                         (not-any? #{x} (tree-seq coll? seq (drop 2 body))))]
     (list 'Option.bind (if test-only? (list 'CljM.emptyQ (second term)) term)
           (list 'fn [x :- 'CljM.V]
