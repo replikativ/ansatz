@@ -100,8 +100,8 @@
                        :else (recur (inc j) depth true false))
           (= c \") (recur (inc j) depth true false)
           (#{\{ \[} c) (recur (inc j) (inc depth) false false)
-          (#{\} \]} c) (if (= 1 depth) (inc j) (recur (inc j) (dec depth) false false))
           (and (zero? depth) (#{\, \} \] \space} c)) j
+          (#{\} \]} c) (if (= 1 depth) (inc j) (recur (inc j) (dec depth) false false))
           :else (recur (inc j) depth false false))))))
 
 (defn- ordered-members
