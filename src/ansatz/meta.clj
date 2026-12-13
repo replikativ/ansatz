@@ -507,30 +507,58 @@
 (defn- fvar-id-from-expr [x]
   (when (e/fvar? x) (e/fvar-id x)))
 
-(defn- try-expand-delayed [mctx go expr]
-  (let [[head args] (e/get-app-fn-args expr)]
-    (if-not (e/mvar? head)
+(defn- delayed-spine [mctx expr]
+  (when (seq (:delayed-assignment mctx))
+    (loop [f expr n 0]
+      (if (e/app? f)
+        (recur (e/app-fn f) (inc n))
+        (when-let [d (and (e/mvar? f) (delayed-assignment mctx (e/mvar-id f)))]
+          [d (max 1 (- (count (:fvars d)) n))])))))
+
+(defn- try-expand-delayed [go expr {:keys [fvars mvar-id-pending]}]
+  (let [pending (go (e/mvar mvar-id-pending))]
+    ;; The pending value has already been zonked. Re-entering it with a fresh
+    ;; cache here would be exponential for nested delayed assignments.
+    (if (.hasExprMVar ^ansatz.kernel.Expr pending)
       expr
-      (let [id (e/mvar-id head)]
-        (if-let [{:keys [fvars mvar-id-pending]} (delayed-assignment mctx id)]
-          (if (> (count fvars) (count args))
-            expr
-            (let [pending (go (e/mvar mvar-id-pending))]
-              ;; Lean instantiateMVars: `if newVal.hasExprMVar then` keep the delayed
-              ;; application. `pending` is already instantiated, so any expression mvar
-              ;; left in it is unsolved; the O(1) flag decides, where re-zonking it
-              ;; (contains-unsolved-expr-mvar?) with a fresh cache re-entered every
-              ;; nested delayed assignment: exponential in their nesting depth.
-              (if (.hasExprMVar ^ansatz.kernel.Expr pending)
-                expr
-                (let [fvar-ids (mapv fvar-id-from-expr fvars)]
-                  (if (every? some? fvar-ids)
-                    (let [body (e/abstract-many pending fvar-ids)
-                          n (count fvar-ids)
-                          applied (e/instantiate body (subvec (vec args) 0 n))]
-                      (reduce e/app applied (subvec (vec args) n)))
-                    expr)))))
+      (let [ids (mapv fvar-id-from-expr fvars)]
+        (if (every? some? ids)
+          (let [args (e/get-app-args expr)
+                n (count ids)
+                body (e/abstract-many pending ids)]
+            (reduce e/app (e/instantiate body (subvec args 0 n)) (subvec args n)))
           expr)))))
+
+(defn- update-app [app f a]
+  (if (and (identical? f (e/app-fn app)) (identical? a (e/app-arg app)))
+    app (e/app f a)))
+
+(defn- finish-app [mctx go app f a]
+  (let [rebuilt (update-app app f a)
+        [d left] (delayed-spine mctx f)]
+    (if (= left 1) (try-expand-delayed go rebuilt d) rebuilt)))
+
+(defn- visit-app-prefixes [mctx go ^java.util.IdentityHashMap cache expr]
+  ;; Like Lean's visit_nonmvar_app, retain unchanged prefixes. Collect args
+  ;; only at a saturated delayed assignment, never at every prefix.
+  (let [[base apps] (loop [f expr apps ()]
+                      (if (and (e/app? f) (.hasMVar ^ansatz.kernel.Expr f) (not (.containsKey cache f)))
+                        (recur (e/app-fn f) (conj apps f))
+                        [(go f) apps]))]
+    (loop [f base apps apps [d left] (delayed-spine mctx base)]
+      (let [app (first apps)
+            a (go (e/app-arg app))
+            rebuilt (update-app app f a)
+            result (if (= left 1) (try-expand-delayed go rebuilt d) rebuilt)]
+        (.put cache app result)
+        (if-let [more (next apps)]
+          (recur result more (cond
+                               (not d) nil
+                               (> left 1) [d (dec left)]
+                               ;; A successful substitution can expose another
+                               ;; delayed head. An unresolved one stays stuck.
+                               (not (identical? result rebuilt)) (delayed-spine mctx result)))
+          result)))))
 
 (defn- beta-rev
   "Lean v4.33.1 kernel/instantiate.cpp apply_beta (preserve_data=false, zeta=true).
@@ -600,13 +628,14 @@
                                      ;; Lean v4.33.1 library/instantiate_mvars.cpp:
                                      ;; instantiate_direct_fn::visit_app_beta.
                                      (beta-rev (go h) (mapv go (e/get-app-args expr)))
-                                     (let [f (go (e/app-fn expr))
-                                           a (go (e/app-arg expr))
-                                           rebuilt (if (and (identical? f (e/app-fn expr))
-                                                            (identical? a (e/app-arg expr)))
-                                                     expr
-                                                     (e/app f a))]
-                                       (try-expand-delayed mctx go rebuilt))))
+                                     ;; Visit the outer argument in go's own stack frame,
+                                     ;; even for deeply right-nested multi-argument calls.
+                                     (let [f (e/app-fn expr)]
+                                       (finish-app mctx go expr
+                                                   (if (and (e/app? f) (.hasMVar f) (not (.containsKey cache f)))
+                                                     (visit-app-prefixes mctx go cache f)
+                                                     (go f))
+                                                   (go (e/app-arg expr))))))
                             :lam (let [t (go (e/lam-type expr))
                                        b (go (e/lam-body expr))]
                                    (if (and (identical? t (e/lam-type expr))
