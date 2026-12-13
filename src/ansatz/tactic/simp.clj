@@ -1626,7 +1626,7 @@
           "Nat.reduceMod" "Nat.reduceBEq" "Nat.reduceBNe" "Nat.reduceLeDiff" "Nat.reduceLT"
           "Nat.reduceGT" "Nat.reducePow" "Nat.reduceEqDiff"
           "Int.reduceNeg" "Int.reduceAdd" "Int.reduceMul" "Int.reduceSub" "Int.reduceDiv"
-          "Int.reduceMod"}
+          "Int.reduceMod" "Int.reduceToNat" "Char.reduceToNat" "String.reduceToList"}
         (for [carrier ["Int" "Char" "String"] op ["LE" "LT" "GT" "GE" "Eq" "Ne" "BEq" "BNe"]]
           (str carrier ".reduce" op))))
 
@@ -1657,6 +1657,40 @@
 
 (defn- simproc-enabled? [config proc-name]
   (or (main-simproc-enabled? config proc-name) (set-simproc-enabled? config proc-name)))
+
+(defn- get-char-value? [st expr]
+  ;; Meta/LitValues.lean getCharValue?: Char.ofNat of a literal scalar.
+  (let [[head args] (e/get-app-fn-args expr)]
+    (when (and (e/const? head) (= "Char.ofNat" (str (e/const-name head)))
+               (= 1 (count args)))
+      (when-let [n (get-nat-value? st (first args))]
+        ;; Init/Prelude.lean Char.ofNat maps invalid code points to NUL.
+        (if (or (<= 0xd800 n 0xdfff) (> n 0x10ffff)) 0 n)))))
+
+(defn- string-to-list-expr [^String s]
+  ;; Lean ToExpr (List Char) traverses Unicode scalars, including supplementary ones.
+  (let [char-type (e/const' (name/from-string "Char") [])
+        cons-char (e/app (e/const' (name/from-string "List.cons") [lvl/zero]) char-type)
+        of-nat (e/const' (name/from-string "Char.ofNat") [])]
+    (loop [i (.length s)
+           out (e/app (e/const' (name/from-string "List.nil") [lvl/zero]) char-type)]
+      (if (zero? i) out
+          (let [cp (.codePointBefore s i)]
+            (recur (- i (Character/charCount cp)) (e/app* cons-char (e/app of-nat (e/lit-nat cp)) out)))))))
+
+(defn- try-literal-conversion
+  "Lean Meta/Tactic/Simp/BuiltinSimprocs/{Int,Char,String}.lean."
+  [st expr config]
+  (when (and (e/app? expr) (e/const? (e/app-fn expr)))
+    (let [arg (e/app-arg expr)]
+      (case (str (e/const-name (e/app-fn expr)))
+        "Int.toNat" (when (simproc-enabled? config "Int.reduceToNat")
+                      (when-let [n (get-int-value? st arg)] (mk-result (e/lit-nat (max 0 n)))))
+        "Char.toNat" (when (simproc-enabled? config "Char.reduceToNat")
+                       (when-let [n (get-char-value? st arg)] (mk-result (e/lit-nat n))))
+        "String.toList" (when (and (e/lit-str? arg) (simproc-enabled? config "String.reduceToList"))
+                          (mk-result (string-to-list-expr (e/lit-str-val arg))))
+        nil))))
 
 (defn- try-nat-literal-reduce
   "Reduce arithmetic on Nat literals.
@@ -2024,6 +2058,7 @@
   (or (some-> (or (reduce-bin-pred st expr config)
                   (try-nat-literal-reduce st expr config)
                   (try-int-literal-reduce st expr config)
+                  (try-literal-conversion st expr config)
                   (try-hpow-reduce st expr config)
                   (when (simproc-enabled? config "Nat.reduceEqDiff")
                     (try-nat-eq-diff st expr))
@@ -2368,13 +2403,6 @@
                   (mk-result (e/const' false-name []) proof))
 
                 :else nil))))))))
-
-(defn- get-char-value? [st expr]
-  ;; Meta/LitValues.lean getCharValue?: Char.ofNat of a literal scalar.
-  (let [[head args] (e/get-app-fn-args expr)]
-    (when (and (e/const? head) (= "Char.ofNat" (str (e/const-name head)))
-               (= 1 (count args)))
-      (get-nat-value? st (first args)))))
 
 (defn- reduce-bin-pred
   "BuiltinSimprocs/{Nat,Int,Char,String}.lean reduceBinPred.
