@@ -134,11 +134,27 @@
   (doseq [[form outcome] '[[(if (seq "😀") x 2) :agree]
                            [(if (seq "") 1 x) :agree]
                            [(let [s (seq "😀")] (if s x 2)) :agree]
+                           [(if (and (seq "😀") (pos? x)) 1 2) :agree]
+                           [(if (or (seq "😀") (first 1)) x 2) :agree]
+                           [(if (and x (or (seq "") (seq "😀"))) x 2) :agree]
+                           [(let [s (seq "😀")] (if (and s x) x 2)) :agree]
+                           [(when-let [s (seq "😀")] x) :agree]
+                           [(when-let [s (seq "😀")] s) :no-claim]
+                           [(or (seq "😀") x) :no-claim]
+                           [(and x (seq "😀")) :no-claim]
+                           [(if (and (seq "😀") (first (seq "😀"))) x 2) :no-claim]
                            [(let [s (seq "😀")] (if s s x)) :no-claim]]]
     (let [row {:id :showcase/seq-test :form form :params '[[x :int]]}
           {:keys [counts]} (cc/run-model-row row)]
       (is (zero? (:model-bug counts)) (pr-str form))
       (is (pos? (get counts outcome)) (pr-str form)))))
+
+(deftest opaque-bind-continuations-preserve-sequence-values
+  (let [hook (fn [& _] (fn [[s]] (list 'Option.bind (list 'Option.some s) 'opaqueModel)))
+        body (:body (tr/translate '(fn [x] (let [s (seq x)] (run-op s)))
+                                  'ansatz.clj-model-colls-test nil {:call-var hook}))]
+    (is (= 'CljM.seq (first (second body))))
+    (is (= 'opaqueModel (last (last (last body)))))))
 
 (deftest functions-are-a-second-sort
   (testing "higher-order calls take Lean lambdas; values in function position are invoked"
