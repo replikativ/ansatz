@@ -160,6 +160,26 @@
                                 (e/app* (e/const' (name/from-string "Prod.mk") [lvl/zero lvl/zero])
                                         (c "Nat") (c "Nat") value (e/lit-nat 21))) [])))))
 
+(deftest decide-simplifies-a-proposition-with-its-original-instance
+  (let [prop (e/sort' lvl/zero)
+        p (e/fvar 102)
+        inst (e/fvar 103)
+        term (e/app* (c "Decidable.decide") p inst)
+        opts {:result-type (c "Bool")
+              :extra-lctx {102 {:tag :local :id 102 :name (name/binder "p") :type prop}
+                           103 {:tag :local :id 103 :name (name/binder "d") :type (e/app (c "Decidable") p)}
+                           104 {:tag :local :id 104 :name (name/binder "h") :type p}}}]
+    (is (= [term] (normal-form term [] opts)))
+    (is (= [term] (normal-form term [(e/fvar 104)] opts)))
+    (is (= [(c "Bool.true")] (normal-form term [(e/fvar 104) "decide_true"] opts))))
+  (binding [a/*verbose* false]
+    (a/prove-theorem 'decideNegativeLocal '[p :- Prop d :- (Decidable p) h :- (= Prop p False) P :- (=> Bool Prop) hP :- (P false)]
+                     (list 'P (list (symbol "@Decidable.decide") 'p 'd)) '[(simp [h]) (exact hP)])
+    (is (a/has-constant? "decideNegativeLocal")))
+  (let [p (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) (c "Nat") (e/lit-nat 1) (e/lit-nat 2))
+        d (e/app* (c "Nat.decEq") (e/lit-nat 1) (e/lit-nat 2))]
+    (is (= [(c "Bool.false")] (normal-form (e/app* (c "Decidable.decide") p d) [] {:only? false :result-type (c "Bool")})))))
+
 (deftest default-nat-predicate-simprocs-do-not-require-decide
   (let [le (fn [a b] (e/app* (e/const' (name/from-string "LE.le") [lvl/zero])
                              (c "Nat") (c "instLENat") (e/lit-nat a) (e/lit-nat b)))
