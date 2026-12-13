@@ -81,6 +81,25 @@
           expr (e/app (e/mvar 1) (e/lit-nat 7))]
       (is (= (e/lit-nat 7) (meta/zonk-expr mctx expr))))))
 
+(deftest zonk-preserves-prefixes-and-expands-saturated-delayed-heads
+  (let [x (e/fvar 42)
+        y (e/fvar 43)
+        ctx (-> meta/empty-context
+                (meta/assign-delayed 1 [x y] 2)
+                (meta/assign-expr 2 (e/app y x)))
+        prefix (e/app (e/mvar 1) (e/lit-nat 7))
+        saturated (e/app prefix (e/fvar 44))
+        long-app (reduce e/app (e/mvar 9) (repeat 10000 x))]
+    (is (identical? long-app (meta/zonk-expr ctx long-app)))
+    (is (identical? prefix (meta/zonk-expr ctx prefix)))
+    (is (= (e/app* (e/fvar 44) (e/lit-nat 7) y)
+           (meta/zonk-expr ctx (e/app saturated y))))
+    (let [stuck (meta/assign-delayed meta/empty-context 1 [x] 2)]
+      (is (identical? saturated (meta/zonk-expr stuck saturated))))
+    (let [ctx (-> ctx (meta/assign-delayed 3 [x] 4) (meta/assign-expr 4 x))]
+      (is (= (e/app y x)
+             (meta/zonk-expr ctx (e/app* (e/mvar 3) (e/mvar 1) x y)))))))
+
 (deftest lean-shaped-metacontext-queries
   (testing "depth gates expression and universe mvar assignability"
     (let [mctx (-> meta/empty-context
