@@ -30,6 +30,8 @@ RESOURCES = {"init": "init-medium.ndjson.gz", "lex": "lex-prelude.ndjson.gz",
 ROOT_MIGRATIONS = ["scripts/bundle-root-migrations.json",
                    "scripts/bundle-root-migrations-4.36.0.json"]
 DUMPERS = {role: f"scripts/dump_{role}.lean" for role in ("attrs", "matchers", "instances")}
+PRIMITIVE_REFERENCES = ["resources/ansatz/kernel-primitives.ndjson.gz",
+                        "resources/ansatz/kernel-primitives-4.33.1.ndjson.gz"]
 
 
 def digest(payload):
@@ -146,7 +148,8 @@ def main():
     for relative in [*ROOT_FILES.values(), "scripts/init-store-roots.txt", *ROOT_MIGRATIONS,
                      "scripts/lean4export-structural-exprs.patch", *DUMPERS.values(), "scripts/generate-bundle.py",
                      "scripts/validate-bundle.clj", "scripts/validate_bundle_roots.lean",
-                     "scripts/export_bundle_equations.lean", "deps.edn", *source_inputs]:
+                     "scripts/export_bundle_equations.lean", "deps.edn", *PRIMITIVE_REFERENCES,
+                     *source_inputs]:
         payload = (project / relative).read_bytes()
         destination = inputs / relative
         destination.parent.mkdir(parents=True, exist_ok=True)

@@ -50,7 +50,7 @@ public final class TypeChecker {
      * refuses to resume under different rules: a declaration admitted by older rules is not
      * evidence under new ones. Bump it whenever a kernel change can alter a verdict.
      */
-    public static final String ADMISSION_RULES = "lean-v4.36.0/k2b-1";
+    public static final String ADMISSION_RULES = "lean-v4.36.0/k2b-2";
     private long nextId;
     private int isDefEqDepth;
     private final byte definitionSafety;
@@ -830,10 +830,14 @@ public final class TypeChecker {
             case Expr.LIT_NAT:
                 // lean4#14849: a literal larger than LEAN_NAT_MAX_SIZE is refused at inference
                 Reducer.checkNatSize((java.math.BigInteger) e.o0);
+                if (!inferOnly && !env.supportsPrimitive(Name.NAT))
+                    throw new RuntimeException("Type error: Nat literals require the canonical Nat declaration");
                 result = Expr.mkConst(Name.NAT, clojure.lang.PersistentVector.EMPTY, false);
                 break;
 
             case Expr.LIT_STR:
+                if (!inferOnly && !env.supportsPrimitive(Name.STRING))
+                    throw new RuntimeException("Type error: String literals require the canonical String declaration");
                 result = Expr.mkConst(Name.STRING, clojure.lang.PersistentVector.EMPTY, false);
                 break;
 
@@ -1148,9 +1152,11 @@ public final class TypeChecker {
 
     /** Lean's is_def_eq_offset; `succ a =?= succ b` continues (TAIL) with `a =?= b` in the pair. */
     private int isDefEqOffset(Expr[] pair) {
-        if (isNatZero(pair[0]) && isNatZero(pair[1])) return 1;
+        if (isNatZero(pair[0]) && isNatZero(pair[1]) && env.supportsPrimitive(Name.NAT)) return 1;
         Expr pt = natSucc(pair[0]), ps = natSucc(pair[1]);
-        if (pt != null && ps != null) { pair[0] = pt; pair[1] = ps; return TAIL; }
+        if (pt != null && ps != null && env.supportsPrimitive(Name.NAT)) {
+            pair[0] = pt; pair[1] = ps; return TAIL;
+        }
         return 0;
     }
 
@@ -1818,7 +1824,8 @@ public final class TypeChecker {
     }
 
     private int tryStringLitExpansionCore(Expr t, Expr s) {
-        if (t.tag == Expr.LIT_STR && s.tag == Expr.APP && Reducer.isConst0((Expr) s.o0, Name.STRING_OF_LIST))
+        if (t.tag == Expr.LIT_STR && s.tag == Expr.APP && Reducer.isConst0((Expr) s.o0, Name.STRING_OF_LIST)
+                && PrimitiveBindings.supportsStringExpansion(env))
             return isDefEqCore(whnf(Reducer.stringLitToConstructor(t)), s) ? 1 : -1;
         return 0;
     }

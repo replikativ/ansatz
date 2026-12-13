@@ -10,7 +10,10 @@
             [ansatz.kernel.level :as level]
             [ansatz.export.parser :as parser]
             [ansatz.session :as session]
-            [ansatz.state :as state]))
+            [ansatz.state :as state]
+            [clojure.java.io :as io])
+  (:import [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
 
 (use-fixtures :once fixtures/isolated-session)
 (use-fixtures :each
@@ -61,6 +64,25 @@
     (is (= before (snapshot)))
     (is (= :trust (get-in (env/get-extension (a/env) :artifact-profile)
                           [:base :kernel-admission])))))
+
+(deftest bundled-verification-can-be-reused-without-rechecking
+  (let [directory (.toFile (Files/createTempDirectory "ansatz-init-check-" (make-array FileAttribute 0)))
+        replay-var (ns-resolve 'ansatz.core 'bundled-medium-env)
+        replay @replay-var
+        modes (atom [])]
+    (try
+      (with-redefs-fn {replay-var (fn [mode] (swap! modes conj mode) (replay mode))}
+        (fn []
+          (let [first-env (a/load-init! :verify? true :verification-cache directory)]
+            (is (identical? first-env (a/load-init! :verify? true :verification-cache directory)))
+            (a/load-export! "test-data/Nat.add_succ.ndjson")
+            (let [reloaded (a/load-init! :verify? true :verification-cache directory)]
+              (is (= (.size ^ansatz.kernel.Env first-env) (.size ^ansatz.kernel.Env reloaded)))
+              (is (= :checked-export
+                     (get-in (env/get-extension reloaded :artifact-profile) [:base :kernel-admission])))))))
+      (is (= [true :cached] @modes))
+      (finally
+        (doseq [file (reverse (file-seq directory))] (io/delete-file file))))))
 
 (deftest failed-isolated-recheck-keeps-the-complete-session
   (a/load-init!)

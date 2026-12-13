@@ -16,7 +16,7 @@
             [ansatz.import :as imp]
             [ansatz.proof-cache :as proof-cache]
             [ansatz.tactic.instance])
-  (:import [ansatz.kernel Name Level Expr ExprStore LeanExprKey TypeChecker]
+  (:import [ansatz.kernel Name Level Expr ExprStore LeanExprKey Reducer TypeChecker]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
            [java.util ArrayList]))
@@ -169,8 +169,12 @@
             f (io/file (:path sm) "verify-lib.edn")
             cp (clojure.edn/read-string (slurp f))]
         (is (= TypeChecker/ADMISSION_RULES (:admission-rules cp)))
+        (is (= Reducer/NAT_MAX_BYTES (:nat-max-bytes cp)))
         (is (= 1 (:errors r)))
         (spit f (pr-str (assoc cp :admission-rules "older-rules")))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot be resumed"
+                              (storage/verify-corpus! sm "lib" :workers 1)))
+        (spit f (pr-str (update cp :nat-max-bytes bit-xor 1)))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot be resumed"
                               (storage/verify-corpus! sm "lib" :workers 1)))
         (is (= 1 (:errors (storage/verify-corpus! sm "lib" :workers 1 :resume? false))))))))

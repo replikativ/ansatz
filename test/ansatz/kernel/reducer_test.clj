@@ -1,12 +1,14 @@
 (ns ansatz.kernel.reducer-test
   "Unit tests for Reducer: de Bruijn operations, instantiation, WHNF reduction."
   (:require [clojure.test :refer [deftest testing is]]
+            [ansatz.export.replay :as replay]
+            [ansatz.kernel.primitives :as primitives]
             [ansatz.kernel.expr :as e]
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.env :as env]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.reduce :as red])
-  (:import [ansatz.kernel Reducer Expr Env Name]))
+  (:import [ansatz.kernel ConstantInfo Reducer Expr Env Name]))
 
 ;; ============================================================
 ;; Helpers
@@ -298,7 +300,7 @@
       (is (= (e/lit-nat 0) (red/whnf (Env.) zero-const)))))
 
   (testing "Nat.succ(lit 3) = lit 4"
-    (let [r (mk-reducer)
+    (let [r (mk-reducer (Env/trustedPrimitiveBootstrap))
           succ-const (e/const' Name/NAT_SUCC [])
           result (.whnf r (e/app succ-const (e/lit-nat 3)))]
       (is (= (e/lit-nat 4) result)))))
@@ -308,7 +310,7 @@
 ;; ============================================================
 
 (deftest nat-binop-test
-  (let [env (Env.)
+  (let [env (Env/trustedPrimitiveBootstrap)
         r (mk-reducer env)]
     (testing "Nat.add 2 3 = 5"
       (let [add (e/const' Name/NAT_ADD [])
@@ -352,9 +354,33 @@
         (is (some? result))
         (is (= Name/BOOL_FALSE (.o0 ^Expr result)))))))
 
+(deftest checked-reduction-requires-primitive-bindings
+  (let [r (mk-reducer)
+        add (e/const' Name/NAT_ADD [])
+        term (e/app (e/app add (e/lit-nat 2)) (e/lit-nat 3))]
+    (is (nil? (.reduceNat r term)))
+    (is (= term (.whnf r term)))))
+
+(deftest primitive-reference-allows-different-checked-proofs
+  (let [decls (first (get (primitives/reference-bindings [Name/NAT_DIV]) Name/NAT_DIV))
+        ^ConstantInfo thm (first (filter #(and (.isThm ^ConstantInfo %)
+                                               (zero? (alength (.levelParams ^ConstantInfo %)))) decls))
+        proof (.value thm)
+        wrapped (e/app (mk-id (.type thm)) proof)
+        alternate (env/mk-thm (.name thm) [] (.type thm) wrapped)
+        term (e/app (e/app (e/const' Name/NAT_DIV []) (e/lit-nat 10)) (e/lit-nat 3))]
+    (is (not= proof wrapped))
+    (doseq [candidate [thm alternate]]
+      (let [input (replace {thm candidate} decls)
+            checked (:env (replay/replay input :verify? true :stop-on-error? true))
+            reducer (mk-reducer checked)]
+        (is (= (.value ^ConstantInfo candidate)
+               (.unfoldDefinition reducer (e/const' (.name thm) []))))
+        (is (= (e/lit-nat 3) (.reduceNat reducer term)))))))
+
 (deftest nat-pow-exponent-bound-test
   (testing "native Nat.pow / shiftLeft are bounded by the RESULT size (lean4#14849), estimated before evaluating"
-    (let [r (mk-reducer (Env.))
+    (let [r (mk-reducer (Env/trustedPrimitiveBootstrap))
           pow (e/const' Name/NAT_POW [])
           reduce-pow (fn [base exp]
                        (.reduceNat r (e/app (e/app pow (e/lit-nat base)) (e/lit-nat exp))))]

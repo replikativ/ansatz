@@ -49,6 +49,11 @@ public final class Env {
      */
     private final clojure.lang.IPersistentMap extensions;
 
+    private final boolean primitiveBootstrap;
+    private final Env trustedPrimitiveBindings;
+    private volatile long canonicalPrimitives;
+    private volatile long unavailablePrimitives;
+
     // Private constructor — use factory methods
     private Env(clojure.lang.IPersistentMap locals,
                 ConcurrentHashMap<Name, SoftReference<ConstantInfo>> sharedCache,
@@ -56,7 +61,8 @@ public final class Env {
                 clojure.lang.IFn externalLookup,
                 int externalSize,
                 clojure.lang.IFn visibilityCheck,
-                clojure.lang.IPersistentMap extensions) {
+                clojure.lang.IPersistentMap extensions,
+                boolean primitiveBootstrap, Env trustedPrimitiveBindings, long canonicalPrimitives) {
         this.locals = locals;
         this.sharedCache = sharedCache;
         this.quotEnabled = quotEnabled;
@@ -64,6 +70,9 @@ public final class Env {
         this.externalSize = externalSize;
         this.visibilityCheck = visibilityCheck;
         this.extensions = extensions;
+        this.primitiveBootstrap = primitiveBootstrap;
+        this.trustedPrimitiveBindings = trustedPrimitiveBindings;
+        this.canonicalPrimitives = canonicalPrimitives;
     }
 
     /** Create an empty environment (no external lookup). */
@@ -71,7 +80,38 @@ public final class Env {
         this(clojure.lang.PersistentHashMap.EMPTY,
              new ConcurrentHashMap<>(),
              false, null, 0, null,
-             clojure.lang.PersistentHashMap.EMPTY);
+             clojure.lang.PersistentHashMap.EMPTY, false, null, 0);
+    }
+
+    /** Only for replaying an already trusted, captured prelude. Seal before returning it to callers. */
+    public static Env trustedPrimitiveBootstrap() {
+        return new Env(clojure.lang.PersistentHashMap.EMPTY, new ConcurrentHashMap<>(),
+                       false, null, 0, null, clojure.lang.PersistentHashMap.EMPTY, true, null, 0);
+    }
+
+    /** Explicit trust in the bindings of this snapshot, without granting trust to later additions. */
+    public Env withTrustedPrimitiveBindings() {
+        if (isStaged()) throw new IllegalStateException("A staged environment is not a trusted snapshot");
+        return new Env(locals, sharedCache, quotEnabled, externalLookup, externalSize, visibilityCheck,
+                       extensions, false, this, 0);
+    }
+
+    boolean supportsPrimitive(Name name) {
+        if (primitiveBootstrap) return true;
+        long bit = PrimitiveBindings.bit(name);
+        if (bit == 0) return false;
+        if ((canonicalPrimitives & bit) != 0) return true;
+        if ((unavailablePrimitives & bit) != 0) return false;
+        if (lookup(name) == null) return false;
+        boolean supported = trustedPrimitiveBindings != null && trustedPrimitiveBindings.lookup(name) != null
+            || PrimitiveBindings.matches(this, name);
+        // A staged verifier reuses the same Env as its visible prefix changes.
+        // Memoized successes can follow immutable additions, never sibling forks or visibility changes.
+        if (!isStaged()) {
+            if (supported) canonicalPrimitives |= bit;
+            else unavailablePrimitives |= bit;
+        }
+        return supported;
     }
 
     /**
@@ -79,7 +119,8 @@ public final class Env {
      * function gets an isolated cache; an explicitly uncached view stays uncached.
      */
     public Env withExternalLookup(clojure.lang.IFn lookupFn, int size) {
-        return new Env(locals, cacheForExternalLookup(lookupFn), quotEnabled, lookupFn, size, null, extensions);
+        return new Env(locals, cacheForExternalLookup(lookupFn), quotEnabled, lookupFn, size, null,
+                       extensions, false, null, 0);
     }
 
     /**
@@ -95,7 +136,8 @@ public final class Env {
     public Env withExternalLookupFiltered(clojure.lang.IFn lookupFn,
                                           int size,
                                           clojure.lang.IFn visibilityCheck) {
-        return new Env(locals, cacheForExternalLookup(lookupFn), quotEnabled, lookupFn, size, visibilityCheck, extensions);
+        return new Env(locals, cacheForExternalLookup(lookupFn), quotEnabled, lookupFn, size, visibilityCheck,
+                       extensions, false, null, 0);
     }
 
     private ConcurrentHashMap<Name, SoftReference<ConstantInfo>> cacheForExternalLookup(clojure.lang.IFn lookupFn) {
@@ -107,7 +149,7 @@ public final class Env {
      * Set external lookup without the shared ConstantInfo cache.
      */
     public Env withExternalLookupUncached(clojure.lang.IFn lookupFn, int size) {
-        return new Env(locals, null, quotEnabled, lookupFn, size, null, extensions);
+        return new Env(locals, null, quotEnabled, lookupFn, size, null, extensions, false, null, 0);
     }
 
     public ConstantInfo lookup(Name name) {
@@ -178,13 +220,15 @@ public final class Env {
             throw new RuntimeException("Constant already declared: " + ci.name);
         }
         return new Env(locals.assoc(ci.name, ci), sharedCache,
-                      quotEnabled, externalLookup, externalSize, visibilityCheck, extensions);
+                      quotEnabled, externalLookup, externalSize, visibilityCheck, extensions,
+                      primitiveBootstrap, trustedPrimitiveBindings, canonicalPrimitives);
     }
 
     /** Returns a NEW Env with quot enabled. */
     public Env enableQuot() {
         if (quotEnabled) return this;
-        return new Env(locals, sharedCache, true, externalLookup, externalSize, visibilityCheck, extensions);
+        return new Env(locals, sharedCache, true, externalLookup, externalSize, visibilityCheck, extensions,
+                       primitiveBootstrap, trustedPrimitiveBindings, canonicalPrimitives);
     }
 
     /**
@@ -194,7 +238,8 @@ public final class Env {
      */
     public Env withExtension(Object key, Object val) {
         return new Env(locals, sharedCache, quotEnabled, externalLookup, externalSize,
-                       visibilityCheck, extensions.assoc(key, val));
+                       visibilityCheck, extensions.assoc(key, val),
+                       primitiveBootstrap, trustedPrimitiveBindings, canonicalPrimitives);
     }
 
     /** The whole extension map (identity tells whether a step changed any extension). */

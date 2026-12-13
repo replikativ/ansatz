@@ -130,8 +130,8 @@ public final class InductiveImport {
         return ci.isInduct() ? "inductive type" : ci.isCtor() ? "constructor" : ci.isRecursor() ? "recursor" : "declaration";
     }
 
-    /** The first field in which the exported record differs from the generated one, or null. */
-    private static String difference(ConstantInfo g, ConstantInfo e) {
+    /** The first kernel field in which a declaration differs from its reference, or null. */
+    static String difference(ConstantInfo g, ConstantInfo e) {
         if (g.tag != e.tag) return "kind";
         if (e.levelParams == null || g.levelParams.length != e.levelParams.length) return "levelParams";
         HashMap<Object, Level> rename = new HashMap<>();
@@ -142,6 +142,19 @@ public final class InductiveImport {
         }
         if (!same(g.type, e.type, rename)) return "type";
         switch (g.tag) {
+            case ConstantInfo.AXIOM:
+            case ConstantInfo.OPAQUE:
+                return g.isUnsafeDeclaration() == e.isUnsafeDeclaration() ? null : "isUnsafe";
+            case ConstantInfo.THM:
+                // Delta reduction can unfold theorems. Checked admission establishes that
+                // each body proves the proposition compared above, so proof irrelevance
+                // permits different proofs (TypeChecker.isDefEqProofIrrel).
+                return null;
+            case ConstantInfo.QUOT:
+                return java.util.Objects.equals(g.quotKind, e.quotKind) ? null : "quotKind";
+            case ConstantInfo.DEF:
+                if (g.getDefinitionSafety() != e.getDefinitionSafety()) return "safety";
+                return same(g.value, e.value, rename) ? null : "value";
             case ConstantInfo.INDUCT:
                 if (g.numParams != e.numParams) return "numParams";
                 if (g.numIndices != e.numIndices) return "numIndices";
@@ -180,7 +193,7 @@ public final class InductiveImport {
     }
 
     private static boolean same(Expr generated, Expr exported, HashMap<Object, Level> rename) {
-        if (exported == null) return false;
+        if (generated == null || exported == null) return false;
         Expr g = rename.isEmpty() ? generated : Reducer.instantiateLevelParams(generated, rename);
         return LeanExprKey.exprEquals(g, exported);
     }
