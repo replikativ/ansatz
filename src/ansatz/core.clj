@@ -285,9 +285,8 @@
                        :recall-keys (some? (when-let [artifact (read-derived kstore branch :recall-keys)]
                                              (key-encoding/entries artifact)))
                        :simp-trie (read-derived kstore branch :simp-trie))
-        ;; A proving session never reads a theorem's body (theorems are opaque to the
-        ;; kernel, lean4#12973), so skip resolving them: :defs-only. Bodies of @[simp]
-        ;; theorems are kept for simp's rfl-flag derivation.
+        ;; :defs-only saves memory but can leave reductions that need theorem
+        ;; unfolding stuck. Keep simp and csimp bodies for rfl-flag derivation.
         keep (into #{} (comp (filter (fn [[k _ _ _]] (contains? #{"simp" "csimp"} k)))
                              (map (fn [[_ n _ _]] (ansatz.kernel.name/from-string n))))
                    (:attrs derived))

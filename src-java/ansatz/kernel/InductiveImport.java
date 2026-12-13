@@ -146,7 +146,9 @@ public final class InductiveImport {
             case ConstantInfo.OPAQUE:
                 return g.isUnsafeDeclaration() == e.isUnsafeDeclaration() ? null : "isUnsafe";
             case ConstantInfo.THM:
-                // Theorem and opaque bodies are never unfolded by the kernel.
+                // Delta reduction can unfold theorems. Checked admission establishes that
+                // each body proves the proposition compared above, so proof irrelevance
+                // permits different proofs (TypeChecker.isDefEqProofIrrel).
                 return null;
             case ConstantInfo.QUOT:
                 return java.util.Objects.equals(g.quotKind, e.quotKind) ? null : "quotKind";
