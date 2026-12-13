@@ -61,7 +61,10 @@
   (and (.isDef ci)
        (let [h (e/get-app-fn (strip-lams (.value ci)))
              hn (when (e/const? h) (name/->string (e/const-name h)))]
-         (boolean (and hn (or (matcher-name? hn) (cljm? hn)))))))
+         ;; A structural recursion over V is not an alias. Keep it folded until
+         ;; its argument is known, so its constructor equations can fire.
+         (boolean (and hn (not (#{"CljM.V.brecOn" "CljM.V.brecOn.go" "CljM.V.rec" "CljM.V.casesOn"} hn))
+                       (or (matcher-name? hn) (cljm? hn)))))))
 
 (defn- delta-allow-set
   "The names the light evaluation may unfold: model matches, aliases and their matchers."
@@ -93,7 +96,7 @@
                 (.put seen x true)
                 (case (e/tag x)
                   :const (let [n (name/->string (e/const-name x))]
-                           (when (and (re-find #"\.(rec|casesOn|match_\d+|brecOn|below)$" n)
+                           (when (and (re-find #"\.(rec|casesOn|match_\d+|brecOn(\.go)?|below)$" n)
                                       (not= n "Bool.rec"))
                              (vreset! found true)))
                   :app (let [[h args] (e/get-app-fn-args x)]

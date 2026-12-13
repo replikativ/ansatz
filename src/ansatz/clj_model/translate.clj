@@ -698,7 +698,9 @@
 (defn default-fuel
   "The default fuel of a group entry: 1 + the `CljM.weight` of `atoms` + `lits`."
   [atoms lits]
-  (let [terms (cond-> (mapv #(list 'CljM.weight %) (distinct atoms)) (pos? lits) (conj lits))]
+  ;; Nat.add recurses on its right argument. Keep the literal on the left
+  ;; so comparing symbolic fuel doesn't expose one fixpoint step per unit.
+  (let [terms (into (if (pos? lits) [lits] []) (map #(list 'CljM.weight %)) (distinct atoms))]
     (list '+ (if (seq terms) (reduce #(list '+ %1 %2) terms) 0) 1)))
 
 (defn all-params

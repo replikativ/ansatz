@@ -206,3 +206,13 @@
     (a/prove-theorem 'pc-repeat '[p :- Prop, q :- Prop, hp :- p, hq :- q] '(And p (And p q))
                      '[(repeat (any_goals (constructor))) (all_goals (assumption))]))
   (is (some? (lookup "pc-repeat"))))
+
+(deftest structural-recursion-is-not-an-alias
+  (let [head (fn [n] (e/const' (name/from-string n) []))
+        alias? (fn [n] (#'pf/unfoldable? (env/mk-def (name/from-string "CljM.test") [] (head "CljM.V") (head n))))]
+    (is (alias? "CljM.V.vnil"))
+    (is (alias? "CljM.lt"))
+    (doseq [n ["CljM.V.brecOn" "CljM.V.rec" "CljM.V.casesOn"]]
+      (is (not (alias? n))))
+    (is (#'pf/stuck? (e/proj (name/from-string "Prod") 0 (e/app (head "Nat.brecOn.go") (e/fvar 1)))))
+    (is (not (#'pf/stuck? (head "CljM.go"))))))
