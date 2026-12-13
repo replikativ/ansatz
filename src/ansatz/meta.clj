@@ -529,6 +529,15 @@
             (reduce e/app (e/instantiate body (subvec args 0 n)) (subvec args n)))
           expr)))))
 
+(defn- update-app [app f a]
+  (if (and (identical? f (e/app-fn app)) (identical? a (e/app-arg app)))
+    app (e/app f a)))
+
+(defn- visit-unary-app [mctx go app f a]
+  (let [rebuilt (update-app app f a)
+        [d left] (delayed-spine mctx f)]
+    (if (= left 1) (try-expand-delayed go rebuilt d) rebuilt)))
+
 (defn- visit-app-prefixes [mctx go ^java.util.IdentityHashMap cache expr]
   ;; Like Lean's visit_nonmvar_app, retain unchanged prefixes. Collect args
   ;; only at a saturated delayed assignment, never at every prefix.
@@ -539,8 +548,7 @@
     (loop [f base apps apps [d left] (delayed-spine mctx base)]
       (let [app (first apps)
             a (go (e/app-arg app))
-            rebuilt (if (and (identical? f (e/app-fn app)) (identical? a (e/app-arg app)))
-                      app (e/app f a))
+            rebuilt (update-app app f a)
             result (if (= left 1) (try-expand-delayed go rebuilt d) rebuilt)]
         (.put cache app result)
         (if-let [more (next apps)]
@@ -620,7 +628,11 @@
                                      ;; Lean v4.33.1 library/instantiate_mvars.cpp:
                                      ;; instantiate_direct_fn::visit_app_beta.
                                      (beta-rev (go h) (mapv go (e/get-app-args expr)))
-                                     (visit-app-prefixes mctx go cache expr)))
+                                     ;; Keep the recursive argument visit in go's own
+                                     ;; frame for deeply right-nested unary applications.
+                                     (if (identical? h (e/app-fn expr))
+                                       (visit-unary-app mctx go expr (go h) (go (e/app-arg expr)))
+                                       (visit-app-prefixes mctx go cache expr))))
                             :lam (let [t (go (e/lam-type expr))
                                        b (go (e/lam-body expr))]
                                    (if (and (identical? t (e/lam-type expr))

@@ -91,6 +91,9 @@
         saturated (e/app prefix (e/fvar 44))
         long-app (reduce e/app (e/mvar 9) (repeat 10000 x))]
     (is (identical? long-app (meta/zonk-expr ctx long-app)))
+    (let [nested (nth (iterate #(e/app x %) (e/mvar 3)) 1000)
+          result (meta/zonk-expr (meta/assign-expr ctx 3 y) nested)]
+      (is (= y (nth (iterate e/app-arg result) 1000))))
     (is (identical? prefix (meta/zonk-expr ctx prefix)))
     (is (= (e/app* (e/fvar 44) (e/lit-nat 7) y)
            (meta/zonk-expr ctx (e/app saturated y))))
