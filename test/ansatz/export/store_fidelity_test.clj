@@ -298,6 +298,13 @@
                           (parser/parse-ndjson-string
                            (clojure.string/replace ndjson "\"nondep\":true" "\"nondep\":\"false\""))))))
 
+(deftest mdata-final-scalar
+  (doseq [literal ["true" "false" "-12" "null"]]
+    (let [data (str "{\"a\":[1,2],\"b\":" literal "}")
+          text (clojure.string/replace ndjson "{\"key\":\"Lean.DataValue.ofBool true\"}" data)
+          ci (some #(when (= (n "M") (.name %)) %) (:decls (parser/parse-ndjson-string text)))]
+      (is (= [["a" "[1,2]"] ["b" literal]] (.o0 ^Expr (.getValue ci)))))))
+
 (deftest mdata-keeps-the-exported-member-order
   (let [keys (mapv #(str "k" %) [9 3 7 1 8 2 6 4 5])
         data (str "{" (clojure.string/join "," (map #(str "\"" % "\":\"v" % "\"") keys)) "}")
