@@ -95,11 +95,17 @@ maps and sets used as functions can be called or passed to a modelled higher-ord
 
 ### Recursion
 
-Self-calls, `loop`/`recur`, `letfn` and mutually recursive `a/defmodel` functions form a group
-that runs as a fixpoint on a `Nat` fuel bounding the depth of nested calls; running out is no
-claim. The default fuel is one more than the *weight* of the arguments and of the values in
+A call selects an exact fixed arity first, then an applicable variadic arity. The model
+tracks calls between those implementations. For example, `([x] (f x 0))` calling
+`([x y] (+ x y))` needs no induction. An arity that calls itself through `recur` or a
+cycle of calls runs as a fixpoint. A path leading into a cycle shares that fixpoint
+so it keeps the caller’s fuel even if the callee drops an argument. Explicit `:fuel`
+keeps the original group together so delegation still consumes the requested budget.
+
+A fixpoint uses `Nat` fuel bounding the depth of nested calls. Running out is no claim.
+The default fuel is one more than the *weight* of the arguments and of the values in
 scope (the number of nodes of a value, an integer counting |i| + 1, a string its length + 1),
-plus the magnitudes of the integer literals in the group. So recursion that walks into a
+plus the magnitudes of the integer literals in the original group. So recursion that walks into a
 collection, shortens a string, counts toward 0 or counts up to a bound in scope is never cut
 short. Other recursion (Collatz, growing arguments) can be; `^{:fuel form}` on the function
 name sets the fuel. The claim is what Clojure returns given enough stack: a non-tail self-call

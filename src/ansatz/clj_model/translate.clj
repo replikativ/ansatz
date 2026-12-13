@@ -22,7 +22,7 @@
    extra arguments as a seq (or nil).
 
    Recursion. A loop, a letfn, a fn literal that calls itself or uses `recur`, and a recursive
-   top-level function are a GROUP with one member per arity, translated into one functional run
+   top-level function have one member per arity. Recursive components are run
    by the fixpoint combinator `CljM.fix<k>` (ansatz.clj-model): a call inside the group is
    `(self tag args…)`, an entry from outside is `(CljM.fix<k> F fuel tag args…)`. The fuel
    bounds the depth of nested calls; out of fuel is none. Default fuel (`default-fuel`):
@@ -38,6 +38,7 @@
    Anything outside the model is refused with ex-info {:kind :clj/refused :reason r :form f},
    r from `refusal-reasons`."
   (:require [clojure.string :as str]
+            [clojure.walk :as walk]
             [ansatz.clj-model :as m]))
 
 (def refusal-reasons
@@ -711,7 +712,7 @@
         :else false))
 
 (defn recursive?
-  "Does a parsed fn ({:self :arities}) call itself by name or `recur`?"
+  "Conservative self-reference check. Translation resolves actual arity cycles."
   [{:keys [self arities]}]
   (boolean (or (some (comp recurs? :body) arities)
                (and self (some #{self} (fn-references arities))))))
@@ -810,20 +811,30 @@
       (first (simplify-seq-tests body false))
       body)))
 
-(defn group-functional
-  "Translate the members of a recursive group under `locals`. `names` {local-name [idx …]} and
-   `vars` {var [idx …]} are how its bodies call the group. Returns {:k k :binders [self tag x…]
-   :body term}: the functional's parameters (self : Nat → V^k → Option V, tag : Nat, x… : V)
-   and its body, which dispatches on the tag."
-  [locals members names vars]
-  (let [k (max 1 (apply max (map (comp count all-params) members)))
-        _ (when (> k m/max-fix-arity)
-            (refuse! :recursion (:body (first members)) (str "a recursive function of more than " m/max-fix-arity " parameters")))
-        self (fresh "self") tag (fresh "tag") xs (vec (repeatedly k #(fresh "x")))
-        call (fn [mb atoms] (list* self (:idx mb) (padded k atoms)))
-        fn-of (fn [idxs] (dispatch-call (mapv members idxs) call))
+(defn- sccs
+  "The strongly connected groups of the graph reachable from `roots` (Tarjan), callees first."
+  [roots succ]
+  (let [index (atom {}) low (atom {}) stack (atom []) on (atom #{}) out (atom [])]
+    (letfn [(visit [v]
+              (let [i (count @index)]
+                (swap! index assoc v i) (swap! low assoc v i)
+                (swap! stack conj v) (swap! on conj v)
+                (doseq [w (succ v)]
+                  (cond (not (contains? @index w)) (do (visit w) (swap! low update v min (@low w)))
+                        (@on w) (swap! low update v min (@index w))))
+                (when (= (@low v) (@index v))
+                  (let [[pre scc] (split-with #(not= v %) (rseq @stack))
+                        scc (conj (vec pre) v)]
+                    (reset! stack (vec (drop-last (count scc) @stack)))
+                    (swap! on #(apply disj % scc))
+                    (swap! out conj scc)))))]
+      (doseq [root roots :when (not (contains? @index root))] (visit root)))
+    @out))
+
+(defn- member-translator [locals members names vars call]
+  (let [fn-of (fn [idxs] (dispatch-call (mapv members idxs) call))
         outer (merge locals (update-vals names (fn [is] {::fn (fn-of is)})))
-        body (fn [mb]
+        body (fn [mb xs]
                (let [ps (all-params mb)
                      recur-fn (fn [atoms]
                                 (when (not= (count atoms) (count ps))
@@ -833,10 +844,27 @@
                  (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars fn-of))
                                    (:ns mb) (assoc :ns (the-ns (:ns mb))))]
                    (translate-body locals (:body mb)))))]
+    body))
+
+(defn- functional [members render]
+  (let [k (max 1 (apply max (map (comp count all-params) members)))
+        _ (when (> k m/max-fix-arity)
+            (refuse! :recursion (:body (first members)) (str "a recursive function of more than " m/max-fix-arity " parameters")))
+        self (fresh "self") tag (fresh "tag") xs (vec (repeatedly k #(fresh "x")))
+        call (fn [mb atoms] (list* self (:idx mb) (padded k atoms)))
+        body (fn [mb] (render mb xs call))]
     {:k k
      :binders (into [self :- (m/fix-type k) tag :- 'Nat] (mapcat (fn [x] [x :- 'CljM.V]) xs))
      :body (reduce (fn [else mb] (list 'if (list '== tag (:idx mb)) (body mb) else))
                    (body (peek members)) (rseq (pop members)))}))
+
+(defn group-functional
+  "Translate the members of a recursive group under `locals`. `names` {local-name [idx …]} and
+   `vars` {var [idx …]} are how its bodies call the group. Returns {:k k :binders [self tag x…]
+   :body term}: the functional's parameters (self : Nat → V^k → Option V, tag : Nat, x… : V)
+   and its body, which dispatches on the tag."
+  [locals members names vars]
+  (functional members (fn [mb xs call] ((member-translator locals members names vars call) mb xs))))
 
 (defn fix-entry
   "The term entering member `mb` of a group with functional `F` (k parameters) on `atoms`."
@@ -850,19 +878,115 @@
   (when-some [f (:fuel mb)]
     (if (nat-int? f) f (list 'CljM.toFuel (tr (merge locals (zipmap (all-params mb) atoms)) f)))))
 
+(defn- arity-groups [ids edges]
+  ;; A caller that can reach a cycle supplies its initial fuel. Recomputing
+  ;; from the callee's arguments can lose that budget when an argument is
+  ;; dropped. Keep those paths together, but let independent acyclic callees
+  ;; (including other arities of the same var) run without a fixpoint.
+  (let [groups (sccs ids edges)
+        recursive (reduce (fn [seen group]
+                            (let [i (first group)]
+                              (if (or (next group) ((edges i) i) (some seen (edges i)))
+                                (into seen group)
+                                seen)))
+                          #{} groups)
+        coupled (reduce (fn [graph i]
+                          (reduce #(update %1 %2 conj i) graph (filter recursive (edges i))))
+                        edges recursive)]
+    (if (= edges coupled) groups (sccs ids coupled))))
+
+(defn- compile-arities
+  "Translate each body once. dispatch-call has already selected the arity and
+   packed rest args when it reaches mark. Lower those calls in dependency order:
+   only calls inside a fuel-sharing group need the fixpoint's self and tag."
+  [locals members names vars emit define]
+  (let [marker (fresh "call")
+        mark (fn [mb atoms] (list* marker (:idx mb) atoms))
+        translate (member-translator locals members names vars mark)
+        params (mapv #(mapv fresh (all-params %)) members)
+        bodies (mapv translate members params)
+        call? #(and (seq? %) (= marker (first %)))
+        edges (mapv #(into #{} (comp (filter call?) (map second)) (tree-seq coll? seq %)) bodies)
+        ;; Keep the original literal allowance even when an arity splits off.
+        lits (int-weight (map :body members))
+        ids (range (count members))
+        ;; Explicit fuel bounds the original group, including delegation steps.
+        fueled? (some :fuel members)
+        groups (if fueled? [ids] (arity-groups ids edges))]
+    (reduce
+     (fn [entries group]
+       (let [group (vec (sort group))
+             tags (zipmap group (range))
+             ms (mapv #(assoc (members %) :idx (tags %) :original %) group)
+             render (fn [mb xs call]
+                      (let [i (:original mb)
+                            subst (zipmap (params i) xs)]
+                        (walk/postwalk
+                         (fn [t]
+                           (cond
+                             (symbol? t) (get subst t t)
+                             (call? t) (let [[_ j & args] t]
+                                         (if-let [tag (tags j)]
+                                           (call (ms tag) args)
+                                           ((entries j) args)))
+                             :else t))
+                         (bodies i))))
+             i (first group)]
+         (if (or fueled? (next group) ((edges i) i))
+           (let [{:keys [k] :as f} (functional ms render)
+                 F (emit i f)]
+             (reduce (fn [entries mb]
+                       ;; Compute fuel on the actual entry arguments. Two
+                       ;; parameters can denote the same atom, counted once.
+                       (let [j (:original mb)
+                             entry (fn [xs]
+                                     (let [fuel (or (user-fuel locals mb xs)
+                                                    (default-fuel (concat xs (scope-values locals)) lits))]
+                                       (fix-entry F k mb fuel xs)))]
+                         (assoc entries j (define j (params j) entry))))
+                     entries ms))
+           (assoc entries i (define i (params i) #(render (first ms) % nil))))))
+     {} groups)))
+
+(defn- local-entries [locals members names]
+  ;; Bind each local callee once. Inlining its body at every use can make
+  ;; a chain of functions with two calls per body grow exponentially.
+  (let [defs (atom [])
+        define (fn [i params body]
+                 (let [sym (fresh "entry")]
+                   (swap! defs conj [i sym params body])
+                   (fn [args] (list* sym (or (seq args) [(vctor 'vnil)])))))]
+    (compile-arities locals members names {}
+                     (fn [_ {:keys [binders body]}] (list 'fn binders body)) define)
+    (fn [mb atoms]
+      (let [[_ _ _ build] (first (filter #(= (:idx mb) (first %)) @defs))
+            entry (build atoms)
+            refs #(into #{} (filter symbol?) (tree-seq coll? seq %))]
+        (first
+         (reduce (fn [[term used :as acc] [_ sym ps rhs]]
+                   (if-not (used sym)
+                     acc
+                     (let [rhs (rhs ps)
+                           ps (if (seq ps) ps [(fresh "unit")])
+                           ty (reduce (fn [t _] (list '=> 'CljM.V t)) '(Option CljM.V) ps)
+                           f (list 'fn (vec (mapcat #(vector % :- 'CljM.V) ps)) rhs)]
+                       [(list 'let [sym :- ty f] term) (into used (refs rhs))])))
+                 [entry (refs entry)] (rseq @defs)))))))
+
 (defn- local-group
-  "A recursive group in a body (a loop, a letfn, a recursive fn literal): `fns` [{:name :arities
-   :fuel}]. Returns {:members [...] :builders {name builder} :enter (fn [member atoms])}: each call
-   is an entry whose fuel is computed from its arguments and the values in scope."
+  "Keep explicit fuel on the original group and evaluate it at entry only.
+   Otherwise separate acyclic arities from genuine recursion."
   [locals fns]
   (let [{:keys [members names]} (index-members fns)
-        {:keys [k binders body]} (group-functional locals members names {})
-        F (list 'fn binders body)
-        lits (int-weight (map :body members))
-        enter (fn [mb atoms]
-                (fix-entry F k mb (or (user-fuel locals mb atoms)
-                                      (default-fuel (concat atoms (scope-values locals)) lits))
-                           atoms))]
+        enter (if (or (= 1 (count members)) (some :fuel members))
+                (let [{:keys [k binders body]} (group-functional locals members names {})
+                      F (list 'fn binders body)
+                      lits (int-weight (map :body members))]
+                  (fn [mb atoms]
+                    (fix-entry F k mb (or (user-fuel locals mb atoms)
+                                          (default-fuel (concat atoms (scope-values locals)) lits))
+                               atoms)))
+                (local-entries locals members names))]
     {:members members
      :enter enter
      :builders (update-vals names (fn [is] (dispatch-call (mapv members is) enter)))}))

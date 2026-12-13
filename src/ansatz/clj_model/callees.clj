@@ -5,7 +5,7 @@
    - an `a/defmodel` function is modelled from its source. The a/defmodel functions reachable
      from `g` form a call graph; each strongly connected group is translated once, callees
      first, into definitions named after the var: `clj.<ns>.<name>.a<n>` per arity (`.v<n>` for
-     a variadic one). A recursive group shares one functional `….F`, entered through
+     a variadic one). Each recursive component shares one functional (`.F` or `.F<i>`), entered through
      `CljM.fix<k>` with the default fuel of each entry's arguments (ansatz.clj-model.translate).
      The env's :clj-model-vars extension records them, keyed by the source, so later models
      reuse them and a changed source is translated again.
@@ -60,26 +60,6 @@
                     (filter #(and (var? %) (source-of %))))
           (#'tr/fn-references (:arities (tr/parse-fn form))))))
 
-(defn- sccs
-  "The strongly connected groups of the graph reachable from `root` (Tarjan), callees first."
-  [root succ]
-  (let [index (atom {}) low (atom {}) stack (atom []) on (atom #{}) out (atom [])]
-    (letfn [(visit [v]
-              (let [i (count @index)]
-                (swap! index assoc v i) (swap! low assoc v i)
-                (swap! stack conj v) (swap! on conj v)
-                (doseq [w (succ v)]
-                  (cond (not (contains? @index w)) (do (visit w) (swap! low update v min (@low w)))
-                        (@on w) (swap! low update v min (@index w))))
-                (when (= (@low v) (@index v))
-                  (let [[pre scc] (split-with #(not= v %) (rseq @stack))
-                        scc (conj (vec pre) v)]
-                    (reset! stack (vec (drop-last (count scc) @stack)))
-                    (swap! on #(apply disj % scc))
-                    (swap! out conj scc)))))]
-      (visit root))
-    @out))
-
 (defn- cached
   "The recorded model of a/defmodel var `v`, if it is of its current source."
   [v]
@@ -99,7 +79,7 @@
 
 (defn- group-forms
   "The definitions of the a/defmodel group `fns` [{:var :form :ns :base}]: per arity an entry;
-   a recursive group (`recursive?`) through one shared functional `<base₀>.F`."
+   each recursive arity component shares a functional."
   [fns recursive?]
   (let [parsed (mapv (fn [{:keys [form] :as f}] (merge f (tr/parse-fn form))) fns)
         OV '(Option CljM.V)
@@ -113,18 +93,21 @@
       (let [{:keys [members names]} (tr/index-members (map (fn [{:keys [var arities ns self]}]
                                                              {:name var :arities arities :ns ns :fuel (:fuel (meta self))})
                                                            parsed))
-            F (str (:base (first parsed)) ".F")
-            lits (tr/int-weight (map :body members))]
+            owners (into {} (for [f parsed i (names (:var f))] [i f]))
+            entry (fn [i] (symbol (arity-name (:base (owners i)) (members i))))]
         (tr/with-translation (:ns (first parsed))
           (fn []
-            (let [{:keys [k binders body]} (tr/group-functional {} members {} names)]
-              (cons (defn* F binders body)
-                    (doall (for [{:keys [var base]} parsed, i (get names var)]
-                             (let [mb (nth members i)
-                                   xs (mapv tr/fresh (tr/all-params mb))
-                                   fuel (or (tr/user-fuel {} mb xs) (tr/default-fuel xs lits))]
-                               (with-meta (defn* (arity-name base mb) (vbinders xs) (tr/fix-entry (symbol F) k mb fuel xs))
-                                 {:var var :arity mb}))))))))))))
+            (let [forms (atom [])
+                  emit (fn [i {:keys [binders body]}]
+                         (let [F (str (:base (first parsed)) ".F" (when (pos? i) i))]
+                           (swap! forms conj (defn* F binders body))
+                           (symbol F)))
+                  define (fn [i params build]
+                           (swap! forms conj (with-meta (defn* (entry i) (vbinders params) (build params))
+                                               {:var (:var (owners i)) :arity (members i)}))
+                           (fn [atoms] (if (seq atoms) (list* (entry i) atoms) (entry i))))]
+              (#'tr/compile-arities {} members {} names emit define)
+              @forms)))))))
 
 (defn- define-group!
   "Translate and define the a/defmodel vars `vars` (one strongly connected group)."
@@ -156,7 +139,7 @@
   (or (cached v)
       (do (when (*translating* v)
             (tr/refuse! :recursion (symbol (qname v)) "a recursive call the source does not show (made by a macro)"))
-          (doseq [scc (sccs v callees-of) :when (not-every? cached scc)]
+          (doseq [scc (#'tr/sccs [v] callees-of) :when (not-every? cached scc)]
             (binding [*translating* (into *translating* scc)]
               (define-group! scc)))
           (cached v))))
