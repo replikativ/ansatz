@@ -160,7 +160,7 @@
     (binding [a/*verbose* false] (a/conforms quad-of))
     (is (= :proved (b/status 'quad-of)))))
 
-(defn- prove-recursive [f base params prop]
+(defn- prove-recursive [f base params prop & branches]
   ;; Unfold only the wrapper so the proof goes through the recursive group even
   ;; when simp could evaluate the entire call on nil at the entry.
   (let [{:keys [model-name codecs ret-codec]} (b/info f)
@@ -168,7 +168,7 @@
     (binding [a/*verbose* false]
       (proof/prepare! model-name codecs ret-codec)
       (proof/with-deep-stack
-        #(let [compute [(list 'unfold (first unfold))]
+        #(let [compute (into [(list 'unfold (first unfold))] branches)
                script (rec/recursive-script params prop compute unfold base)]
            (a/prove-theorem (symbol base) params prop script)
            (ansatz.kernel.env/lookup (a/env) (ansatz.kernel.name/from-string (str base ".rec0"))))))))
@@ -184,6 +184,8 @@
                    (Option.some (CljM.encInt acc)))]
     (testing "the accumulator is fixed in both the argument template and the result"
       (is (some? (prove "totAccumulator" '[acc :- Int] result))))
+    (testing "equal conclusions with opposite branch hypotheses use their own theorems"
+      (is (some? (prove "totSplit" '[acc :- Int] result '(by_cases h :- (≤ acc 10))))))
     (testing "a local used only in the result survives a new proof state"
       (is (some? (prove "totContext" '[a :- Int]
                         '(= (Option CljM.V)

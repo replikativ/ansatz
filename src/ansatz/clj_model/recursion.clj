@@ -681,15 +681,28 @@
   "The group a goal enters: {:grp {:k :F :q-body :r-id} :args […]} for its first CljM.fix<k>
    call, `Q` being the goal with that call abstracted; or nil."
   [env {goal-type :type lctx :lctx}]
-  (when-let [{:keys [k F tag args expr]} (fix-call goal-type)]
+  (when-let [{:keys [k F fuel tag args expr]} (fix-call goal-type)]
     (let [r-id (fresh-id)
           q-body (replace-subterm goal-type expr (e/fvar r-id))
           roots (remove #{r-id} (mapcat fvars-in [q-body F]))
           fixed (if (seq roots) (fixed-binders env lctx roots) [])]
       {:grp {:k k :F F :tag tag :q-body q-body :r-id r-id :fixed fixed}
-       :args args})))
+       :fuel fuel :args args})))
 
 (defn- group-key [{:keys [k F q-body r-id fixed]}] [k F (e/abstract1 q-body r-id) fixed])
+
+(defn- apply-group
+  "As in Lean.Meta.mkAuxTheorem, apply the auxiliary theorem to its local
+   arguments. Read them from the replayed goal, since fvar ids are proof-local."
+  [ps [theorem]]
+  (let [{:keys [grp fuel args]} (group-of (:env ps) (tp/current-goal ps))]
+    (when-not grp
+      (throw (ex-info "Tactic error: expected a recursive model call" {:kind :tactic-error})))
+    (let [fixed (map (comp e/fvar first) (:fixed grp))
+          term (apply e/app* (c (str theorem)) (concat fixed [fuel (:tag grp)] args))]
+      (basic/apply-tac ps term))))
+
+(a/register-tactic! 'clj_model_apply apply-group)
 
 (defn recursive-script
   "The tactics that prove the conformance statement `prop` over `params` of a model entering
@@ -720,16 +733,15 @@
         ;; a name not yet declared (an earlier attempt may have proved a group)
         fresh-name (fn [] (first (remove #(env/lookup @state/ansatz-env (nm %))
                                          (map #(str base ".rec" %) (range)))))
-        names (mapv (fn [{:keys [grp templates]}]
-                      (let [tms (vals (into {} (map (juxt template-key identity)) templates))]
-                        (:name (prove-group! grp tms (fresh-name) unfold))))
-                    groups)
-        s (symbol "clj_model")]
-    (vec (concat compute
-                 (when (seq names)
-                   (concat [(list 'all_goals (list 'try (cons 'first (map (fn [n] (list 'apply (symbol n))) names))))]
-                           (when (some (comp seq :fixed :grp) groups)
-                             '[(all_goals (try (assumption)))])
-                           ['(all_goals (try (clj_model_inv)))
-                            (list 'all_goals (list 'try (list 'simp [s])))
-                            '(all_goals (try (omega)))]))))))
+        theorems (into {} (for [{:keys [key grp templates]} groups
+                                :let [tms (vals (into {} (map (juxt template-key identity)) templates))]]
+                            [key (symbol (:name (prove-group! grp tms (fresh-name) unfold)))]))
+        ;; Replay compute in the same goal order. Each branch already has a group,
+        ;; even when another group's conclusion matches under different hypotheses.
+        branch (fn [{:keys [grp]}]
+                 (list 'next
+                       (list 'clj_model_apply (get theorems (group-key grp)))
+                       '(clj_model_inv)
+                       '(try (simp [clj_model]))
+                       '(all_goals (try (omega)))))]
+    (into (vec compute) (map branch) found)))
