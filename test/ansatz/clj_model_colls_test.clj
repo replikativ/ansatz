@@ -149,6 +149,13 @@
       (is (zero? (:model-bug counts)) (pr-str form))
       (is (pos? (get counts outcome)) (pr-str form)))))
 
+(deftest opaque-bind-continuations-preserve-sequence-values
+  (let [hook (fn [& _] (fn [[s]] (list 'Option.bind (list 'Option.some s) 'opaqueModel)))
+        body (:body (tr/translate '(fn [x] (let [s (seq x)] (opaque-call s)))
+                                  'ansatz.clj-model-colls-test nil {:call-var hook}))]
+    (is (= 'CljM.seq (first (second body))))
+    (is (= 'opaqueModel (last (last (last body)))))))
+
 (deftest functions-are-a-second-sort
   (testing "higher-order calls take Lean lambdas; values in function position are invoked"
     (doseq [[form ok?] '[[(fn [xs] (map (fn [x] (* x x)) xs)) true]

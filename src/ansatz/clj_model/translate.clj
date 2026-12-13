@@ -213,51 +213,16 @@
   (cond (and (symbol? form) (contains? locals form)) (local-term locals form form)
         (constant? form) (literal form)))
 
-(declare negated)
-
-(defn- simplify-seq-tests
-  "Return [term locals-used-as-values]. Walk backwards through fresh bindings:
-   a short-circuit and/or result is a test only when its caller tests it.
-   Keep every use in an unrecognized operation conservative."
-  [term tested?]
-  (let [op (when (seq? term) (first term))]
-    (cond
-      (and op (symbol? (second term))
-           (or (#{'CljM.truthy 'CljM.not} op) (and tested? (= op 'Option.some))))
-      [term #{}]
-
-      (= op 'if)
-      (let [[_ c t e] term
-            [_ cs] (simplify-seq-tests c false)
-            [t ts] (simplify-seq-tests t tested?)
-            [e es] (simplify-seq-tests e tested?)]
-        [(list 'if c t e) (into cs (concat ts es))])
-
-      (= op 'Option.bind)
-      (let [[_ init [_ params body]] term
-            [body refs] (simplify-seq-tests body tested?)
-            [init uses] (simplify-seq-tests init (not (contains? refs (first params))))]
-        [(list 'Option.bind init (list 'fn params body)) (into refs uses)])
-
-      :else
-      [(if (and tested? (= op 'CljM.seq)) (negated (list 'CljM.emptyQ (second term))) term)
-       (into #{} (filter symbol?) (tree-seq coll? seq term))])))
-
 (defn- bind-local [term x body]
-  (let [bind (list 'Option.bind term (list 'fn [x :- 'CljM.V] body))]
-    (cond
-      ;; Preserve the direct test's simple proof shape without a second bind.
-      (and (seq? term) (= 'CljM.seq (first term))
-           (seq? body) (= 'if (first body)) (= (list 'CljM.truthy x) (second body))
-           (not-any? #{x} (tree-seq coll? seq (drop 2 body))))
-      (list 'Option.bind (list 'CljM.emptyQ (second term))
-            (list 'fn [x :- 'CljM.V] (list 'if (second body) (nth body 3) (nth body 2))))
-
-      (and (seq? term) (#{'CljM.seq 'Option.bind 'if} (first term))
-           (some #{'CljM.seq} (tree-seq coll? seq term)))
-      (first (simplify-seq-tests bind false))
-
-      :else bind)))
+  ;; A fresh local tested once and absent from both branches cannot expose
+  ;; the sequence. Keep the original bind whenever its value might escape.
+  (let [test-only? (and (seq? term) (= 'CljM.seq (first term))
+                        (seq? body) (= 'if (first body))
+                        (= (list 'CljM.truthy x) (second body))
+                        (not-any? #{x} (tree-seq coll? seq (drop 2 body))))]
+    (list 'Option.bind (if test-only? (list 'CljM.emptyQ (second term)) term)
+          (list 'fn [x :- 'CljM.V]
+                (if test-only? (list 'if (second body) (nth body 3) (nth body 2)) body)))))
 
 (defn- with-atom [locals form k]
   (if-let [a (atom-of locals form)]
@@ -801,6 +766,47 @@
                   (assoc-in [:names name] (vec (range i (+ i (count arities))))))))
           {:members [] :names {}} fns))
 
+(defn- simplify-seq-tests
+  "Return [term locals-used-as-values]. Walk backwards through fresh bindings:
+   a short-circuit and/or result is a test only when its caller tests it.
+   Keep every use in an unrecognized operation conservative."
+  [term tested?]
+  (let [op (when (seq? term) (first term))]
+    (cond
+      (and op (= 2 (count term)) (symbol? (second term))
+           (or (#{'CljM.truthy 'CljM.not} op) (and tested? (= op 'Option.some))))
+      [term #{}]
+
+      (and (= op 'if) (= 4 (count term)))
+      (let [[_ c t e] term
+            [_ cs] (simplify-seq-tests c false)
+            [t ts] (simplify-seq-tests t tested?)
+            [e es] (simplify-seq-tests e tested?)]
+        [(list 'if c t e) (into cs (concat ts es))])
+
+      ;; :call-var may return an opaque continuation. Only inspect the
+      ;; single-argument lambda shape emitted by the translator.
+      (and (= op 'Option.bind) (= 3 (count term))
+           (let [k (last term)]
+             (and (seq? k) (= 'fn (first k)) (= 3 (count k))
+                  (vector? (second k)) (= [:- 'CljM.V] (rest (second k)))
+                  (symbol? (first (second k))))))
+      (let [[_ init [_ params body]] term
+            [body refs] (simplify-seq-tests body tested?)
+            [init uses] (simplify-seq-tests init (not (contains? refs (first params))))]
+        [(list 'Option.bind init (list 'fn params body)) (into refs uses)])
+
+      :else
+      [(if (and tested? (= op 'CljM.seq) (= 2 (count term))) (negated (list 'CljM.emptyQ (second term))) term)
+       (into #{} (filter symbol?) (tree-seq coll? seq term))])))
+
+(defn- translate-body [locals form]
+  ;; Analyze each complete body once, after macro expansion and local binding.
+  (let [body (tr locals form)]
+    (if (some #{'CljM.seq} (tree-seq coll? seq body))
+      (first (simplify-seq-tests body false))
+      body)))
+
 (defn group-functional
   "Translate the members of a recursive group under `locals`. `names` {local-name [idx …]} and
    `vars` {var [idx …]} are how its bodies call the group. Returns {:k k :binders [self tag x…]
@@ -823,7 +829,7 @@
                      locals (assoc (merge outer (zipmap ps xs)) ::recur {::fn recur-fn})]
                  (binding [*ctx* (cond-> (update *ctx* :group-vars merge (update-vals vars fn-of))
                                    (:ns mb) (assoc :ns (the-ns (:ns mb))))]
-                   (tr locals (:body mb)))))]
+                   (translate-body locals (:body mb)))))]
     {:k k
      :binders (into [self :- (m/fix-type k) tag :- 'Nat] (mapcat (fn [x] [x :- 'CljM.V]) xs))
      :body (reduce (fn [else mb] (list 'if (list '== tag (:idx mb)) (body mb) else))
@@ -1015,7 +1021,7 @@
                  (let [{:keys [enter members]} (local-group {} [{:name (or self (gensym "fn")) :arities arities
                                                                  :fuel (:fuel (meta self))}])]
                    (enter (nth members (.indexOf ^java.util.List arities ar)) binders))
-                 (tr (zipmap all binders) (:body ar)))}))))
+                 (translate-body (zipmap all binders) (:body ar)))}))))
 
 (defn with-translation
   "Run `(f)` in a translation context reading in namespace `ns` (to build a group's definitions
