@@ -403,6 +403,14 @@
           (is (some? (extract/verify (run ps)))))))
     (is (zero? @calls))))
 
+(deftest canon-key-keeps-shared-subexpressions
+  (let [st (tc/mk-tc-state @te/checked-bundled-init-env)
+        add (const-expr "Nat.add")
+        term (nth (iterate #(e/app* add % %) (e/lit-nat 1)) 12)
+        key (#'f/canon-key st term)]
+    (is (= :add (first key)))
+    (is (identical? (second key) (nth key 2)))))
+
 (deftest a-false-disjunction-is-not-proved
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"omega"
                         (a/prove-theorem 'stage1_false_or '[n :- Nat] '(Or (= Nat n 3) (= Nat n 4)) '[(omega)]))))
