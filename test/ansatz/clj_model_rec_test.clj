@@ -33,6 +33,10 @@
 (a/defmodel ev? [n] (if (zero? n) true (od? (dec n))))
 (a/defmodel od? [n] (if (zero? n) false (ev? (dec n))))
 
+(a/defmodel clamp-arity
+  ([x] (clamp-arity x 0 10))
+  ([x lo hi] (cond (< x lo) lo (> x hi) hi :else x)))
+
 ;; multi-arity, calling its own other arity
 (a/defmodel cnt
   ([xs] (cnt xs 0))
@@ -78,6 +82,11 @@
   (a/foreign ^:model sum-of [xs :- (List Int)] Int sum-loop)
   (a/foreign ^:model leaves [t :- Value] Int leaf-sum)
   (a/foreign ^:model even-nat [n :- Nat] Bool ev?)
+  (a/foreign ^:model budget-entry [n :- Int] Bool
+             (fn f ([ignored] (f -3 true))
+               ([x y] (if (neg? x) (recur (* x x) y) (if (zero? x) y (recur (dec x) y))))))
+  (a/foreign ^:model clamp-direct [x :- Int] Int clamp-arity)
+  (a/foreign ^:model clamp-via-var [x :- Int] Int (fn [x] (clamp-arity x)))
   (a/foreign ^:model count-of [xs :- (List Int)] Nat cnt)
   (a/foreign ^:model quad-of [x :- Int] Int quad)
   (a/foreign ^:model width-of [m :- Value] Int widths)
@@ -119,6 +128,41 @@
     (is (true? (even-nat 10)))
     (is (proves? '(= Bool (even-nat 7) false) '[(rfl)]))
     (is (faithful? 'even-nat))))
+
+(deftest acyclic-arity-delegation
+  (testing "a call into a cycle retains the original caller's fuel, even for dropped arguments"
+    (is (true? (some-> ((:model-fn (b/info 'budget-entry)) (m/edn->cljv 100))
+                       m/opt-value :some m/cljv->edn))))
+  (doseq [n '[clamp-direct clamp-via-var]]
+    (binding [a/*verbose* false] (b/prove-conforms! n []))
+    (is (= :proved (b/status n)))
+    (is (faithful? n)))
+  (let [model (fn [form n]
+                (:body (tr/translate form 'ansatz.clj-model-rec-test nil {:arity n})))
+        fix? (fn [body] (some #(and (symbol? %) (re-matches #"CljM.fix[0-9]+" (str %)))
+                              (tree-seq coll? seq body)))]
+    (testing "fixed arities win over variadic; higher-order calls dispatch after expansion"
+      (is (not (fix? (model '(fn f ([x] (f x x)) ([x y] y) ([x y & more] (f x))) 1))))
+      (is (not (fix? (model '(fn f ([x] (map f x x)) ([x y] x)) 1))))
+      (is (not (fix? (model '(fn f ([x] (-> x (f 1))) ([x y] y)) 1)))))
+    (testing "a real cross-arity cycle stays recursive, unrelated entries stay direct"
+      (let [form '(fn f ([x] (f x 0)) ([x y] (f y)) ([x y z] z))]
+        (is (fix? (model form 1)))
+        (is (not (fix? (model form 3))))))
+    (testing "explicit fuel still bounds delegation and is read only at the chosen entry"
+      (is (fix? (model '(fn ^{:fuel 1} f ([x] (f x 0)) ([x y] y)) 1)))
+      (is (fix? (model '(fn ^{:fuel x} f ([x] (if (zero? x) x (recur (dec x)))) ([z y] y)) 1))))
+    (testing "splitting preserves the original literal contribution to fuel"
+      (is (some #{100} (tree-seq coll? seq (model '(fn f ([x] (recur x)) ([x y] 100)) 1)))))
+    (testing "two calls to the preceding local function share its translated body"
+      (let [g #(symbol (str "g" %))
+            size (fn [n]
+                   (let [defs (into '[(g0 [x] x)]
+                                    (for [i (range 1 (inc n)) :let [call (list (g (dec i)) 'x)]]
+                                      (list (g i) '[x] (list 'if 'x call call))))
+                         form (list 'fn '[x] (list 'letfn defs (list (g n) 'x)))]
+                     (count (tree-seq coll? seq (model form 1)))))]
+        (is (< (size 12) (* 4 (size 6))))))))
 
 (deftest multi-arity
   (is (= 3 (count-of [5 6 7])))
