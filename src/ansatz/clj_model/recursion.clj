@@ -18,7 +18,8 @@
      the arguments (the measure the default fuel is built from, ansatz.clj-model/recursion-forms,
      so `μ a… < e` holds at every entry), else the weight of one argument - 1 plus a rank of the
      member (an accumulator does not shrink; an arity calling the next keeps the data);
-   - Q is the entry's context, the goal with the group call abstracted;
+   - Q is the entry's context, the goal with the group call abstracted. Locals it reads
+     are parameters of all auxiliary theorems and stay fixed across recursive calls;
    - I is a disjunction of templates `∃ v…, x₁ = A₁[v…] ∧ …`, the shapes the arguments take.
      The templates start from the entry's arguments, as functions of the parameters' variables;
      a recursive call whose arguments match no template adds a template, until one step from
@@ -32,7 +33,8 @@
    `loop`/`recur` always are, and calls whose result the step only needs to decode as `Q`
    does). A call whose result the step computes with (`(inc (len (next s)))`) needs a stronger
    `Q` than the entry's, which this does not guess; nor does it look inside a nested group."
-  (:require [clojure.string :as str]
+  (:require [clojure.set :as set]
+            [clojure.string :as str]
             [ansatz.core :as a]
             [ansatz.state :as state]
             [ansatz.kernel.env :as env]
@@ -40,6 +42,8 @@
             [ansatz.kernel.level :as lvl]
             [ansatz.kernel.name :as name]
             [ansatz.kernel.tc :as tc]
+            [ansatz.kernel.reduce :as red]
+            [ansatz.meta :as meta]
             [ansatz.tactic.basic :as basic]
             [ansatz.tactic.extract :as extract]
             [ansatz.tactic.proof :as tp])
@@ -195,13 +199,38 @@
 
 ;; ── Templates, I, μ, Q ──────────────────────────────────────────────────────────────────
 
+(defn- fixed-binders
+  "Like Lean.Meta.Closure.mkValueTypeClosure, close auxiliary statements and proofs
+   over dependencies in local declaration order. Keep hypotheses on these parameters
+   available to the step, without fixing unrelated template variables."
+  [env lctx roots]
+  (let [decls (red/lctx-decls lctx)
+        needed (reduce (fn [ids [id d]]
+                         (if (ids id) (into ids (fvars-in (:type d))) ids))
+                       (set roots) (reverse decls))
+        st (tc/attach-lctx (tc/mk-tc-state env) lctx)]
+    (reduce (fn [out [id {:keys [type]}]]
+              (let [deps (fvars-in type)]
+                (if (or (needed id)
+                        (and (seq deps) (every? needed deps) (meta/prop? st type)))
+                  (conj out [id (str "fixed" (count out)) type])
+                  out)))
+            [] decls)))
+
+(defn- rename-locals [x subst]
+  (if (empty? subst) x
+      (e/instantiate (e/abstract-many x (keys subst)) (mapv e/fvar (vals subst)))))
+
 (defn- template
-  "A template from argument expressions `args` in the local context `lctx`: its variables are
-   the fvars of `args` with their names and types."
-  [lctx args]
-  (let [ids (distinct (mapcat fvars-in args))]
-    {:vars (mapv (fn [id] (let [d (get lctx id)] [id (or (:name d) (str "v" id)) (:type d)])) ids)
-     :args (vec args)}))
+  "Only varying arguments become existential witnesses. A discovered template comes
+   from a fresh step proof, so translate its fixed locals back to the group's ids and
+   give its witnesses fresh ids to avoid capturing an unrelated entry local."
+  [lctx args fixed-ids]
+  (let [ids (remove fixed-ids (distinct (mapcat fvars-in args)))
+        subst (when (seq fixed-ids) (into fixed-ids (map (fn [id] [id (fresh-id)]) ids)))]
+    {:vars (mapv (fn [id] (let [d (get lctx id)]
+                            [(get subst id id) (or (:name d) (str "v" id)) (rename-locals (:type d) subst)])) ids)
+     :args (mapv #(rename-locals % subst) args)}))
 
 (defn- template-key
   "A template up to the names of its variables."
@@ -412,7 +441,7 @@
                          (nat-lt (mu-app mu (e/fvar (first t2)) yv) (mu-app mu (e/fvar (first t)) (:args tm)))]
                         (q-app grp (apply e/app* (e/fvar (first self)) (e/fvar (first t2)) yv))))
         h [(fresh-id) "hrec" hyp]]
-    (pi (into vars [self t h])
+    (pi (concat (:fixed grp) vars [self t h])
         (q-app grp (apply e/app* F (e/fvar (first self)) (e/fvar (first t)) (:args tm))))))
 
 (defn- close-call
@@ -461,7 +490,8 @@
   (let [goal (step-statement env grp mu templates tm)
         names (mapv #(str "a" %) (range (count (:vars tm))))
         [ps _] (tp/start-proof env goal)
-        ps (if (seq names) (basic/intros ps names) ps)  ; no names would introduce every binder
+        intros (into (mapv second (:fixed grp)) names)
+        ps (if (seq intros) (basic/intros ps intros) ps)  ; no names would introduce every binder
         ps (if split?
              (reduce (fn [ps [[_ _ t] n]]
                        (if (list-type? t) (or (attempt ps (list 'all_goals (list 'cases (symbol n)))) ps) ps))
@@ -471,22 +501,25 @@
         s (symbol "clj_model")
         ps (run ps (list 'all_goals (list 'try (list 'simp (conj (vec unfold) s)))))
         ps (run ps (list 'repeat '(any_goals (split_ifs)) (list 'all_goals (list 'try (list 'simp_all [s])))))
+        ps (if (seq (:fixed grp)) (run ps '(all_goals (try (assumption)))) ps)
         k (:k grp)]
     (loop [ps ps todo (vec (:goals ps)) new [] failed [] measure []]
       (if-let [gid (first todo)]
         (let [g (first (tp/goals (assoc ps :goals [gid])))
+              fixed (into {} (keep (fn [[id n]] (when-let [local (local-id g n)] [id local]))) (:fixed grp))
+              step-grp (update grp :q-body rename-locals fixed)
               self-id (local-id g "self")
               call (when self-id (self-call (:type g) self-id k))
               ;; only a call in the position Q reads; `apply` on anything else would fall back to
               ;; normalizing the goal deeply, which diverges on the model's literal bounds
-              tail? (and call (= (:type g) (q-app grp (apply e/app* (e/fvar self-id) call))))
+              tail? (and call (= (:type g) (q-app step-grp (apply e/app* (e/fvar self-id) call))))
               closed (when tail? (on-goal ps gid close-call))]
           (cond
             (or (nil? call) (nil? closed)) (recur ps (subvec todo 1) new (conj failed (:type g)) measure)
             (= ::measure closed) (recur ps (subvec todo 1) new failed (conj measure (:type g)))
             (= ::no-template closed)
             (if (every? settled? (rest call))
-              (recur ps (subvec todo 1) (conj new (template (:lctx g) (vec (rest call)))) failed measure)
+              (recur ps (subvec todo 1) (conj new (template (:lctx g) (vec (rest call)) (set/map-invert fixed))) failed measure)
               (recur ps (subvec todo 1) new (conj failed (:type g)) measure))
             :else (recur closed (subvec todo 1) new failed measure)))
         (cond
@@ -521,7 +554,7 @@
                 (arrows [(inv-app env templates yv)
                          (nat-lt (mu-app mu (e/fvar (first t2)) yv) (mu-app mu (e/fvar (first t)) xv))]
                         (q-app grp (apply e/app* (e/fvar (first self)) (e/fvar (first t2)) yv))))]
-    (pi (into [self t] xs)
+    (pi (into (:fixed grp) (concat [self t] xs))
         (arrows [(inv-app env templates xv) hyp]
                 (q-app grp (apply e/app* F (e/fvar (first self)) (e/fvar (first t)) xv))))))
 
@@ -530,6 +563,7 @@
    (one alternative per template, its equations substituted) and apply that template's step."
   [env {:keys [k] :as grp} mu templates step-names cname]
   (let [goal (glue-statement env grp mu templates)
+        fixed (mapv (comp symbol second) (:fixed grp))
         xs (mapv #(symbol (str "x" %)) (range 1 (inc k)))
         pats (map-indexed (fn [j tm]
                             (let [vs (mapv #(symbol (str "a" j "_" %)) (range (count (:vars tm))))
@@ -537,9 +571,9 @@
                               [vs (if (= 1 (count p)) (first p) p)]))
                           templates)
         [ps _] (tp/start-proof env goal)
-        ps (run ps (list* 'intro 'self 't (concat xs '[hI hrec])))
+        ps (run ps (cons 'intro (concat fixed '[self t] xs '[hI hrec])))
         ps (run ps (list 'rcases 'hI 'with (if (= 1 (count pats)) (second (first pats)) (cons 'or (map second pats)))))
-        ps (reduce (fn [ps [[vs _] sn]] (run ps (list 'exact (concat [(symbol sn)] vs '[self t hrec]))))
+        ps (reduce (fn [ps [[vs _] sn]] (run ps (list 'exact (concat [(symbol sn)] fixed vs '[self t hrec]))))
                    ps (map vector pats step-names))]
     (finish ps cname goal)))
 
@@ -550,7 +584,7 @@
         t [(fresh-id) "t" NatT]
         xs (mapv (fn [i] [(fresh-id) (str "x" i) V]) (range 1 (inc k)))
         xv (mapv (comp e/fvar first) xs)]
-    (pi (into [fuel t] xs)
+    (pi (into (:fixed grp) (concat [fuel t] xs))
         (arrows [(inv-app env templates xv) (nat-lt (mu-app mu (e/fvar (first t)) xv) (e/fvar (first fuel)))]
                 (q-app grp (apply e/app* (c (str "CljM.fix" k)) F (e/fvar (first fuel)) (e/fvar (first t)) xv))))))
 
@@ -631,7 +665,9 @@
                   gname (str cname ".step")
                   env (prove-glue (:env res) grp mu templates (:steps res) gname)
                   stmt (rec-statement env grp mu templates)
-                  proof (e/app* (c induct) (:F grp) (inv-lam env templates k) (q-lam grp) (mu-lam mu k) (c gname))
+                  fixed (:fixed grp)
+                  glue (apply e/app* (c gname) (map (comp e/fvar first) fixed))
+                  proof (lam* fixed (e/app* (c induct) (:F grp) (inv-lam env templates k) (q-lam grp) (mu-lam mu k) glue))
                   env (env/check-constant env (env/mk-thm (nm cname) [] stmt proof))]
               (reset! state/ansatz-env env)
               {:name cname :templates templates :measure mu})))
@@ -644,13 +680,29 @@
 (defn- group-of
   "The group a goal enters: {:grp {:k :F :q-body :r-id} :args […]} for its first CljM.fix<k>
    call, `Q` being the goal with that call abstracted; or nil."
-  [goal-type]
-  (when-let [{:keys [k F tag args expr]} (fix-call goal-type)]
-    (let [r-id (fresh-id)]
-      {:grp {:k k :F F :tag tag :q-body (replace-subterm goal-type expr (e/fvar r-id)) :r-id r-id}
-       :args args})))
+  [env {goal-type :type lctx :lctx}]
+  (when-let [{:keys [k F fuel tag args expr]} (fix-call goal-type)]
+    (let [r-id (fresh-id)
+          q-body (replace-subterm goal-type expr (e/fvar r-id))
+          roots (remove #{r-id} (mapcat fvars-in [q-body F]))
+          fixed (if (seq roots) (fixed-binders env lctx roots) [])]
+      {:grp {:k k :F F :tag tag :q-body q-body :r-id r-id :fixed fixed}
+       :fuel fuel :args args})))
 
-(defn- group-key [{:keys [k F q-body r-id]}] [k F (e/abstract1 q-body r-id)])
+(defn- group-key [{:keys [k F q-body r-id fixed]}] [k F (e/abstract1 q-body r-id) fixed])
+
+(defn- apply-group
+  "As in Lean.Meta.mkAuxTheorem, apply the auxiliary theorem to its local
+   arguments. Read them from the replayed goal, since fvar ids are proof-local."
+  [ps [theorem]]
+  (let [{:keys [grp fuel args]} (group-of (:env ps) (tp/current-goal ps))]
+    (when-not grp
+      (throw (ex-info "Tactic error: expected a recursive model call" {:kind :tactic-error})))
+    (let [fixed (map (comp e/fvar first) (:fixed grp))
+          term (apply e/app* (c (str theorem)) (concat fixed [fuel (:tag grp)] args))]
+      (basic/apply-tac ps term))))
+
+(a/register-tactic! 'clj_model_apply apply-group)
 
 (defn recursive-script
   "The tactics that prove the conformance statement `prop` over `params` of a model entering
@@ -665,14 +717,15 @@
         [ps _] (tp/start-proof env goal)
         ps (basic/intros ps (mapv (comp str first) pairs))
         ps (reduce run ps compute)
-        found (map (fn [g] (assoc (group-of (:type g)) :goal g)) (tp/goals ps))
+        found (map (fn [g] (assoc (group-of env g) :goal g)) (tp/goals ps))
         _ (when-let [bad (seq (remove :grp found))]
             (throw (ex-info (str "clj-model: the default script leaves goals outside a recursive group:\n"
                                  (str/join "\n" (map (comp pr-str :type :goal) bad)))
                             {:kind :clj-model/recursion-unproved :goals (map (comp :type :goal) bad)})))
         groups (reduce (fn [acc {:keys [grp args goal]}]
                          (let [gk (group-key grp)
-                               tm (template (:lctx goal) args)]
+                               ids (map first (:fixed grp))
+                               tm (template (:lctx goal) args (zipmap ids ids))]
                            (if-let [i (first (keep-indexed (fn [i x] (when (= gk (:key x)) i)) acc))]
                              (update-in acc [i :templates] conj tm)
                              (conj acc {:key gk :grp grp :templates [tm]}))))
@@ -680,14 +733,15 @@
         ;; a name not yet declared (an earlier attempt may have proved a group)
         fresh-name (fn [] (first (remove #(env/lookup @state/ansatz-env (nm %))
                                          (map #(str base ".rec" %) (range)))))
-        names (mapv (fn [{:keys [grp templates]}]
-                      (let [tms (vals (into {} (map (juxt template-key identity)) templates))]
-                        (:name (prove-group! grp tms (fresh-name) unfold))))
-                    groups)
-        s (symbol "clj_model")]
-    (vec (concat compute
-                 (when (seq names)
-                   [(list 'all_goals (list 'try (cons 'first (map (fn [n] (list 'apply (symbol n))) names))))
-                    '(all_goals (try (clj_model_inv)))
-                    (list 'all_goals (list 'try (list 'simp [s])))
-                    '(all_goals (try (omega)))])))))
+        theorems (into {} (for [{:keys [key grp templates]} groups
+                                :let [tms (vals (into {} (map (juxt template-key identity)) templates))]]
+                            [key (symbol (:name (prove-group! grp tms (fresh-name) unfold)))]))
+        ;; Replay compute in the same goal order. Each branch already has a group,
+        ;; even when another group's conclusion matches under different hypotheses.
+        branch (fn [{:keys [grp]}]
+                 (list 'next
+                       (list 'clj_model_apply (get theorems (group-key grp)))
+                       '(clj_model_inv)
+                       '(try (simp [clj_model]))
+                       '(all_goals (try (omega)))))]
+    (into (vec compute) (map branch) found)))

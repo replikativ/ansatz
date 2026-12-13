@@ -8,6 +8,8 @@
             [ansatz.clj-model :as m]
             [ansatz.clj-model.translate :as tr]
             [ansatz.clj-model.boundary :as b]
+            [ansatz.clj-model.proof :as proof]
+            [ansatz.clj-model.recursion :as rec]
             [ansatz.surface.data :as data]
             [clojure.set]))
 
@@ -15,6 +17,9 @@
 (a/defmodel sum-loop [xs]
   (loop [s (seq xs) acc 0]
     (if s (recur (next s) (+ acc (first s))) acc)))
+
+(a/defmodel walk-acc [xs acc] (if (seq xs) (walk-acc (next xs) acc) acc))
+(a/defmodel tot [xs acc] (if (seq xs) (tot (next xs) (+ acc (first xs))) acc))
 
 ;; self-recursion over nested maps and vectors (an EDN tree)
 (a/defmodel leaf-sum [t]
@@ -68,6 +73,8 @@
   (a/foreign ^:model sqd-fueled [x :- Int] Value sq-down-fueled)
   (a/foreign ^:model capped [xs :- (List Int)] Nat
              (fn [xs] (loop ^{:fuel 3} [s (seq xs) n 0] (if s (recur (next s) (inc n)) n))))
+  (a/foreign ^:model walk-entry [xs :- (List Int) acc :- Int] Int walk-acc)
+  (a/foreign ^:model rec-total [xs :- (List Int) acc :- Int] Int tot)
   (a/foreign ^:model sum-of [xs :- (List Int)] Int sum-loop)
   (a/foreign ^:model leaves [t :- Value] Int leaf-sum)
   (a/foreign ^:model even-nat [n :- Nat] Bool ev?)
@@ -152,6 +159,42 @@
   (testing "a model calling a DSL function: the default script unfolds the callee's model"
     (binding [a/*verbose* false] (a/conforms quad-of))
     (is (= :proved (b/status 'quad-of)))))
+
+(defn- prove-recursive [f base params prop & branches]
+  ;; Unfold only the wrapper so the proof goes through the recursive group even
+  ;; when simp could evaluate the entire call on nil at the entry.
+  (let [{:keys [model-name codecs ret-codec]} (b/info f)
+        unfold (proof/model-unfold (str f))]
+    (binding [a/*verbose* false]
+      (proof/prepare! model-name codecs ret-codec)
+      (proof/with-deep-stack
+        #(let [compute (into [(list 'unfold (first unfold))] branches)
+               script (rec/recursive-script params prop compute unfold base)]
+           (a/prove-theorem (symbol base) params prop script)
+           (ansatz.kernel.env/lookup (a/env) (ansatz.kernel.name/from-string (str base ".rec0"))))))))
+
+(deftest recursive-result-locals
+  (testing "the list varies while the accumulator stays fixed across recursive calls"
+    (is (some? (prove-recursive 'walk-entry "walkAccumulator" '[xs :- (List Int) acc :- Int]
+                                '(= (Option CljM.V)
+                                    (walk-entry.clj (CljM.enc_List_Int xs) (CljM.V.vlong acc))
+                                    (Option.some (CljM.V.vlong acc)))))))
+  (let [prove (partial prove-recursive 'rec-total)
+        result '(= (Option CljM.V) (rec-total.clj CljM.V.vnil (CljM.encInt acc))
+                   (Option.some (CljM.encInt acc)))]
+    (testing "the accumulator is fixed in both the argument template and the result"
+      (is (some? (prove "totAccumulator" '[acc :- Int] result))))
+    (testing "equal conclusions with opposite branch hypotheses use their own theorems"
+      (is (some? (prove "totSplit" '[acc :- Int] result '(by_cases h :- (≤ acc 10))))))
+    (testing "a local used only in the result survives a new proof state"
+      (is (some? (prove "totContext" '[a :- Int]
+                        '(= (Option CljM.V)
+                            (Option.bind (rec-total.clj CljM.V.vnil CljM.V.vnil)
+                                         (fn [x :- CljM.V] (Option.some (CljM.encInt a))))
+                            (Option.some (CljM.encInt a)))))))
+    (testing "the step can use a hypothesis on a fixed local after an unrelated binder"
+      (is (some? (prove "totBound" '[unused :- Int acc :- Int h :- (≤ acc 10)]
+                        (list 'And result '(≤ acc 10))))))))
 
 (deftest recursive-conformance
   (testing "recursion that conforms is proved by the default script (ansatz.clj-model.recursion)"
