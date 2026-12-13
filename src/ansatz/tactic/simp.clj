@@ -623,10 +623,7 @@
   "Lean Expr.betaRev (Expr.lean:1591): apply `f` to `args`, instantiating its lambdas and looking
    through metadata between them while arguments remain."
   [f args]
-  (loop [f f args (seq args)]
-    (cond (and args (e/lam? f)) (recur (e/instantiate1 (e/lam-body f) (first args)) (next args))
-          (and args (e/mdata? f)) (recur (e/mdata-expr f) args)
-          :else (reduce e/app f args))))
+  (#'red/apply-beta f args true))
 
 (defn- simp-global-whnf-core
   "Lean `whnfCore` under simpGlobalConfig (SimpTheorems.lean:282-287: iota := false,
@@ -1971,7 +1968,7 @@
   (loop [expr expr]
     (let [[f args] (e/get-app-fn-args expr)]
       (if (and (e/lam? f) (seq args))
-        (recur (reduce e/app (e/instantiate1 (e/lam-body f) (first args)) (rest args)))
+        (recur (#'red/apply-beta f args false))
         expr))))
 
 (defn- reduce-ite

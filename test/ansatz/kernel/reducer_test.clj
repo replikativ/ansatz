@@ -201,6 +201,27 @@
 ;; WHNF: beta reduction
 ;; ============================================================
 
+(deftest batched-beta-preserves-open-terms-and-remaining-arguments
+  (let [lam #(e/lam "x" prop % bi)
+        a (e/bvar 0)
+        b (e/fvar 2)
+        f (lam (lam (e/app* (e/bvar 2) (e/bvar 1) (e/bvar 0))))
+        identity-fn (mk-id prop)]
+    (testing "substitution lifts open arguments under a surviving binder"
+      (is (= (lam (e/app* (e/bvar 1) (e/bvar 1) (e/bvar 0)))
+             (red/whnf-no-delta (Env.) (e/app f a)))))
+    (testing "arguments stay in application order and loose indices shift down"
+      (is (= (e/app* (e/bvar 0) a b b)
+             (red/whnf-no-delta (Env.) (e/app* f a b b)))))
+    (testing "a substituted function can expose more lambdas"
+      (is (= b (#'red/apply-beta identity-fn [identity-fn b] false))))
+    (testing "only strip intervening metadata when requested, never trailing metadata"
+      (let [marked (e/mdata {} identity-fn)
+            f (lam marked)]
+        (is (= marked (#'red/apply-beta f [a] true)))
+        (is (= b (#'red/apply-beta f [a b] true)))
+        (is (= (e/app marked b) (#'red/apply-beta f [a b] false)))))))
+
 (deftest whnf-beta-test
   (testing "(λx. x) a => a"
     (let [r (mk-reducer)
