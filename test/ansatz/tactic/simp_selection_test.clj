@@ -334,3 +334,23 @@
            (normal-form (e/app* (e/const' (name/from-string "Eq") [(lvl/succ lvl/zero)]) (c "Bool")
                                 (e/app* (c "Nat.ble") x y) (c "Bool.true"))
                         [] (assoc xy :only? false :result-type prop))))))
+
+(deftest literal-conversion-simprocs
+  (doseq [[op proc input expected]
+          [["Int.toNat" "Int.reduceToNat" (e/app (c "Int.ofNat") (e/lit-nat 23)) 23]
+           ["Int.toNat" "Int.reduceToNat" (e/app (c "Int.negSucc") (e/lit-nat 5)) 0]
+           ["Int.toNat" "Int.reduceToNat" (e/app* (e/const' (name/from-string "OfNat.ofNat") [lvl/zero])
+                                                  (c "Int") (e/lit-nat 1) (e/app (c "instOfNat") (e/lit-nat 1))) 1]
+           ["Char.toNat" "Char.reduceToNat" (e/app (c "Char.ofNat") (e/lit-nat 0x1f642)) 0x1f642]
+           ["Char.toNat" "Char.reduceToNat" (e/app (c "Char.ofNat") (e/lit-nat 0xd800)) 0]]]
+    (let [term (e/app (c op) input)]
+      (is (= [term] (normal-form term [])))
+      (is (= [(e/lit-nat expected)] (normal-form term [proc])))))
+  (let [list-char (e/app (e/const' (name/from-string "List") [lvl/zero]) (c "Char"))
+        nil-char (e/app (e/const' (name/from-string "List.nil") [lvl/zero]) (c "Char"))
+        cons-char (fn [n xs] (e/app* (e/const' (name/from-string "List.cons") [lvl/zero])
+                                     (c "Char") (e/app (c "Char.ofNat") (e/lit-nat n)) xs))]
+    (doseq [[s expected] [["" nil-char] ["a🙂" (cons-char 97 (cons-char 0x1f642 nil-char))]]]
+      (let [term (e/app (c "String.toList") (e/lit-str s))]
+        (is (= [term] (normal-form term [] {:result-type list-char})))
+        (is (= [expected] (normal-form term ["String.reduceToList"] {:result-type list-char})))))))
