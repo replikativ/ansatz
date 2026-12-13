@@ -443,3 +443,13 @@
                         '[(induction h) (case' [mk l v r ihl ihr]) (exact ihr)]))
   (is (proves-reflexive '[h :- TwoParents] 'False
                         '[(induction h) (case' [mk _ _ ih_left _]) (exact ih_left)])))
+
+(deftest split-ifs-depth-limit-is-an-undecided-condition
+  (let [discr (e/fvar 42)
+        term (e/app* (e/const' (name/from-string "Bool.rec") [lvl/zero])
+                     (e/fvar 1) (e/fvar 2) (e/fvar 3) discr)
+        search (fn [cause]
+                 (with-redefs-fn {#'basic/whnf-in-goal (fn [& _] (throw (ex-info "whnf probe" {:cause cause})))}
+                   #(#'basic/find-if-to-split {:env (a/env)} {} term)))]
+    (is (= {:kind :bool :discr discr} (search :depth-exceeded)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"whnf probe" (search :other)))))

@@ -2969,7 +2969,11 @@
                       ;; discriminants inside lambda bodies reference bound
                       ;; variables that can't be case-split on.
                       (when-not (e/has-loose-bvars? discr)
-                        (let [dw (whnf-in-goal ps goal-lctx discr)]
+                        ;; This is just a probe for an already decided branch. If WHNF
+                        ;; runs out of depth, retain the original condition for splitting.
+                        (let [dw (try (whnf-in-goal ps goal-lctx discr)
+                                      (catch clojure.lang.ExceptionInfo ex
+                                        (if (= :depth-exceeded (:cause (ex-data ex))) discr (throw ex))))]
                           (when-not (and (e/const? dw)
                                          (let [n (name/->string (e/const-name dw))]
                                            (or (= n "Bool.true") (= n "Bool.false"))))

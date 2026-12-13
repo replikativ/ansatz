@@ -1606,7 +1606,7 @@
       ;; Decidable.not_or_of_imp {P Q : Prop} [Decidable P] (h : P → Q) : ¬P ∨ Q
       (let [p-type (e/forall-type whnf)
             body-raw (e/forall-body whnf)
-            fv-id (long (System/nanoTime))
+            fv-id (swap! (:next-id st) inc)
             q-type (e/instantiate1 body-raw (e/fvar fv-id))
             ;; Check if body uses bvar 0 (dependent forall vs non-dependent arrow)
             is-dependent (pos? (e/bvar-range body-raw))]
@@ -1715,8 +1715,8 @@
                 diff-ba (lc-sub lc-a lc-b-plus-1)
                 diff-prf-ba (mk-sub-eval-proof lc-a lc-b-plus-1 prf-a prf-b-plus-1)
                 ;; Create fresh fvars for Or.elim branches
-                left-fvar-id (long (System/nanoTime))
-                right-fvar-id (long (+ 1 (System/nanoTime)))
+                left-fvar-id (swap! (:next-id st) inc)
+                right-fvar-id (swap! (:next-id st) inc)
                 ;; Left type: a < b (Int) or a < b (Nat)
                 left-type (if (= type-name (:nat-name omega-names))
                             (e/app* (e/const' (:lt-name omega-names) [lvl/zero])
@@ -2021,8 +2021,8 @@
                     right-type (e/app* (e/const' (:lt-name omega-names) [lvl/zero])
                                        int-type (e/const' (:int-inst-lt omega-names) [])
                                        zero-int mod-expr)
-                    left-fvar-id (long (System/nanoTime))
-                    right-fvar-id (long (+ 1 (System/nanoTime)))
+                    left-fvar-id (swap! (:next-id st) inc)
+                    right-fvar-id (swap! (:next-id st) inc)
                     left-hyp (e/fvar left-fvar-id)
                     right-hyp (e/fvar right-fvar-id)
                     [table' left-problem'] (reify-prop st table problem left-type left-hyp)
@@ -2065,7 +2065,7 @@
       ;; P → Q where P is the domain
       (let [p-type (e/forall-type whnf)
             body-raw (e/forall-body whnf)
-            fv-id (long (System/nanoTime))
+            fv-id (swap! (:next-id st) inc)
             q-type (e/instantiate1 body-raw (e/fvar fv-id))
             ;; Check if body uses bvar 0 (dependent forall vs non-dependent arrow)
             ;; A non-dependent arrow P → Q has body with bvar-range = 0 (no loose bvars after
@@ -2336,8 +2336,8 @@
       (om/charge!)
       (let [remaining (vec (rest disjs))
             parent (assoc problem :disjunctions remaining)
-            left-id (or (:left-fvar-id disj) (long (System/nanoTime)))
-            right-id (or (:right-fvar-id disj) (long (inc (System/nanoTime))))
+            left-id (or (:left-fvar-id disj) (swap! (:next-id st) inc))
+            right-id (or (:right-fvar-id disj) (swap! (:next-id st) inc))
             branch (fn [id type side]
                      (let [h (e/fvar id)
                            st' (tc/attach-lctx st (red/lctx-add-local (:lctx st) id "h" type))
@@ -2437,7 +2437,7 @@
   (loop [ty goal-type, lctx lctx, fvar-infos [], st st]
     (let [ty-whnf (#'tc/cached-whnf st ty)]
       (if (e/forall? ty-whnf)
-        (let [fv-id (long (System/nanoTime))
+        (let [fv-id (swap! (:next-id st) inc)
               binder-name (e/forall-name ty-whnf)
               ;; Use original ty's binder type when possible to preserve structure
               ;; (WHNF may unfold LE.le to Nat.le etc.)
@@ -2500,7 +2500,7 @@
         inner-whnf (#'tc/cached-whnf st-intros inner-goal)
         is-false-goal (and (e/const? inner-whnf)
                            (= (e/const-name inner-whnf) (:false-name omega-names)))
-        neg-hyp-fvar-id (when-not is-false-goal (long (System/nanoTime)))
+        neg-hyp-fvar-id (when-not is-false-goal (swap! (:next-id st) inc))
         neg-hyp-proof (when neg-hyp-fvar-id (e/fvar neg-hyp-fvar-id))
         neg-type (when-not is-false-goal
                    (e/arrow inner-goal (e/const' (:false-name omega-names) [])))

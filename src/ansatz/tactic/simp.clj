@@ -3230,12 +3230,13 @@
             :result-deps #{...}}
    Lean 4: getFunInfoAux (FunInfo.lean)."
   [st env fn-expr nargs]
-  (let [cache-key [(when (e/const? fn-expr) (e/const-name fn-expr)) nargs]]
+  ;; A local head's type depends on the proof context, even for identical fvar ids.
+  (let [cache-key (when (e/const? fn-expr) [fn-expr nargs])]
     ;; Invalidate cache if env changed
     (when-not (identical? env @fun-info-cache-env)
       (reset! fun-info-cache {})
       (reset! fun-info-cache-env env))
-    (or (get @fun-info-cache cache-key)
+    (or (when cache-key (get @fun-info-cache cache-key))
         (let [fn-type (safe-infer st fn-expr)]
           (when fn-type
             (let [;; Walk forall telescope up to nargs
@@ -3288,7 +3289,7 @@
                                              :is-instance is-inst})
                                (conj xs (e/fvar xid))
                                (update local-st :lctx assoc xid {:type opened-type})))))]
-              (swap! fun-info-cache assoc cache-key info)
+              (when cache-key (swap! fun-info-cache assoc cache-key info))
               info))))))
 
 (defn- get-congr-simp-kinds

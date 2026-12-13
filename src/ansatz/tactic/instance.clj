@@ -387,8 +387,9 @@
   (let [lctx (:lctx st)
         memo (:synth-memo st)
         cached (when memo (get @memo ::local-instances))]
-    (if (and cached (identical? (nth cached 0) lctx) (identical? (nth cached 1) (:index ctx)))
-      (nth cached 2)
+    (if (and cached (identical? (nth cached 0) lctx) (identical? (nth cached 1) (:index ctx))
+             (identical? (nth cached 2) (:env ctx)))
+      (nth cached 3)
       (let [r (->> lctx
                    (filter (fn [[_ d]] (and (#{:local :let-decl} (:tag d)) (:type d))))
                    (sort-by key)
@@ -397,7 +398,7 @@
                                              (catch clojure.lang.ExceptionInfo _ nil))]
                              [c fid])))
                    vec)]
-        (when memo (swap! memo assoc ::local-instances [lctx (:index ctx) r]))
+        (when memo (swap! memo assoc ::local-instances [lctx (:index ctx) (:env ctx) r]))
         r))))
 
 ;; ============================================================

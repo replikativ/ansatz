@@ -406,3 +406,14 @@
 (deftest a-false-disjunction-is-not-proved
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"omega"
                         (a/prove-theorem 'stage1_false_or '[n :- Nat] '(Or (= Nat n 3) (= Nat n 4)) '[(omega)]))))
+
+(deftest omega-introductions-use-the-local-fresh-supply
+  (let [env @te/checked-bundled-init-env
+        nat (const-expr "Nat")
+        lctx (red/lctx-add-local (red/empty-lctx) 100 "x" nat)
+        st (tc/attach-lctx (tc/mk-tc-state env) lctx)
+        goal (e/forall' "y" nat (e/forall' "z" nat (const-expr "False") :default) :default)
+        [_ infos] (#'f/strip-forall-binders st goal lctx)
+        ids (mapv :id infos)]
+    (is (apply < 100 ids))
+    (is (< (last ids) @(:next-id st)))))

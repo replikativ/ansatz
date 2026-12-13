@@ -591,3 +591,13 @@
       (when (and (= "Eq" head-name) (= 3 (count args)))
         (is (not= (first args) (e/const' (name/from-string "True") []))
             "Eq type param should not be corrupted to True")))))
+
+(deftest fun-info-is-local-to-the-heads-context
+  (let [env (require-env)
+        nat (e/const' (name/from-string "Nat") [])
+        info (fn [binder]
+               (let [ty (e/forall' "x" nat nat binder)
+                     st (tc/mk-tc-state-with-locals env {50 {:name "f" :type ty}})]
+                 (get-in (#'simp/get-fun-info st env (e/fvar 50) 1) [:param-infos 0 :binder-info])))]
+    (is (= :default (info :default)))
+    (is (= :implicit (info :implicit)))))
