@@ -213,11 +213,22 @@
   (cond (and (symbol? form) (contains? locals form)) (local-term locals form form)
         (constant? form) (literal form)))
 
+(defn- bind-local [term x body]
+  ;; A fresh local tested once and absent from both branches cannot expose
+  ;; the sequence. Keep the original bind whenever its value might escape.
+  (let [test-only? (and (seq? term) (= 'CljM.seq (first term))
+                        (seq? body) (= 'if (first body))
+                        (= (list 'CljM.truthy x) (second body))
+                        (not-any? #{x} (tree-seq coll? seq (drop 2 body))))]
+    (list 'Option.bind (if test-only? (list 'CljM.emptyQ (second term)) term)
+          (list 'fn [x :- 'CljM.V]
+                (if test-only? (list 'if (second body) (nth body 3) (nth body 2)) body)))))
+
 (defn- with-atom [locals form k]
   (if-let [a (atom-of locals form)]
     (k a)
     (let [t (fresh "t")]
-      (list 'Option.bind (tr locals form) (list 'fn [t :- 'CljM.V] (k t))))))
+      (bind-local (tr locals form) t (k t)))))
 
 (defn- with-atoms [locals forms k]
   (if (empty? forms) (k [])
@@ -610,8 +621,7 @@
                     (if-let [a (atom-of locals init)]
                       (go (assoc locals sym a) (rest pairs))
                       (let [x (fresh sym)]
-                        (list 'Option.bind (tr locals init)
-                              (list 'fn [x :- 'CljM.V] (go (assoc locals sym x) (rest pairs))))))))))]
+                        (bind-local (tr locals init) x (go (assoc locals sym x) (rest pairs)))))))))]
     (go locals (partition 2 bindings))))
 
 (defn- tr-let [locals form bindings body]
