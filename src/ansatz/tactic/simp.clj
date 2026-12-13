@@ -3358,6 +3358,34 @@
                              (:expr r) h))
           (mk-result result))))))
 
+(defn- decide-rule? [env config rule]
+  ;; Respect simp only and erasure, including the lazy store index.
+  (and (not (contains? (:erased config) [rule false]))
+       (or (contains? (:eager-origins config) [rule true false])
+           (and (:ext-trie config) (contains? (env/get-extension env :simp-lemmas #{}) rule)))))
+
+(defn- simplify-decide
+  "The True/False cases of Lean's Decidable congruence. Use the original
+   instance with decide_eq_true/false, so the proof needs no instance transport."
+  [st env lemma-index expr config]
+  (when (and (e/app? (e/app-fn expr))
+             (e/const? (e/app-fn (e/app-fn expr)))
+             (= (e/const-name (e/app-fn (e/app-fn expr))) decidable-decide-name)
+             (or (decide-rule? env config "decide_true") (decide-rule? env config "decide_false")))
+    (let [p (e/app-arg (e/app-fn expr))
+          inst (e/app-arg expr)
+          r (simp-expr* st env lemma-index p (update config :max-depth dec))
+          q (:expr r)
+          yes? (true-const? q)]
+      (when (and (not= p q) (or yes? (false-const? q))
+                 (decide-rule? env config (if yes? "decide_true" "decide_false")))
+        (let [extract (if yes? of-eq-true-name (name/from-string "of_eq_false"))
+              lemma (name/from-string (if yes? "decide_eq_true" "decide_eq_false"))]
+          (when (and (env/lookup env lemma) (env/lookup env extract))
+            (let [h (or (:proof? r) (e/app* (e/const' eq-refl-name [(lvl/succ lvl/zero)]) (e/sort' lvl/zero) q))]
+              (mk-result (e/const' (if yes? bool-true-name bool-false-name) [])
+                         (e/app* (e/const' lemma []) p inst (e/app* (e/const' extract []) p h))))))))))
+
 (defn- simp-subterms
   "Simplify subterms (congruence step).
    Dispatches by expression type, builds proper congruence proofs."
@@ -3366,7 +3394,8 @@
     (case (e/tag expr)
         ;; Application — Lean 4: simpApp → congr → trySimpCongrTheorem? → congrDefault
       :app (let [;; First try @[congr] theorem (Lean 4: trySimpCongrTheorem?)
-                 congr-result (try-congr-theorem st env lemma-index expr config)]
+                 congr-result (or (try-congr-theorem st env lemma-index expr config)
+                                  (simplify-decide st env lemma-index expr config))]
              (if congr-result
                congr-result
                  ;; Pre-descent simpMatch for Bool.rec: simplify discriminant with
