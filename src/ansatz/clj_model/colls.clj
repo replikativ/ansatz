@@ -172,7 +172,10 @@
                   (vm 'v OV (someV (c 'vlseq true '(CljM.tl it))) {'vlist [['x] (someV (c 'vlist '(CljM.tl it)))]}))))
    (defm 'CljM.second '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.hd (CljM.tl it)))))
    (defm 'CljM.last '[[v CljM.V]] OV (bindV '(CljM.oelems v) ['it] (someV '(CljM.lastC it))))
-   (defm 'CljM.emptyQ '[[v CljM.V]] OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it))))
+   (defm 'CljM.emptyQ '[[v CljM.V]] OV
+     ;; Emptiness agrees across UTF-16 and Lean strings even when their lengths differ.
+     (vm 'v OV (bindV '(CljM.elems v) ['it] (boolV '(CljM.isNil it)))
+         {'vstr [['s] (boolV '(== s ""))]}))
    ;; nth: an index is read as an int (no claim outside int range or for a double); maps and
    ;; sets throw; nil gives nil (or the default)
    (defm 'CljM.nthAt ['[it CljM.V] '[k CljM.V] ['d OV]] OV

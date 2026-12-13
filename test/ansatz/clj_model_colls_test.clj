@@ -126,6 +126,20 @@
   (testing "a small map is an array map: its iteration order is known"
     (is (= '(:b :a) (run-op "CljM.keys" (array-map :b 1 :a 2))))))
 
+(deftest string-emptiness-without-enumerating-utf16
+  (doseq [s ["" "a" "😀" "a😀"]]
+    (is (= (empty? s) (run-op "CljM.emptyQ" s))))
+  (is (= :none (run-op "CljM.seq" "😀")))
+  (is (= :none (run-op "CljM.count" "😀")))
+  (doseq [[form outcome] '[[(if (seq "😀") x 2) :agree]
+                           [(if (seq "") 1 x) :agree]
+                           [(let [s (seq "😀")] (if s x 2)) :agree]
+                           [(let [s (seq "😀")] (if s s x)) :no-claim]]]
+    (let [row {:id :showcase/seq-test :form form :params '[[x :int]]}
+          {:keys [counts]} (cc/run-model-row row)]
+      (is (zero? (:model-bug counts)) (pr-str form))
+      (is (pos? (get counts outcome)) (pr-str form)))))
+
 (deftest functions-are-a-second-sort
   (testing "higher-order calls take Lean lambdas; values in function position are invoked"
     (doseq [[form ok?] '[[(fn [xs] (map (fn [x] (* x x)) xs)) true]
