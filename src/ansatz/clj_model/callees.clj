@@ -56,10 +56,9 @@
   [v]
   (let [{:keys [form ns]} (source-of v)
         nsp (the-ns ns)]
-    (into #{} (comp (filter symbol?)
-                    (keep #(try (ns-resolve nsp %) (catch Exception _ nil)))
+    (into #{} (comp (keep #(try (ns-resolve nsp %) (catch Exception _ nil)))
                     (filter #(and (var? %) (source-of %))))
-          (tree-seq coll? #(if (map? %) (mapcat identity %) (seq %)) form))))
+          (#'tr/fn-references (:arities (tr/parse-fn form))))))
 
 (defn- sccs
   "The strongly connected groups of the graph reachable from `root` (Tarjan), callees first."

@@ -213,3 +213,19 @@
       (a/conforms first-of))
     (is (= :proved (b/status 'first-of)))
     (is (= [4 nil] [(first-of [4 5]) (first-of [])]))))
+
+(a/defmodel shadowed [x] ((fn shadowed [y] y) x))
+
+(deftest local-names-do-not-create-recursive-edges
+  (let [recursive? (comp tr/recursive? tr/parse-fn)]
+    (doseq [form '[(fn f [x] ((fn f [y] y) x))
+                   (fn f [f] f)
+                   (fn f [x] (let [f x] f))
+                   (fn f [x] (quote f))]]
+      (is (not (recursive? form)) (pr-str form)))
+    (is (recursive? '(fn f [x] (let [f (f x)] f))))
+    (is (recursive? '(fn f [x] ((fn g [y] (f y)) x))))
+    (is (recursive? '(fn f [x] (recur x)))))
+  (let [model ((requiring-resolve 'ansatz.clj-model.callees/ensure-var-model!) #'shadowed)]
+    (is (some? (env/lookup (a/env) (name/from-string (str (:base model) ".a1")))))
+    (is (nil? (env/lookup (a/env) (name/from-string (str (:base model) ".F")))))))
